@@ -1,0 +1,31 @@
+{
+  "status": true,
+  "results": [
+    { "sd_id": 100, "type": "tv", "name": "The Show", "imdb_id": "tt0000001", "tmdb_id": 1, "first_air_date": "2019-01-01", "year": 2019 }
+  ],
+  "subtitles": [
+    {
+      "release_name": "The.Show.S01E02.1080p.WEB.h264-GRP",
+      "name": "SUBDL::The.Show.S01E02",
+      "lang": "english",
+      "language": "EN",
+      "author": "someone",
+      "url": "/subtitle/3197651-3197651.zip",
+      "subtitlePage": "/s/info/3197651",
+      "season": 1,
+      "episode": 2,
+      "hi": false,
+      "full_season": false
+    },
+    {
+      "release_name": "The.Show.S01E02.HDTV",
+      "name": "SUBDL::The.Show.S01E02.HDTV",
+      "language": "PT",
+      "url": "/subtitle/3197999-3197999.zip",
+      "season": 1,
+      "episode": 2,
+      "hi": true
+    },
+    { "release_name": "no url", "language": "EN" }
+  ]
+}
