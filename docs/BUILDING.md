@@ -23,3 +23,15 @@ Set `KINORA_LOG_FILE` to a writable path to capture startup, playback, and error
 ## Linux
 Install `libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavdevice-dev libavfilter-dev clang pkg-config`,
 then `cargo +stable build`.
+
+Arch-based distros (Arch, CachyOS, EndeavourOS, Manjaro):
+```sh
+sudo pacman -S --needed rustup ffmpeg clang pkgconf alsa-lib \
+  libx11 libxcursor libxrandr libxi libxkbcommon wayland vulkan-icd-loader
+rustup default stable
+cargo build
+```
+
+FFmpeg is found via `pkg-config` from the system packages; `FFMPEG_DIR`/`LIBCLANG_PATH` in
+`.cargo/config.toml` only apply to `x86_64-pc-windows-msvc`, so the same checkout builds on both.
+`rust-toolchain.toml` pins `channel = "stable"` (MSVC on Windows, GNU on Linux/macOS).

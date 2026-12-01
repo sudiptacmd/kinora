@@ -1,3 +1,3 @@
 [toolchain]
-channel = "stable-x86_64-pc-windows-msvc"
-targets = ["x86_64-pc-windows-msvc"]
+# Host-agnostic on purpose: resolves to MSVC on Windows, GNU on Linux/macOS.
+channel = "stable"

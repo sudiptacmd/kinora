@@ -54,6 +54,11 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - FFmpeg 9.1 LGPL shared build in `third_party/ffmpeg` (git-ignored; download per `docs/BUILDING.md`).
 - `.cargo/config.toml` sets `FFMPEG_DIR` / `LIBCLANG_PATH` defaults. Build copies FFmpeg DLLs next to the exe.
 - Run: `cargo run --release -p kinora -- <file>`; logs: set `KINORA_LOG_FILE`.
+- Linux (CachyOS/Arch, verified 2026-12-02): rustup stable, system FFmpeg 9.1 via pkg-config, clang/libclang,
+  X11/Wayland/xkbcommon, ALSA, Vulkan. `rust-toolchain.toml` is host-agnostic (`channel = "stable"`) and the
+  Windows-only `FFMPEG_DIR`/`LIBCLANG_PATH` defaults in `.cargo/config.toml` are scoped to the MSVC target.
+  See `docs/BUILDING.md` for the pacman one-liner. `cargo build --workspace` and `cargo test --workspace`
+  (72 passed, 2 ignored) pass on Linux.
 
 ## 5. How work is done (agent workflow)
 - Claude acts as senior PM/orchestrator; implementation and design are delegated:
@@ -77,3 +82,6 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   design rounds 1–3 (Manrope, custom icons, HTML comps); M0 integrated and verified; first commit pushed.
 - 2026-12-02 (later) — Round-3 restyle implemented by Codex (stopped at its usage limit before final report);
   release build passes; deviations recorded in §2a. Codex quota resets ~6:20 AM local; Claude also near its limit.
+- 2026-12-02 (Linux setup) — Enabled development on CachyOS: installed rustup/stable, made
+  `rust-toolchain.toml` host-agnostic and target-scoped `.cargo/config.toml` env, documented Arch deps.
+  `cargo build --workspace` OK; `cargo test --workspace` 72 passed / 0 failed / 2 ignored.
