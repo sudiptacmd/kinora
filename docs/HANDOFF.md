@@ -28,7 +28,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Done (verified by app screenshots in `target/screens/`, not committed): Manrope bundled, Kinora Line icons, vector logo,
   round-3 tokens, home screen matching `docs/design/comps/home.png`, borderless settings menu with icons, Settings and Photo screens.
 - `KINORA_SCREENSHOT=<path>` env saves a window screenshot after first frame (debug aid for comparing with comps).
-- `cargo build --release -p kinora` passes. `cargo test --workspace` was started after the restyle; re-run to confirm.
+- `cargo build --release -p kinora` passes. `cargo test --workspace` after the restyle: 105 passed, 0 failed.
 - **Known deviations to fix next:**
   1. Cinema: top title area and bottom control row render as **solid dark bands** that letterbox the video, instead of
      transparent gradient scrims over the video (compare `target/screens/cinema.png` vs `docs/design/comps/cinema.png`).
