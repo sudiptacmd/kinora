@@ -1,8 +1,11 @@
-//! Seek bar: canvas widget with track, buffered range, fill, chapter ticks, hover/drag thumb.
+//! Allocation-free seek geometry and pointer/keyboard interaction.
 
-use iced::mouse;
-use iced::widget::canvas::{self, Action, Frame, Geometry, Path};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+use iced::advanced::{
+    Clipboard, Layout, Shell, Widget, layout, renderer,
+    widget::{Operation, Tree, operation::Focusable, tree},
+};
+use iced::keyboard::{Event as KeyEvent, Key, key::Named};
+use iced::{Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse};
 
 use crate::app::Message;
 use crate::style::Tokens;
@@ -10,127 +13,170 @@ use crate::style::Tokens;
 #[derive(Debug)]
 pub struct Seek<'a> {
     pub t: Tokens,
-    /// 0..=1
     pub pos: f32,
     pub buffered: f32,
     pub chapters: &'a [f32],
-    pub hover: Option<f32>,
-    pub enabled: bool,
+    pub mini: bool,
+    pub keyboard: bool,
 }
 
-#[derive(Debug, Default)]
-pub struct SeekState {
+#[derive(Default)]
+struct State {
     dragging: bool,
     hovering: bool,
+    focused: bool,
 }
 
-fn frac(bounds: Rectangle, p: Point) -> f32 {
-    let span = bounds.width - 12.0;
-    if span <= 0.0 {
-        return 0.0;
+impl Focusable for State {
+    fn is_focused(&self) -> bool { self.focused }
+    fn focus(&mut self) { self.focused = true; }
+    fn unfocus(&mut self) { self.focused = false; }
+}
+
+fn fraction(bounds: Rectangle, x: f32) -> f32 {
+    ((x - bounds.x) / bounds.width.max(1.0)).clamp(0.0, 1.0)
+}
+
+impl Widget<Message, Theme, Renderer> for Seek<'_> {
+    fn tag(&self) -> tree::Tag { tree::Tag::of::<State>() }
+    fn state(&self) -> tree::State { tree::State::new(State::default()) }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fixed(if self.mini { 18.0 } else { 16.0 }))
     }
-    ((p.x - bounds.x - 6.0) / span).clamp(0.0, 1.0)
-}
 
-impl canvas::Program<Message> for Seek<'_> {
-    type State = SeekState;
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let size = self.size();
+        layout::Node::new(limits.resolve(size.width, size.height, Size::ZERO))
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+        if self.keyboard {
+            operation.focusable(None, layout.bounds(), tree.state.downcast_mut::<State>());
+        }
+    }
 
     fn update(
-        &self,
-        state: &mut SeekState,
-        event: &canvas::Event,
-        bounds: Rectangle,
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
         cursor: mouse::Cursor,
-    ) -> Option<Action<Message>> {
-        if !self.enabled {
-            return None;
-        }
-        match event {
-            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        let hover = cursor.position_over(bounds).map(|point| fraction(bounds, point.x));
+        let message = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(pos) = hover else {
+                    if state.focused {
+                        state.unfocus();
+                        shell.publish(Message::SeekFocus(false));
+                    }
+                    return;
+                };
                 state.dragging = true;
-                Some(Action::publish(Message::SeekStart(frac(bounds, Point::new(p.x + bounds.x, p.y)))).and_capture())
+                shell.capture_event();
+                Message::SeekStart(pos)
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                if state.dragging {
-                    return Some(Action::publish(Message::SeekDrag(frac(bounds, *position))).and_capture());
-                }
-                if cursor.is_over(bounds) {
-                    state.hovering = true;
-                    Some(Action::publish(Message::SeekHover(Some(frac(bounds, *position)))))
-                } else if state.hovering {
-                    state.hovering = false;
-                    Some(Action::publish(Message::SeekHover(None)))
-                } else {
-                    None
-                }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
+                shell.capture_event();
+                Message::SeekDrag(fraction(bounds, position.x))
             }
-            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
+                let over = hover.is_some() && !matches!(event, Event::Mouse(mouse::Event::CursorLeft));
+                if !over && !state.hovering {
+                    return;
+                }
+                state.hovering = over;
+                Message::SeekHover(hover.filter(|_| over))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
                 state.dragging = false;
-                let f = cursor.position().map(|p| frac(bounds, p)).unwrap_or(self.pos);
-                Some(Action::publish(Message::SeekEnd(f)).and_capture())
+                state.hovering = hover.is_some();
+                shell.capture_event();
+                let pos = cursor.position().map_or(self.pos, |p| fraction(bounds, p.x));
+                Message::SeekEnd(pos, hover)
             }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
-        state: &SeekState,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
-        let t = self.t;
-        let (w, h) = (bounds.width, bounds.height);
-        let cy = h / 2.0;
-        let inset = 6.0; // room for the thumb at the ends
-        let x0 = inset;
-        let span = (w - 2.0 * inset).max(1.0);
-        let bar = |f: &mut Frame, from: f32, to: f32, th: f32, col: Color| {
-            let wd = ((to - from) * span).max(0.0);
-            if wd > 0.0 {
-                f.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(x0 + from * span, cy - th / 2.0),
-                        Size::new(wd, th),
-                        (th / 2.0).into(),
-                    ),
-                    col,
-                );
+            Event::Keyboard(KeyEvent::KeyPressed { key, modifiers, .. }) if state.focused => {
+                let step = if modifiers.shift() { 60 } else { 5 };
+                let message = match key {
+                    Key::Named(Named::ArrowLeft) => Message::SeekBy(-step),
+                    Key::Named(Named::ArrowRight) => Message::SeekBy(step),
+                    Key::Named(Named::Home) => Message::SeekEnd(0.0, None),
+                    Key::Named(Named::End) => Message::SeekEnd(1.0, None),
+                    _ => return,
+                };
+                shell.capture_event();
+                message
             }
+            _ => return,
         };
-        bar(&mut f, 0.0, 1.0, 2.0, t.track);
-        bar(&mut f, 0.0, self.buffered.clamp(0.0, 1.0), 3.0, t.buffer);
-        bar(&mut f, 0.0, self.pos.clamp(0.0, 1.0), 4.0, t.fill);
-
-        for &c in self.chapters {
-            if c <= 0.001 || c >= 0.999 {
-                continue;
-            }
-            let x = x0 + c * span;
-            // solid backing so ticks read over every segment
-            f.fill_rectangle(Point::new(x - 2.0, cy - 6.0), Size::new(4.0, 12.0), t.bg);
-            f.fill_rectangle(Point::new(x - 1.0, cy - 5.0), Size::new(2.0, 10.0), t.text);
-        }
-
-        let active = state.dragging || state.hovering || self.hover.is_some();
-        if active && self.enabled {
-            if let Some(hv) = self.hover {
-                f.fill_rectangle(Point::new(x0 + hv * span - 0.5, cy - 7.0), Size::new(1.0, 14.0), crate::style::alpha(t.text, 0.5));
-            }
-            f.fill(&Path::circle(Point::new(x0 + self.pos.clamp(0.0, 1.0) * span, cy), 6.0), t.fill);
-        }
-        vec![f.into_geometry()]
+        shell.publish(message);
     }
 
-    fn mouse_interaction(&self, _s: &SeekState, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
-        if self.enabled && cursor.is_over(bounds) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
+    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style,
+        layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle) {
+        use iced::advanced::Renderer as _;
+
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<State>();
+        let active = cursor.is_over(bounds) || state.dragging;
+        let height = if active { 5.0 } else { 3.0 };
+        let y = if self.mini { bounds.y + bounds.height - height } else { bounds.center_y() - height / 2.0 };
+        let fill = |renderer: &mut Renderer, bounds: Rectangle, color: Color, border: Border| {
+            renderer.fill_quad(renderer::Quad { bounds, border, ..renderer::Quad::default() }, color);
+        };
+        let played = self.pos.clamp(0.0, 1.0);
+        let buffered = self.buffered.clamp(played, 1.0);
+        let mut start = 0.0;
+        let mut left_gap = 0.0;
+        let mut boundaries = self.chapters.iter().copied()
+            .filter(|&chapter| chapter > 0.0 && chapter < 1.0).chain(std::iter::once(1.0)).peekable();
+        while let Some(end) = boundaries.next() {
+            let next = *boundaries.peek().unwrap_or(&1.0);
+            let right_gap = if end < 1.0 {
+                2.0_f32.min((end - start).min(next - end) * bounds.width / 4.0)
+            } else {
+                0.0
+            };
+            let left = start * bounds.width + left_gap;
+            let right = end * bounds.width - right_gap;
+            for (a, b, color) in [
+                (0.0, played, self.t.fill),
+                (played, buffered, self.t.buffer),
+                (buffered, 1.0, self.t.track),
+            ] {
+                let x = (a * bounds.width).max(left);
+                let width = (b * bounds.width).min(right) - x;
+                if width > 0.0 {
+                    fill(renderer, Rectangle { x: bounds.x + x, y, width, height }, color, Border::default());
+                }
+            }
+            start = end;
+            left_gap = right_gap;
+        }
+
+        if active {
+            let x = bounds.x + (played * bounds.width).clamp(6.0, (bounds.width - 6.0).max(6.0)) - 6.0;
+            let y = if self.mini { bounds.y + bounds.height - 12.0 } else { bounds.center_y() - 6.0 };
+            fill(renderer, Rectangle { x, y, width: 12.0, height: 12.0 }, self.t.fill, Border::default().rounded(6.0));
+        }
+        if state.focused && self.keyboard {
+            fill(renderer, bounds, Color::TRANSPARENT, Border::default().color(self.t.focus).width(2.0).rounded(4.0));
         }
     }
+
+    fn mouse_interaction(&self, _: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle, _: &Renderer)
+        -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) { mouse::Interaction::Pointer } else { mouse::Interaction::None }
+    }
+}
+
+impl<'a> From<Seek<'a>> for Element<'a, Message> {
+    fn from(seek: Seek<'a>) -> Self { Self::new(seek) }
 }

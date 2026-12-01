@@ -45,7 +45,7 @@ pub struct Config {
     pub always_on_top: bool,
     /// Always-on-top for the mini (PiP) layout; on by default.
     pub mini_always_on_top: bool,
-    pub reduced_motion: bool,
+    pub reduced_motion: Option<bool>,
     pub bicubic: bool,
     pub window: Option<Geometry>,
     pub mini: Option<Geometry>,
@@ -60,11 +60,47 @@ impl Default for Config {
             muted: false,
             always_on_top: false,
             mini_always_on_top: true,
-            reduced_motion: false,
+            reduced_motion: None,
             bicubic: true,
             window: None,
             mini: None,
         }
+    }
+}
+
+pub fn system_reduced_motion() -> bool {
+    use std::process::Command;
+
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("powershell.exe");
+        command.creation_flags(0x08000000);
+        command.args(["-NoProfile", "-NonInteractive", "-Command",
+            "Add-Type -AssemblyName PresentationFramework; [System.Windows.SystemParameters]::ClientAreaAnimation"]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("defaults");
+        command.args(["read", "com.apple.universalaccess", "reduceMotion"]);
+        command
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("gsettings");
+        command.args(["get", "org.gnome.desktop.interface", "enable-animations"]);
+        command
+    };
+    let Ok(output) = command.output() else { return false };
+    if !output.status.success() {
+        return false;
+    }
+    let value = String::from_utf8_lossy(&output.stdout);
+    match value.trim() {
+        "1" if cfg!(target_os = "macos") => true,
+        value if !cfg!(target_os = "macos") => value.eq_ignore_ascii_case("false"),
+        _ => false,
     }
 }
 

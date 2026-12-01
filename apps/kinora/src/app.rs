@@ -7,15 +7,23 @@ use std::time::{Duration, Instant};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::futures::StreamExt;
 use iced::{Point, Size, Subscription, Task, event, window};
+use iced::widget::image::Handle;
 use kinora_core::{Command, Event as CoreEvent, MediaInfo, Micros, PlaybackState, VideoFrame};
-use kinora_image::{MediaKind, PhotoCache, list_photos, media_kind, natural_cmp_path};
+use kinora_image::{ImageInfo, MediaKind, PhotoCache, image_info, list_photos, media_kind, natural_cmp_path};
 use kinora_theme::{Catalog, Layout, TitleBar};
 
 use crate::config::{self, Config, Geometry, Recent};
 use crate::engine::{Engine, RealEngine, Wake};
+use crate::photo::PhotoTransform;
 use crate::style::Tokens;
 
 const PHOTO_DECODE_SIZE: Option<(u32, u32)> = Some((4096, 4096));
+const THUMB_SIZE: Option<(u32, u32)> = Some((224, 150));
+const FONT_FACES: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Manrope-Medium.ttf"),
+    include_bytes!("../assets/fonts/Manrope-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Manrope-Bold.ttf"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -29,6 +37,10 @@ pub enum Menu {
     None,
     Speed,
     Quick,
+    Volume,
+    Chapters,
+    Audio,
+    Subtitles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +48,9 @@ pub enum Tab {
     Appearance,
     Playback,
     Shortcuts,
+    Subtitles,
+    Together,
+    Privacy,
 }
 
 #[derive(Debug, Clone)]
@@ -44,11 +59,22 @@ pub enum Message {
     Frame(Instant),
     MediaReady,
     PhotoFolder(PathBuf, Vec<PathBuf>),
+    PhotoInfo(PathBuf, Box<Option<ImageInfo>>),
+    PhotoSelect(usize),
+    PhotoScroll { first: usize, count: usize },
+    PhotoZoom(f32),
+    PhotoFit,
+    PhotoRotate,
+    PhotoInfoToggle,
+    PhotoSlideshow,
+    FontLoaded(bool),
     Tick(Instant),
     Key(Key, Modifiers),
     Poke,
     WinResized(Size),
     WinMoved(Point),
+    WinMaximized(bool),
+    WinFocused(bool),
     FileHover(bool),
     FileDropped(PathBuf),
     CloseRequested,
@@ -59,12 +85,16 @@ pub enum Message {
     AddFiles,
     Open(PathBuf),
     OpenRecent(usize),
+    ClearRecent,
     QueuePlay(usize),
     TogglePause,
     SeekStart(f32),
     SeekDrag(f32),
-    SeekEnd(f32),
+    SeekEnd(f32, Option<f32>),
     SeekHover(Option<f32>),
+    SeekFocus(bool),
+    SeekChapter(Micros),
+    SelectAudio(u32),
     SeekBy(i64),
     Next,
     Prev,
@@ -84,6 +114,8 @@ pub enum Message {
     OpenSettings(bool),
     SettingsTab(Tab),
     ToggleReducedMotion,
+    SystemReducedMotion(bool),
+    ChatChanged(String),
     SetBicubic(bool),
     WinMinimize,
     WinMaximize,
@@ -95,6 +127,8 @@ pub enum Message {
     Toast(String),
     MonitorSize(Option<Size>),
     Noop,
+    #[cfg(debug_assertions)]
+    ScreenshotSaved(Result<PathBuf, String>),
 }
 
 #[derive(Debug)]
@@ -102,12 +136,14 @@ pub struct App {
     pub cfg: Config,
     pub catalog: Catalog,
     pub tokens: Tokens,
+    iced_theme: iced::Theme,
     pub view: View,
     pub win: Option<window::Id>,
     pub win_size: Size,
     pub win_pos: Option<Point>,
     pub decorated: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub prev_layout: String,
 
     pub engine: Box<dyn Engine>,
@@ -118,9 +154,11 @@ pub struct App {
     pub position: Micros,
     pub buffered: Micros,
     pub frame: Option<Arc<VideoFrame>>,
-    pub frame_serial: u64,
     pub chapter_fracs: Vec<f32>,
     pub rate: f64,
+    pub timecode: [String; 3],
+    timecode_secs: [i64; 3],
+    pub selected_audio: Option<u32>,
     pub pending_resume: Option<Micros>,
     events: Vec<CoreEvent>,
     wake: Wake,
@@ -128,7 +166,14 @@ pub struct App {
     started: Instant,
     first_window_frame: bool,
     photo_cache: Option<PhotoCache>,
-    pub photo: Option<iced::widget::image::Handle>,
+    pub photo: Option<Handle>,
+    pub photo_info: Option<ImageInfo>,
+    pub photo_pixels: (u32, u32),
+    pub photo_transform: PhotoTransform,
+    pub photo_info_open: bool,
+    pub photo_thumbs: Vec<Option<Handle>>,
+    photo_strip: (usize, usize),
+    slideshow_at: Option<Instant>,
     pub photo_paths: Vec<PathBuf>,
     pub photo_index: usize,
 
@@ -141,6 +186,7 @@ pub struct App {
     pub over_chrome: bool,
     pub scrubbing: bool,
     pub hover_seek: Option<f32>,
+    pub seek_focus: bool,
     pub show_remaining: bool,
     pub menu: Menu,
     pub sidebar_open: bool,
@@ -150,12 +196,45 @@ pub struct App {
     pub file_hover: bool,
     pub toast: Option<(String, Instant)>,
     pub mini_hover: bool,
+    pub chat_input: String,
+    window_focused: bool,
+    mini_keyboard: bool,
+    chrome: Chrome,
+    system_reduced_motion: bool,
+    fonts_pending: usize,
+    recents_ready: bool,
+    #[cfg(debug_assertions)]
+    screenshot: Option<PathBuf>,
+    #[cfg(debug_assertions)]
+    screenshot_view: Option<String>,
     snap_deadline: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct Chrome {
+    from: f32,
+    to: f32,
+    start: Instant,
+    duration: Duration,
+}
+
+impl Chrome {
+    fn at(&self, now: Instant) -> f32 {
+        if self.duration.is_zero() {
+            return self.to;
+        }
+        let ratio = (now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32()).min(1.0);
+        self.from + (self.to - self.from) * ratio
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.from != self.to && now.saturating_duration_since(self.start) < self.duration
+    }
 }
 
 pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
     let pip = layout.window.borderless;
-    let geo = if pip { cfg.mini } else { cfg.window };
+    let geo = if pip { cfg.mini.filter(|_| remembers_pip(layout)) } else { cfg.window };
     let (dw, dh) = if pip {
         (layout.window.default_width.unwrap_or(400), layout.window.default_height.unwrap_or(225))
     } else {
@@ -172,10 +251,15 @@ pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
         min_size: Some(Size::new(layout.window.min_width as f32, layout.window.min_height as f32)),
         decorations: layout.window.title_bar == TitleBar::System && !pip,
         transparent: true,
+        icon: window::icon::from_rgba(include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec(), 64, 64).ok(),
         level: level_for(pinned(cfg, layout)),
         exit_on_close_request: false,
         ..Default::default()
     }
+}
+
+fn remembers_pip(layout: &Layout) -> bool {
+    layout.window.remember_geometry || layout.window.hover_controls
 }
 
 fn pinned(cfg: &Config, layout: &Layout) -> bool {
@@ -204,15 +288,17 @@ impl App {
         let mut engine = Box::new(RealEngine::new(wake_tx.clone()));
         engine.command(Command::SetVolume(cfg.volume));
         engine.command(Command::SetMuted(cfg.muted));
-        let app = App {
+        let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
             win_pos: None,
             fullscreen: false,
+            maximized: false,
             prev_layout: if layout.window.borderless { kinora_theme::DEFAULT_LAYOUT.into() } else { layout.meta.id.clone() },
             cfg,
             catalog,
             tokens,
+            iced_theme: tokens.iced_theme(),
             view: View::Home,
             win: None,
             engine,
@@ -223,9 +309,11 @@ impl App {
             position: 0,
             buffered: 0,
             frame: None,
-            frame_serial: 0,
             chapter_fracs: Vec::new(),
             rate: 1.0,
+            timecode: [fmt_time(0), fmt_time(0), fmt_time(0)],
+            timecode_secs: [0; 3],
+            selected_audio: None,
             pending_resume: None,
             events: Vec::new(),
             wake: Wake(wake_rx),
@@ -234,6 +322,13 @@ impl App {
             first_window_frame: true,
             photo_cache: None,
             photo: None,
+            photo_info: None,
+            photo_pixels: (0, 0),
+            photo_transform: PhotoTransform::default(),
+            photo_info_open: false,
+            photo_thumbs: Vec::new(),
+            photo_strip: (0, 10),
+            slideshow_at: None,
             photo_paths: Vec::new(),
             photo_index: 0,
             recents: Vec::new(),
@@ -244,20 +339,39 @@ impl App {
             over_chrome: false,
             scrubbing: false,
             hover_seek: None,
+            seek_focus: false,
             show_remaining: false,
             menu: Menu::None,
-            sidebar_open: false,
+            sidebar_open: layout.sidebar.enabled,
             together_open: false,
             settings_open: false,
             tab: Tab::Appearance,
             file_hover: false,
             toast: None,
             mini_hover: false,
+            chat_input: String::new(),
+            window_focused: true,
+            mini_keyboard: false,
+            chrome: Chrome { from: 1.0, to: 1.0, start: now, duration: Duration::ZERO },
+            system_reduced_motion: false,
+            fonts_pending: FONT_FACES.len(),
+            recents_ready: false,
+            #[cfg(debug_assertions)]
+            screenshot: std::env::var_os("KINORA_SCREENSHOT").map(PathBuf::from),
+            #[cfg(debug_assertions)]
+            screenshot_view: None,
             snap_deadline: None,
         };
+        #[cfg(debug_assertions)]
+        if app.screenshot.is_some() {
+            app.screenshot_view = std::env::var("KINORA_SCREENSHOT_VIEW").ok();
+            app.settings_open = app.screenshot_view.as_deref() == Some("settings");
+        }
+        app.refresh_chrome();
         let mut tasks = vec![
             window::oldest().map(Message::WindowId),
             Task::perform(async { config::load_recent() }, Message::RecentsLoaded),
+            Task::perform(async { config::system_reduced_motion() }, Message::SystemReducedMotion),
             Task::perform(
                 async {
                     match config::config_dir() {
@@ -268,6 +382,7 @@ impl App {
                 |r| Message::CatalogLoaded(Box::new(r)),
             ),
         ];
+        tasks.extend(FONT_FACES.iter().map(|&bytes| iced::font::load(bytes).map(|result| Message::FontLoaded(result.is_ok()))));
         if let Some(p) = std::env::args_os().nth(1) {
             tasks.push(Task::done(Message::Open(PathBuf::from(p))));
         }
@@ -309,27 +424,69 @@ impl App {
         self.fullscreen || self.layout().controls.auto_hide
     }
 
-    /// 0 = hidden, 1 = fully visible.
     pub fn chrome_alpha(&self) -> f32 {
-        let hold = !self.autohide()
-            || self.state != PlaybackState::Playing
-            || self.over_chrome
-            || self.scrubbing
-            || self.menu != Menu::None
-            || self.settings_open;
-        if hold {
-            return 1.0;
+        self.chrome.at(self.now)
+    }
+
+    fn refresh_chrome(&mut self) {
+        let hold = self.over_chrome || self.scrubbing || self.menu != Menu::None || self.seek_focus;
+        let show = if self.pip() && !self.fullscreen {
+            let layout = self.layout();
+            !layout.controls.auto_hide
+                || !(layout.controls.hover_controls || layout.window.hover_controls)
+                || self.mini_hover || hold || (self.window_focused && self.mini_keyboard)
+        } else {
+            !self.autohide() || !self.playing() || hold
+                || self.now.saturating_duration_since(self.last_activity) < Duration::from_millis(self.tokens.autohide_ms.into())
+        };
+        let target = f32::from(show);
+        let duration = if self.cfg.reduced_motion.unwrap_or(self.system_reduced_motion) || self.view != View::Player || self.settings_open {
+            0
+        } else if show {
+            self.tokens.fast_ms
+        } else {
+            self.tokens.normal_ms
+        };
+        if target != self.chrome.to || (duration == 0 && self.chrome.moving(self.now)) {
+            self.chrome = Chrome {
+                from: self.chrome_alpha(),
+                to: target,
+                start: self.now,
+                duration: Duration::from_millis(duration.into()),
+            };
         }
-        let idle = self.now.saturating_duration_since(self.last_activity);
-        let delay = Duration::from_millis(self.tokens.autohide_ms as u64);
-        if idle <= delay {
-            return 1.0;
+    }
+
+    pub fn chapter(&self, at: Micros) -> Option<&str> {
+        self.info.as_ref()?.chapters.iter().rev().find(|c| c.start <= at).map(|c| c.title.as_str())
+    }
+
+    pub fn slideshow_running(&self) -> bool {
+        self.slideshow_at.is_some()
+    }
+
+    pub fn motion_label(&self) -> &'static str {
+        match self.cfg.reduced_motion {
+            None => "Follow system",
+            Some(true) => "On",
+            Some(false) => "Off",
         }
-        if self.cfg.reduced_motion {
-            return 0.0;
+    }
+
+    pub fn seekable(&self) -> bool {
+        self.info.as_ref().is_some_and(|i| i.seekable && self.duration() > 0)
+    }
+
+    fn refresh_timecode(&mut self) {
+        let duration = self.duration();
+        let times = [self.position, duration, duration.saturating_sub(self.position)];
+        for ((label, second), us) in self.timecode.iter_mut().zip(&mut self.timecode_secs).zip(times) {
+            let next = us.max(0) / 1_000_000;
+            if next != *second {
+                *second = next;
+                *label = fmt_time(us);
+            }
         }
-        let t = (idle - delay).as_secs_f32() / (self.tokens.normal_ms.max(1) as f32 / 1000.0);
-        (1.0 - t).clamp(0.0, 1.0)
     }
 
     pub fn aspect(&self) -> f32 {
@@ -343,8 +500,8 @@ impl App {
         }
     }
 
-    pub fn title_text(&self) -> String {
-        if self.view != View::Home && !self.title.is_empty() { self.title.clone() } else { "Kinora".into() }
+    pub fn title_text(&self) -> &str {
+        if self.view != View::Home && !self.title.is_empty() { &self.title } else { "Kinora" }
     }
 
     pub fn window_title(&self) -> String {
@@ -356,7 +513,7 @@ impl App {
     }
 
     pub fn iced_theme(&self) -> iced::Theme {
-        self.tokens.iced_theme()
+        self.iced_theme.clone()
     }
 
     // ---- helpers ---------------------------------------------------------------------------
@@ -374,12 +531,11 @@ impl App {
 
     /// Pull any newer frame, position and events from the engine.
     fn sync_engine(&mut self) {
-        if let Some(f) = self.engine.poll_frame() {
-            if self.frame.is_none() {
-                tracing::info!(pts_us = f.pts, width = f.width, height = f.height, format = ?f.format, "first video frame ready");
-            }
+        if self.frame.is_none()
+            && let (_, Some(f)) = self.engine.frames().snapshot()
+        {
+            tracing::info!(pts_us = f.pts, width = f.width, height = f.height, format = ?f.format, "first video frame ready");
             self.frame = Some(f);
-            self.frame_serial += 1;
         }
         if let Some(info) = &self.info {
             self.position = self.engine.position().min(info.duration.unwrap_or(Micros::MAX));
@@ -392,9 +548,15 @@ impl App {
         for e in evs.drain(..) {
             match e {
                 CoreEvent::Opened(info) => {
-                    self.title = info.title.clone().unwrap_or_default();
+                    if let Some(title) = &info.title {
+                        self.title.clone_from(title);
+                    }
+                    self.selected_audio = info.tracks.iter().find(|track| track.kind == kinora_core::TrackKind::Audio).map(|track| track.id);
                     let d = info.duration.unwrap_or(0).max(1) as f32;
                     self.chapter_fracs = info.chapters.iter().map(|c| c.start as f32 / d).collect();
+                    self.chapter_fracs.retain(|&start| start > 0.0 && start < 1.0);
+                    self.chapter_fracs.sort_unstable_by(f32::total_cmp);
+                    self.chapter_fracs.dedup();
                     self.info = Some(info);
                     if let Some(p) = self.pending_resume.take() {
                         self.engine.command(Command::Seek { to: p, exact: true });
@@ -412,6 +574,7 @@ impl App {
             }
         }
         self.events = evs;
+        self.refresh_timecode();
     }
 
     fn save_config(&self) -> Task<Message> {
@@ -442,7 +605,13 @@ impl App {
         if self.fullscreen {
             return;
         }
-        if pip { self.cfg.mini = Some(g) } else { self.cfg.window = Some(g) }
+        if pip {
+            if remembers_pip(self.layout()) {
+                self.cfg.mini = Some(g);
+            }
+        } else {
+            self.cfg.window = Some(g);
+        }
     }
 
     fn set_level(&self) -> Task<Message> {
@@ -465,8 +634,7 @@ impl App {
         tasks.push(window::set_min_size(id, Some(Size::new(l.window.min_width as f32, l.window.min_height as f32))));
         tasks.push(window::set_level(id, level_for(pinned(&self.cfg, &l))));
         if pip != was_pip {
-            self.store_geometry(was_pip);
-            let geo = if pip { self.cfg.mini } else { self.cfg.window };
+            let geo = if pip { self.cfg.mini.filter(|_| remembers_pip(&l)) } else { self.cfg.window };
             let (dw, dh) = if pip {
                 (l.window.default_width.unwrap_or(400) as f32, l.window.default_height.unwrap_or(225) as f32)
             } else {
@@ -497,10 +665,17 @@ impl App {
         self.close_photo();
         self.current = Some(path.clone());
         self.info = None;
+        self.selected_audio = None;
+        self.hover_seek = None;
+        self.seek_focus = false;
+        self.scrubbing = false;
+        self.over_chrome = false;
+        self.menu = Menu::None;
         self.frame = None;
         self.chapter_fracs.clear();
         self.position = 0;
         self.buffered = 0;
+        self.refresh_timecode();
         self.settings_open = false;
         self.poke();
         if media_kind(&path) == Some(MediaKind::Photo) {
@@ -508,8 +683,13 @@ impl App {
             self.state = PlaybackState::Idle;
             self.view = View::Photo;
             self.photo_paths = vec![path.clone()];
+            self.photo_thumbs = vec![None];
             self.photo_index = 0;
-            self.request_photo(&path);
+            #[cfg(debug_assertions)]
+            if self.screenshot_view.as_deref() == Some("photo") {
+                self.photo_info_open = true;
+            }
+            let photo = self.request_photo(&path);
             let folder = Task::perform(
                 async move {
                     let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -518,7 +698,7 @@ impl App {
                 },
                 |(path, paths)| Message::PhotoFolder(path, paths),
             );
-            return Task::batch([save, folder]);
+            return Task::batch([save, folder, photo]);
         }
         self.pending_resume = self.recents.iter().find(|r| r.path == path).map(|r| r.pos).filter(|p| *p > 0);
         if !self.queue.contains(&path) {
@@ -529,6 +709,13 @@ impl App {
         self.engine.open(&path);
         self.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         self.sync_engine();
+        #[cfg(debug_assertions)]
+        match self.screenshot_view.as_deref() {
+            Some("cinema") => self.menu = Menu::Quick,
+            Some("mini") => self.mini_hover = true,
+            Some("together") => self.together_open = true,
+            _ => {}
+        }
         save
     }
 
@@ -538,9 +725,12 @@ impl App {
         }
         self.photo = None;
         self.photo_paths.clear();
+        self.photo_thumbs.clear();
+        self.photo_strip = (0, 10);
+        self.slideshow_at = None;
     }
 
-    fn request_photo(&mut self, path: &Path) {
+    fn request_photo(&mut self, path: &Path) -> Task<Message> {
         let cache = self.photo_cache.get_or_insert_with(|| {
             let cache = PhotoCache::new(Default::default());
             let wake = self.wake_tx.clone();
@@ -550,18 +740,53 @@ impl App {
         self.title = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         self.toast = None;
         self.home_error = None;
+        self.photo_info = None;
+        self.photo_pixels = (0, 0);
+        self.photo_transform = PhotoTransform::default();
         let generation = cache.advance_generation();
-        self.photo = cache.request(path, PHOTO_DECODE_SIZE, generation).as_deref().map(photo_handle);
+        let cached = cache.request(path, PHOTO_DECODE_SIZE, generation);
         cache.prefetch_neighbours(&self.photo_paths, self.photo_index, 2, PHOTO_DECODE_SIZE, generation);
+        self.photo = cached.as_deref().map(photo_handle);
+        if let Some(image) = cached {
+            self.photo_pixels = (image.width, image.height);
+        }
+        self.request_thumbs();
+        let path = path.to_owned();
+        Task::perform(async move {
+            let info = image_info(&path).ok();
+            (path, Box::new(info))
+        }, |(path, info)| Message::PhotoInfo(path, info))
+    }
+
+    fn request_thumbs(&mut self) {
+        let Some(cache) = &self.photo_cache else { return };
+        let (first, count) = self.photo_strip;
+        let start = first.saturating_sub(3);
+        let end = (first + count + 3).min(self.photo_paths.len());
+        for i in start..end {
+            if self.photo_thumbs[i].is_none() {
+                self.photo_thumbs[i] = cache.request(&self.photo_paths[i], THUMB_SIZE, cache.generation())
+                    .as_deref().map(photo_handle);
+            }
+        }
     }
 
     fn sync_photo(&mut self) {
         let Some(cache) = &self.photo_cache else { return };
         for photo in cache.poll() {
+            if photo.key.max_size == THUMB_SIZE {
+                if let Ok(image) = photo.result
+                    && let Ok(index) = self.photo_paths.binary_search_by(|p| natural_cmp_path(p, &photo.key.path))
+                {
+                    self.photo_thumbs[index] = Some(photo_handle(&image));
+                }
+                continue;
+            }
             match photo.result {
                 Ok(image) => {
                     tracing::info!(path = %photo.key.path.display(), width = image.width, height = image.height, "photo ready");
                     self.photo = Some(photo_handle(&image));
+                    self.photo_pixels = (image.width, image.height);
                 }
                 Err(error) => self.home_error = Some(error),
             }
@@ -570,12 +795,29 @@ impl App {
 
     fn move_photo(&mut self, forward: bool) -> Task<Message> {
         let index = if forward { self.photo_index.checked_add(1) } else { self.photo_index.checked_sub(1) };
-        if let Some((index, path)) = index.and_then(|index| self.photo_paths.get(index).cloned().map(|path| (index, path))) {
-            self.photo_index = index;
-            self.current = Some(path.clone());
-            self.request_photo(&path);
+        index.map_or(Task::none(), |i| self.select_photo(i))
+    }
+
+    fn select_photo(&mut self, index: usize) -> Task<Message> {
+        let Some(path) = self.photo_paths.get(index).cloned() else { return Task::none() };
+        if index == self.photo_index {
+            return Task::none();
         }
-        Task::none()
+        self.photo_index = index;
+        self.current = Some(path.clone());
+        let width = self.win_size.width;
+        let count = (width / 124.0).ceil().max(1.0) as usize;
+        let first = index.saturating_sub(count / 2);
+        let scroll = if index < self.photo_strip.0 || index >= self.photo_strip.0 + self.photo_strip.1 {
+            self.photo_strip = (first, count);
+            iced::widget::operation::scroll_to(
+                iced::widget::Id::new("photo-filmstrip"),
+                scrollable_offset(first as f32 * 124.0),
+            )
+        } else {
+            Task::none()
+        };
+        Task::batch([self.request_photo(&path), scroll])
     }
 
     fn queue_index(&self) -> Option<usize> {
@@ -621,6 +863,17 @@ impl App {
 
     fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
         self.poke();
+        if self.pip() && !self.fullscreen {
+            self.mini_keyboard = true;
+        }
+        if key == Key::Named(Named::Tab) {
+            self.seek_focus = !mods.shift() && self.view == View::Player && !self.settings_open && self.seekable();
+            return if mods.shift() {
+                iced::widget::operation::focus_previous()
+            } else {
+                iced::widget::operation::focus_next()
+            };
+        }
         let big = mods.shift();
         match key.as_ref() {
             Key::Named(Named::ArrowLeft) if self.view == View::Photo && !self.settings_open => return self.move_photo(false),
@@ -649,6 +902,8 @@ impl App {
                     self.menu = Menu::None;
                 } else if self.together_open {
                     self.together_open = false;
+                } else if self.photo_info_open && self.view == View::Photo {
+                    self.photo_info_open = false;
                 } else if self.fullscreen {
                     return self.toggle_fullscreen();
                 }
@@ -677,14 +932,14 @@ impl App {
         if !self.pip() || self.fullscreen {
             return Task::none();
         }
-        const MARGIN: f32 = 16.0;
+        let margin = self.layout().window.snap_margin as f32;
         let taskbar = if cfg!(windows) { 48.0 } else { 0.0 };
         let s = self.win_size;
-        let xs = [MARGIN, monitor.width - s.width - MARGIN];
-        let ys = [MARGIN, monitor.height - s.height - MARGIN - taskbar];
+        let xs = [margin, monitor.width - s.width - margin];
+        let ys = [margin, monitor.height - s.height - margin - taskbar];
         let nearest = |v: f32, c: [f32; 2]| if (v - c[0]).abs() <= (v - c[1]).abs() { c[0] } else { c[1] };
         let (tx, ty) = (nearest(pos.x, xs), nearest(pos.y, ys));
-        let near = (pos.x - tx).abs() < 96.0 && (pos.y - ty).abs() < 96.0;
+        let near = (pos.x - tx).abs() <= 24.0 && (pos.y - ty).abs() <= 24.0;
         if near && ((pos.x - tx).abs() > 0.5 || (pos.y - ty).abs() > 0.5) {
             self.win_pos = Some(Point::new(tx, ty));
             return window::move_to(id, Point::new(tx, ty));
@@ -695,11 +950,21 @@ impl App {
     // ---- update ------------------------------------------------------------------------------
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
+        self.now = Instant::now();
+        let task = self.handle_message(msg);
+        self.refresh_chrome();
+        task
+    }
+
+    fn handle_message(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::WindowId(id) => {
                 self.win = id;
                 // Apply persisted level/decorations quirks that cannot be set before the window exists.
-                return self.set_level();
+                return Task::batch([
+                    self.set_level(),
+                    id.map_or(Task::none(), |id| window::is_maximized(id).map(Message::WinMaximized)),
+                ]);
             }
             Message::Frame(now) => {
                 if self.first_window_frame {
@@ -707,8 +972,9 @@ impl App {
                     tracing::info!(elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0, "first window redraw");
                 }
                 self.now = now;
-                if self.view == View::Player {
-                    self.sync_engine();
+                #[cfg(debug_assertions)]
+                if let Some(task) = self.capture_screenshot() {
+                    return task;
                 }
             }
             Message::MediaReady => match self.view {
@@ -726,13 +992,46 @@ impl App {
                     }
                     self.photo_index = paths.iter().position(|entry| *entry == path).unwrap_or_default();
                     self.photo_paths = paths;
+                    self.photo_thumbs.resize(self.photo_paths.len(), None);
+                    self.photo_thumbs.fill(None);
+                    self.request_thumbs();
                     if let Some(cache) = &self.photo_cache {
                         cache.prefetch_neighbours(&self.photo_paths, self.photo_index, 2, PHOTO_DECODE_SIZE, cache.generation());
                     }
                 }
             }
+            Message::PhotoInfo(path, info) => {
+                if self.view == View::Photo && self.current.as_ref() == Some(&path) {
+                    self.photo_info = *info;
+                }
+            }
+            Message::PhotoSelect(i) => return self.select_photo(i),
+            Message::PhotoScroll { first, count } => {
+                if self.photo_strip != (first, count) {
+                    self.photo_strip = (first, count);
+                    self.request_thumbs();
+                }
+            }
+            Message::PhotoZoom(by) => self.photo_transform.zoom_by(by),
+            Message::PhotoFit => self.photo_transform.fit(),
+            Message::PhotoRotate => self.photo_transform.rotate(),
+            Message::PhotoInfoToggle => self.photo_info_open = !self.photo_info_open,
+            Message::PhotoSlideshow => {
+                self.slideshow_at = self.slideshow_at.is_none().then(|| self.now + Duration::from_secs(4));
+            }
+            Message::FontLoaded(loaded) => {
+                self.fonts_pending = self.fonts_pending.saturating_sub(1);
+                if !loaded {
+                    tracing::warn!("Manrope font could not be loaded");
+                }
+            }
             Message::Tick(now) => {
                 self.now = now;
+                if self.slideshow_at.is_some_and(|at| now >= at) {
+                    let next = self.photo_index + 1;
+                    self.slideshow_at = (next < self.photo_paths.len()).then(|| now + Duration::from_secs(4));
+                    return self.select_photo(next);
+                }
                 if let Some((_, at)) = &self.toast
                     && now.saturating_duration_since(*at) > Duration::from_secs(4)
                 {
@@ -756,6 +1055,10 @@ impl App {
             Message::Poke => self.poke(),
             Message::WinResized(s) => {
                 self.win_size = s;
+                if self.view == View::Photo {
+                    self.photo_strip.1 = (s.width / 124.0).ceil() as usize;
+                    self.request_thumbs();
+                }
                 let l = self.layout();
                 if l.window.borderless && l.window.lock_aspect && !self.fullscreen {
                     let target_h = (s.width / self.aspect()).round();
@@ -766,6 +1069,15 @@ impl App {
                         self.win_size = ns;
                         return window::resize(id, ns);
                     }
+                }
+            }
+            Message::WinMaximized(maximized) => self.maximized = maximized,
+            Message::WinFocused(focused) => {
+                self.window_focused = focused;
+                if !focused {
+                    self.mini_keyboard = false;
+                    self.seek_focus = false;
+                    self.scrubbing = false;
                 }
             }
             Message::WinMoved(p) => {
@@ -795,9 +1107,17 @@ impl App {
                 self.catalog = cat;
                 if let Some(t) = self.catalog.theme(&self.cfg.theme) {
                     self.tokens = Tokens::new(t);
+                    self.iced_theme = self.tokens.iced_theme();
                 }
             }
-            Message::RecentsLoaded(r) => self.recents = r,
+            Message::RecentsLoaded(r) => {
+                self.recents = r;
+                self.recents_ready = true;
+            }
+            Message::ClearRecent => {
+                self.recents.clear();
+                return Task::perform(async { config::save_recent(&[]) }, |_| Message::Noop);
+            }
             Message::PickFile => {
                 return Task::perform(
                     async {
@@ -854,18 +1174,28 @@ impl App {
             }
             Message::SeekStart(f) => {
                 self.scrubbing = true;
-                self.seek_frac(f, false);
+                self.hover_seek = Some(f);
             }
             Message::SeekDrag(f) => {
                 self.hover_seek = Some(f);
-                self.seek_frac(f, false);
             }
-            Message::SeekEnd(f) => {
+            Message::SeekEnd(f, hover) => {
+                self.hover_seek = hover;
                 self.scrubbing = false;
                 self.poke();
                 self.seek_frac(f, true);
             }
             Message::SeekHover(h) => self.hover_seek = h,
+            Message::SeekFocus(focused) => self.seek_focus = focused,
+            Message::SeekChapter(to) => {
+                self.menu = Menu::None;
+                self.cmd(Command::Seek { to, exact: true });
+            }
+            Message::SelectAudio(id) => {
+                self.selected_audio = Some(id);
+                self.menu = Menu::None;
+                self.cmd(Command::SelectTrack { kind: kinora_core::TrackKind::Audio, id: Some(id) });
+            }
             Message::SeekBy(s) => {
                 self.poke();
                 self.cmd(Command::SeekRelative(s * 1_000_000));
@@ -918,11 +1248,15 @@ impl App {
                 return Task::batch([self.set_level(), self.save_config()]);
             }
             Message::ToggleRemaining => self.show_remaining = !self.show_remaining,
-            Message::ToggleMenu(m) => self.menu = if self.menu == m { Menu::None } else { m },
+            Message::ToggleMenu(m) => {
+                self.poke();
+                self.menu = if self.menu == m { Menu::None } else { m };
+            }
             Message::CloseMenus => self.menu = Menu::None,
             Message::SetTheme(id) => {
                 if let Some(t) = self.catalog.theme(&id) {
                     self.tokens = Tokens::new(t);
+                    self.iced_theme = self.tokens.iced_theme();
                     self.cfg.theme = id;
                     return self.save_config();
                 }
@@ -933,12 +1267,16 @@ impl App {
                     return Task::none();
                 }
                 let was_pip = self.pip();
+                self.store_geometry(was_pip);
                 if !was_pip {
-                    self.prev_layout = self.cfg.layout.clone();
+                    self.prev_layout.clone_from(&self.cfg.layout);
                 }
                 self.cfg.layout = id;
                 self.menu = Menu::None;
                 self.sidebar_open = self.layout().sidebar.enabled;
+                self.hover_seek = None;
+                self.seek_focus = false;
+                self.over_chrome = false;
                 let t = self.apply_layout(was_pip);
                 return Task::batch([t, self.save_config()]);
             }
@@ -956,14 +1294,26 @@ impl App {
             }
             Message::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Message::OpenSettings(o) => {
+                self.poke();
+                self.seek_focus = false;
                 self.settings_open = o;
                 self.menu = Menu::None;
             }
-            Message::SettingsTab(t) => self.tab = t,
+            Message::SettingsTab(t) => {
+                self.tab = t;
+                self.settings_open = true;
+                self.menu = Menu::None;
+            }
             Message::ToggleReducedMotion => {
-                self.cfg.reduced_motion = !self.cfg.reduced_motion;
+                self.cfg.reduced_motion = match self.cfg.reduced_motion {
+                    None => Some(true),
+                    Some(true) => Some(false),
+                    Some(false) => None,
+                };
                 return self.save_config();
             }
+            Message::SystemReducedMotion(reduced) => self.system_reduced_motion = reduced,
+            Message::ChatChanged(value) => self.chat_input = value,
             Message::SetBicubic(b) => {
                 self.cfg.bicubic = b;
                 return self.save_config();
@@ -975,7 +1325,7 @@ impl App {
             }
             Message::WinMaximize => {
                 if let Some(id) = self.win {
-                    return window::toggle_maximize(id);
+                    return window::toggle_maximize(id).chain(window::is_maximized(id).map(Message::WinMaximized));
                 }
             }
             Message::WinClose => return self.update(Message::CloseRequested),
@@ -989,10 +1339,23 @@ impl App {
                     return window::drag_resize(id, d);
                 }
             }
-            Message::OverChrome(o) => self.over_chrome = o,
-            Message::MiniHover(h) => self.mini_hover = h,
+            Message::OverChrome(over) => {
+                self.poke();
+                self.over_chrome = over;
+            }
+            Message::MiniHover(hover) => {
+                self.mini_hover = hover;
+                if !hover {
+                    self.mini_keyboard = false;
+                }
+            }
             Message::Toast(s) => self.toast = (!s.is_empty()).then(|| (s, Instant::now())),
             Message::Noop => {}
+            #[cfg(debug_assertions)]
+            Message::ScreenshotSaved(result) => match result {
+                Ok(path) => tracing::info!(?path, "screenshot saved"),
+                Err(error) => tracing::error!(error, "screenshot failed"),
+            },
         }
         Task::none()
     }
@@ -1000,6 +1363,50 @@ impl App {
     fn save_config_debounced(&self) -> Task<Message> {
         // Volume drags are frequent; the config is written on close and on other settings changes.
         Task::none()
+    }
+
+    #[cfg(debug_assertions)]
+    fn screenshot_ready(&self) -> bool {
+        self.screenshot.is_some() && self.win.is_some() && self.fonts_pending == 0 && self.recents_ready
+            && match self.view {
+                View::Home => std::env::args_os().nth(1).is_none(),
+                View::Player => self.frame.is_some() || self.home_error.is_some(),
+                View::Photo => self.home_error.is_some() || (self.photo.is_some()
+                    && (self.screenshot_view.as_deref() != Some("photo") || self.photo_info.is_some())),
+            }
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn screenshot_ready(&self) -> bool { false }
+
+    #[cfg(debug_assertions)]
+    fn capture_screenshot(&mut self) -> Option<Task<Message>> {
+        if !self.screenshot_ready() {
+            return None;
+        }
+        let id = self.win?;
+        let path = self.screenshot.take()?;
+        Some(window::screenshot(id).then(move |shot| {
+            let path = path.clone();
+            Task::perform(async move {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                image::save_buffer_with_format(
+                    &path, &shot.rgba, shot.size.width, shot.size.height,
+                    image::ColorType::Rgba8, image::ImageFormat::Png,
+                ).map_err(|e| e.to_string())?;
+                Ok(path)
+            }, Message::ScreenshotSaved)
+        }))
+    }
+
+    pub fn room_preview(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.screenshot_view.as_deref() == Some("together") {
+            return true;
+        }
+        false
     }
 
     // ---- subscriptions -----------------------------------------------------------------------
@@ -1010,12 +1417,14 @@ impl App {
             window::close_requests().map(|_| Message::CloseRequested),
             Subscription::run_with(self.wake.clone(), |wake| wake.0.clone().map(|()| Message::MediaReady)),
         ];
-        // Only while playing do we ask for frames: idle and paused cost nothing.
-        if self.first_window_frame || self.playing() {
+        let capture_ready = self.screenshot_ready();
+        if self.first_window_frame || capture_ready {
             subs.push(window::frames().map(Message::Frame));
         }
-        if self.toast.is_some() || self.snap_deadline.is_some() {
-            subs.push(iced::time::every(Duration::from_millis(100)).map(Message::Tick));
+        let animating = self.view == View::Player && !self.settings_open && self.chrome.moving(self.now);
+        if animating || self.toast.is_some() || self.snap_deadline.is_some() || self.slideshow_at.is_some() {
+            let delay = if animating { 16 } else { 100 };
+            subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));
         }
         Subscription::batch(subs)
     }
@@ -1033,10 +1442,16 @@ fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Opti
         }
         Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => Some(Message::Poke),
         Event::Window(window::Event::Resized(s)) => Some(Message::WinResized(s)),
+        Event::Window(window::Event::Focused) => Some(Message::WinFocused(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::WinFocused(false)),
         Event::Window(window::Event::Moved(p)) => Some(Message::WinMoved(p)),
         Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHover(true)),
         Event::Window(window::Event::FilesHoveredLeft) => Some(Message::FileHover(false)),
         Event::Window(window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
         _ => None,
     }
+}
+
+fn scrollable_offset(x: f32) -> iced::widget::scrollable::AbsoluteOffset {
+    iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 }
 }

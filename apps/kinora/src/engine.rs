@@ -22,7 +22,7 @@ pub trait Engine: std::fmt::Debug {
     fn buffered(&self) -> Option<Micros> {
         None
     }
-    fn poll_frame(&mut self) -> Option<Arc<VideoFrame>>;
+    fn frames(&self) -> &FrameFeed;
     fn poll_events(&mut self, out: &mut Vec<Event>);
 }
 
@@ -49,7 +49,45 @@ enum Request {
     },
 }
 
-type FrameSlot = Arc<Mutex<Option<(u64, Arc<VideoFrame>)>>>;
+#[derive(Debug, Default)]
+struct FrameSlot {
+    session: u64,
+    revision: u64,
+    serial: u64,
+    frame: Option<Arc<VideoFrame>>,
+}
+
+/// Latest video frame, shared with the retained shader widget. Drawing does not send an app
+/// message or rebuild the UI. A seek rejects stale arrivals while keeping the last picture.
+#[derive(Debug, Default, Clone)]
+pub struct FrameFeed(Arc<Mutex<FrameSlot>>);
+
+impl FrameFeed {
+    fn select(&self, session: u64, revision: u64) {
+        let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.session != session {
+            slot.frame = None;
+        }
+        slot.session = session;
+        slot.revision = revision;
+    }
+
+    fn publish(&self, session: u64, revision: u64, frame: VideoFrame) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.session != session || slot.revision != revision {
+            return false;
+        }
+        let first = slot.frame.is_none();
+        slot.serial += 1;
+        slot.frame = Some(Arc::new(frame));
+        first
+    }
+
+    pub fn snapshot(&self) -> (u64, Option<Arc<VideoFrame>>) {
+        let slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        (slot.serial, slot.frame.clone())
+    }
+}
 
 #[derive(Debug)]
 pub struct RealEngine {
@@ -59,7 +97,7 @@ pub struct RealEngine {
     requests: Option<Sender<Request>>,
     events: Receiver<(u64, Event)>,
     event_tx: Sender<(u64, Event)>,
-    frame: FrameSlot,
+    frame: FrameFeed,
     session: u64,
     revision: u64,
     local_events: Vec<Event>,
@@ -75,7 +113,7 @@ impl RealEngine {
             requests: None,
             events,
             event_tx,
-            frame: Arc::default(),
+            frame: FrameFeed::default(),
             session: 0,
             revision: 0,
             local_events: Vec::new(),
@@ -90,7 +128,7 @@ impl RealEngine {
                 params: Arc::clone(&self.params),
                 wake: self.wake.clone(),
                 events: self.event_tx.clone(),
-                frame: Arc::clone(&self.frame),
+                frame: self.frame.clone(),
                 session_id: 0,
                 revision: 0,
                 session: None,
@@ -128,6 +166,7 @@ impl Engine for RealEngine {
     fn open(&mut self, path: &Path) {
         self.session += 1;
         self.revision += 1;
+        self.frame.select(self.session, self.revision);
         self.send(Request::Open {
             session: self.session,
             revision: self.revision,
@@ -138,6 +177,7 @@ impl Engine for RealEngine {
     fn close(&mut self) {
         self.session += 1;
         self.revision += 1;
+        self.frame.select(self.session, self.revision);
         if self.requests.is_some() {
             self.send(Request::Close);
         }
@@ -162,6 +202,7 @@ impl Engine for RealEngine {
                         | Command::FrameStep { .. }
                 ) {
                     self.revision += 1;
+                    self.frame.select(self.session, self.revision);
                 }
                 self.send(Request::Control {
                     revision: self.revision,
@@ -176,13 +217,8 @@ impl Engine for RealEngine {
         self.clock.now().max(0)
     }
 
-    fn poll_frame(&mut self) -> Option<Arc<VideoFrame>> {
-        let (revision, frame) = self
-            .frame
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take()?;
-        (revision == self.revision).then_some(frame)
+    fn frames(&self) -> &FrameFeed {
+        &self.frame
     }
 
     fn poll_events(&mut self, out: &mut Vec<Event>) {
@@ -200,7 +236,7 @@ struct Worker {
     params: Arc<SharedAudioParams>,
     wake: async_channel::Sender<()>,
     events: Sender<(u64, Event)>,
-    frame: FrameSlot,
+    frame: FrameFeed,
     session_id: u64,
     revision: u64,
     session: Option<Session>,
@@ -314,10 +350,6 @@ impl Worker {
         };
         let to = to.clamp(0, s.pipeline.info().duration.unwrap_or(Micros::MAX).max(0));
         s.pipeline.seek(to, exact);
-        self.frame
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take();
         if let Some(audio) = &mut s.audio {
             audio.output.flush();
             audio.reset();
@@ -405,9 +437,10 @@ impl Worker {
                 self.clock.set(frame.pts);
                 self.emit(Event::Position(frame.pts));
             }
-            *self.frame.lock().unwrap_or_else(|err| err.into_inner()) =
-                Some((self.revision, Arc::new(frame)));
-            let _ = self.wake.try_send(());
+            let first = self.frame.publish(self.session_id, self.revision, frame);
+            if first || !playing {
+                let _ = self.wake.try_send(());
+            }
         }
         if let Some(warning) = warning {
             self.emit(Event::Error(warning));
@@ -799,7 +832,7 @@ mod tests {
 
         let target = 1_015_000;
         engine.command(Command::Seek { to: target, exact: true });
-        let frame = wait_for(|| engine.poll_frame());
+        let frame = wait_for(|| engine.frames().snapshot().1.filter(|frame| frame.pts >= target));
         assert!((target..target + 34_000).contains(&frame.pts));
         assert_eq!(engine.position(), frame.pts);
 

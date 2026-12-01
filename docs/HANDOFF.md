@@ -18,10 +18,25 @@ they never download the whole file). Product spec: `docs/PRD.md`. Architecture: 
 | Themes/layouts (TOML, embedded) | `crates/kinora-theme` | done; **round-3 tokens (Manrope) not yet copied into `builtin/`** |
 | Photo decode, EXIF, prefetch cache | `crates/kinora-image` | done, tested |
 | Watch Together (iroh, range streaming, sync) | `crates/kinora-together` | crate done + tested; **not wired into app UI yet** |
-| Desktop app (iced 0.14) | `apps/kinora` | plays real video/photos; **UI still uses round-2 styling** |
+| Desktop app (iced 0.14) | `apps/kinora` | plays real video/photos; **round-3 restyle mostly done** (see §2a) |
 
 Verification on Windows x64/MSVC (2026-12-02): `cargo test --workspace` 104 passed / 0 failed / 4 ignored; clippy clean.
 Release exe 16.7 MiB. Measured: first window ~1.3 s; RAM after 5 s: 371 MiB (1080p H.264), 1.27 GiB (4K HEVC 10-bit).
+
+## 2a. Round-3 restyle (brief: `docs/RESTYLE.md`) — state as of 2026-12-02
+Codex implemented it, then hit its usage limit right after taking screenshots, so it never wrote a final report.
+- Done (verified by app screenshots in `target/screens/`, not committed): Manrope bundled, Kinora Line icons, vector logo,
+  round-3 tokens, home screen matching `docs/design/comps/home.png`, borderless settings menu with icons, Settings and Photo screens.
+- `KINORA_SCREENSHOT=<path>` env saves a window screenshot after first frame (debug aid for comparing with comps).
+- `cargo build --release -p kinora` passes. `cargo test --workspace` was started after the restyle; re-run to confirm.
+- **Known deviations to fix next:**
+  1. Cinema: top title area and bottom control row render as **solid dark bands** that letterbox the video, instead of
+     transparent gradient scrims over the video (compare `target/screens/cinema.png` vs `docs/design/comps/cinema.png`).
+     Controls must overlay the video; video should fill the window.
+  2. Cinema seek bar: verify chapter splits, accent fill and 3px→5px hover growth match the comp.
+  3. Home: "Open file" button label is not vertically centred.
+  4. Recent-media thumbnails are placeholders (no real poster frames yet).
+  5. Classic, Mini PiP and Watch Together screens were not screenshot-verified.
 
 ## 3. Decisions locked with the product owner
 - Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
@@ -49,10 +64,9 @@ Release exe 16.7 MiB. Measured: first window ~1.3 s; RAM after 5 s: 371 MiB (108
 - Codex's sandbox can't launch headless Edge; run `build.py --render` from Claude's shell instead.
 
 ## 6. Next steps (priority order)
+0. **Finish the round-3 restyle deviations** listed in §2a (Cinema scrims first), re-screenshot, compare with comps.
 1. **Performance pass** (biggest gap vs PRD): startup < 150 ms to window (lazy wgpu/FFmpeg/font init, defer probing),
    RAM (keep frames on GPU / zero-copy HW surfaces, smaller queues, frame pools, avoid CPU NV12 copies), 4K memory.
-2. **Restyle the app to round 3**: Manrope bundled, Kinora Line icons, scrim-based Cinema controls, copy round-3 theme
-   TOMLs into `crates/kinora-theme/builtin/`, match `docs/design/comps/`.
 3. M1 features: subtitles (SRT/ASS/WebVTT/PGS + OpenSubtitles/SubDL search), track selection, pitch-corrected speed,
    playlist/folder playback, thumbnails on seek, frame step back, HLS/DASH/RTSP.
 4. Wire Watch Together into the UI (host/guest panel, RemoteFile → FFmpeg AVIO).
@@ -61,3 +75,5 @@ Release exe 16.7 MiB. Measured: first window ~1.3 s; RAM after 5 s: 371 MiB (108
 ## 7. Session log
 - 2026-12-02 — Research, PRD, architecture; all crates built via Sonnet + Codex agents; MSVC/LLVM/FFmpeg set up;
   design rounds 1–3 (Manrope, custom icons, HTML comps); M0 integrated and verified; first commit pushed.
+- 2026-12-02 (later) — Round-3 restyle implemented by Codex (stopped at its usage limit before final report);
+  release build passes; deviations recorded in §2a. Codex quota resets ~6:20 AM local; Claude also near its limit.

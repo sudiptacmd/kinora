@@ -140,6 +140,10 @@ pub struct Colors {
     pub surface: Rgba,
     pub surface_alt: Rgba,
     pub overlay: Rgba,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrim_top: Option<Rgba>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrim_bottom: Option<Rgba>,
     pub text: Rgba,
     pub text_muted: Rgba,
     pub accent: Rgba,
@@ -151,6 +155,16 @@ pub struct Colors {
     pub seek_track: Rgba,
     pub seek_buffer: Rgba,
     pub seek_fill: Rgba,
+}
+
+impl Colors {
+    pub fn title_scrim(&self) -> Rgba {
+        self.scrim_top.unwrap_or(Rgba { a: self.overlay.a.max(0xe6), ..self.overlay })
+    }
+
+    pub fn transport_scrim(&self) -> Rgba {
+        self.scrim_bottom.unwrap_or(Rgba { a: self.overlay.a.max(0xeb), ..self.overlay })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,27 +220,32 @@ impl Theme {
     /// Returns `(label, ratio)` for each pair.
     pub fn contrast_report(&self) -> Vec<(&'static str, f64)> {
         let c = &self.color;
-        vec![
+        let mut report = vec![
             ("text on background", contrast_ratio(c.text, c.background)),
             ("text on surface", contrast_ratio(c.text, c.surface)),
             ("text on surface_alt", contrast_ratio(c.text, c.surface_alt)),
             ("text_muted on background", contrast_ratio(c.text_muted, c.background)),
             ("text_muted on surface", contrast_ratio(c.text_muted, c.surface)),
             ("accent_text on accent", contrast_ratio(c.accent_text, c.accent)),
-            // The overlay card is translucent: check against the worst-case bright and dark frames.
-            (
-                "text on overlay over white",
-                contrast_ratio(c.text, c.overlay.over(Rgba::new(255, 255, 255, 255))),
-            ),
-            (
-                "text on overlay over black",
-                contrast_ratio(c.text, c.overlay.over(Rgba::new(0, 0, 0, 255))),
-            ),
-            (
-                "text_muted on overlay over white",
-                contrast_ratio(c.text_muted, c.overlay.over(Rgba::new(255, 255, 255, 255))),
-            ),
-        ]
+        ];
+        let white = Rgba::new(255, 255, 255, 255);
+        let black = Rgba::new(0, 0, 0, 255);
+        for (backing, labels) in [
+            (c.overlay, ["text on overlay over white", "text on overlay over black",
+                "text_muted on overlay over white", "text_muted on overlay over black"]),
+            (c.title_scrim(), ["text on top scrim over white", "text on top scrim over black",
+                "text_muted on top scrim over white", "text_muted on top scrim over black"]),
+            (c.transport_scrim(), ["text on bottom scrim over white", "text on bottom scrim over black",
+                "text_muted on bottom scrim over white", "text_muted on bottom scrim over black"]),
+        ] {
+            for (label, (foreground, frame)) in labels.into_iter()
+                .zip([(c.text, white), (c.text, black), (c.text_muted, white), (c.text_muted, black)])
+            {
+                let background = backing.over(frame);
+                report.push((label, contrast_ratio(foreground.over(background), background)));
+            }
+        }
+        report
     }
 
     /// Smallest ratio from [`Theme::contrast_report`].
@@ -293,9 +312,17 @@ pub struct WindowSpec {
     /// Snap to screen corners (with margin) after a drag.
     #[serde(default)]
     pub snap_to_corners: bool,
-    /// Show controls only while hovering (no chrome at rest).
+    #[serde(default = "default_snap_margin")]
+    pub snap_margin: u32,
+    #[serde(default)]
+    pub remember_geometry: bool,
+    /// Legacy spelling of the controls option.
     #[serde(default)]
     pub hover_controls: bool,
+}
+
+fn default_snap_margin() -> u32 {
+    16
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +333,8 @@ pub struct ControlsSpec {
     pub show_playlist_button: bool,
     #[serde(default)]
     pub compact: bool,
+    #[serde(default)]
+    pub hover_controls: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +517,18 @@ mod tests {
                 assert!(ratio >= 4.5, "{}: {label} = {ratio:.2}", t.meta.id);
             }
         }
+    }
+
+    #[test]
+    fn older_tokens_get_scrim_and_layout_defaults() {
+        let src = BUILTIN_THEMES[0].lines().filter(|line| !line.starts_with("scrim_")).collect::<Vec<_>>().join("\n");
+        let c = Theme::parse(&src).unwrap().color;
+        assert_eq!(c.title_scrim(), Rgba { a: 0xe6, ..c.overlay });
+        assert_eq!(c.transport_scrim(), Rgba { a: 0xeb, ..c.overlay });
+        let classic = Layout::parse(BUILTIN_LAYOUTS[1]).unwrap();
+        assert_eq!(classic.window.snap_margin, 16);
+        assert!(!classic.window.remember_geometry);
+        assert!(!classic.controls.hover_controls);
     }
 
     #[test]

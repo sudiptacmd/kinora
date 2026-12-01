@@ -5,6 +5,7 @@ mod app;
 mod config;
 mod engine;
 mod icons;
+mod photo;
 mod seek;
 mod style;
 mod ui;
@@ -60,6 +61,7 @@ fn main() -> iced::Result {
         text_color: theme.palette().text,
     })
     .window(ws)
+    .default_font(style::FONT)
     .antialiasing(false)
     .run()
 }

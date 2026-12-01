@@ -17,7 +17,8 @@ kinora-audio.workspace = true
 kinora-image.workspace = true
 kinora-theme.workspace = true
 kinora-render.workspace = true
-iced = { workspace = true, features = ["svg", "canvas", "advanced", "image", "smol"] }
+iced = { workspace = true, features = ["svg", "advanced", "image", "smol"] }
+image = { workspace = true, features = ["png"] }
 mimalloc = { workspace = true, optional = true }
 serde.workspace = true
 toml.workspace = true
@@ -25,6 +26,9 @@ rfd.workspace = true
 async-channel = "2"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[build-dependencies]
+resvg = { version = "0.45", default-features = false }
 
 [lints]
 workspace = true

@@ -7,7 +7,9 @@ mode = "dark"
 background = "#000000"
 surface = "#0C0C0F"
 surface_alt = "#18191F"
-overlay = "#000000CC"
+overlay = "#000000DB"
+scrim_top = "#000000E6"
+scrim_bottom = "#000000EB"
 text = "#F5F5F7"
 text_muted = "#A9ADB8"
 accent = "#A1EDDF"
@@ -16,24 +18,24 @@ border = "#393D48"
 focus = "#FFD36D"
 danger = "#FF9C9C"
 success = "#8FE3AE"
-seek_track = "#626974"
+seek_track = "#69717C"
 seek_buffer = "#A3ACBC"
 seek_fill = "#A1EDDF"
 
 [shape]
 radius_sm = 6
-radius_md = 10
-radius_lg = 16
-control_height = 40
+radius_md = 8
+radius_lg = 10
+control_height = 36
 border_width = 1
 
 [typography]
-font_family = "Inter"
+font_family = "Manrope"
 size_xs = 11
 size_sm = 13
-size_md = 15
-size_lg = 20
-size_xl = 28
+size_md = 14
+size_lg = 17
+size_xl = 24
 
 [motion]
 fast_ms = 120

@@ -4,6 +4,8 @@ use std::io;
 use std::path::PathBuf;
 
 fn main() -> io::Result<()> {
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    build_icon(&out)?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var_os("CARGO_FEATURE_FFMPEG").is_none()
     {
@@ -18,7 +20,6 @@ fn main() -> io::Result<()> {
     })?)
     .join("bin");
     println!("cargo:rerun-if-changed={}", bin.display());
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let profile = out
         .ancestors()
         .find(|path| path.file_name().is_some_and(|name| name == "build"))
@@ -55,4 +56,29 @@ fn main() -> io::Result<()> {
             "No FFmpeg DLLs found in FFMPEG_DIR/bin",
         ))
     }
+}
+
+fn build_icon(out: &std::path::Path) -> io::Result<()> {
+    const LOGO: &str = "assets/logo.svg";
+    const THEME: &str = "../../crates/kinora-theme/builtin/themes/midnight.toml";
+    println!("cargo:rerun-if-changed={LOGO}");
+    println!("cargo:rerun-if-changed={THEME}");
+    let theme = fs::read_to_string(THEME)?;
+    let accent = theme.lines().find_map(|line| line.strip_prefix("accent = "))
+        .expect("Midnight defines an accent").trim_matches('"');
+    let source = fs::read_to_string(LOGO)?.replace("currentColor", accent);
+    let tree = resvg::usvg::Tree::from_str(&source, &resvg::usvg::Options::default())
+        .map_err(io::Error::other)?;
+    let size = tree.size().to_int_size();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
+        .ok_or_else(|| io::Error::other("Invalid window icon dimensions"))?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    let mut pixels = pixmap.take();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let a = u32::from(pixel[3]);
+        for c in &mut pixel[..3] {
+            *c = (u32::from(*c) * 255 + a / 2).checked_div(a).unwrap_or(0) as u8;
+        }
+    }
+    fs::write(out.join("logo.rgba"), pixels)
 }

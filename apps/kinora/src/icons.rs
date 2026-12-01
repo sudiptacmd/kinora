@@ -1,5 +1,4 @@
-//! Phosphor Regular icons (MIT, see assets/icons/LICENSE-phosphor.txt) embedded as SVG, plus the
-//! placeholder Kinora mark. Handles are created once.
+//! Embedded Kinora Line glyphs and the approved Kinora mark.
 
 use std::sync::OnceLock;
 
@@ -9,50 +8,92 @@ use iced::{Color, Length};
 macro_rules! icons {
     ($($name:ident => $file:literal),* $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        #[allow(dead_code)]
         pub enum Icon { $($name),* }
 
-        const SOURCES: &[&[u8]] = &[
-            $(include_bytes!(concat!("../assets/icons/", $file, ".svg")) as &[u8]),*
-        ];
+        impl Icon {
+            pub fn view<'a>(self, size: f32, color: Color) -> Svg<'a> {
+                match self {
+                    $(Self::$name => {
+                        static HANDLE: OnceLock<svg::Handle> = OnceLock::new();
+                        tinted(handle(&HANDLE, include_bytes!(concat!("../assets/icons/", $file, ".svg"))), size, color)
+                    }),*
+                }
+            }
+        }
     };
 }
 
 icons! {
-    Play => "play", Pause => "pause", SkipBack => "skip-back", SkipForward => "skip-forward",
-    SpeakerHigh => "speaker-high", SpeakerLow => "speaker-low", SpeakerNone => "speaker-none",
-    SpeakerX => "speaker-x", Fullscreen => "arrows-out-simple", ExitFullscreen => "arrows-in-simple",
-    Subtitles => "subtitles", Queue => "queue", More => "dots-three", Gear => "gear",
-    FolderOpen => "folder-open", Link => "link", Users => "users-three", Close => "x",
-    Minimize => "minus", Maximize => "square", Copy => "copy-simple", Send => "paper-plane-right",
-    Pin => "push-pin", Check => "check", CaretRight => "caret-right", Gauge => "gauge",
-    Clock => "clock-counter-clockwise", List => "list-bullets", Sliders => "sliders-horizontal",
-    FileVideo => "file-video", Palette => "palette", Forward10 => "clock-clockwise",
-    Back10 => "clock-counter-clockwise", Layout => "app-window",
+    Play => "play",
+    Pause => "pause",
+    Prev => "prev",
+    Next => "next",
+    VolumeHigh => "volume-2",
+    VolumeLow => "volume-1",
+    VolumeNone => "volume-0",
+    Mute => "mute",
+    Fullscreen => "fullscreen",
+    ExitFullscreen => "exit-fullscreen",
+    Subtitles => "subtitles",
+    Playlist => "playlist",
+    Settings => "settings",
+    FolderOpen => "folder-open",
+    Url => "url",
+    Together => "together",
+    Close => "close",
+    Minimize => "minimize",
+    Maximize => "maximize",
+    Restore => "restore",
+    Copy => "copy",
+    Send => "send",
+    Pin => "pin",
+    Pinned => "pinned",
+    ChevronRight => "chevron-right",
+    ChevronDown => "chevron-down",
+    Speed => "speed",
+    Film => "film",
+    Appearance => "appearance",
+    Privacy => "privacy",
+    Forward10 => "skip-fwd-10",
+    Back10 => "skip-back-10",
+    Pip => "pip",
+    ExitPip => "exit-pip",
+    AudioTrack => "audio-track",
+    Chapters => "chapters",
+    Info => "info",
+    ZoomIn => "zoom-in",
+    ZoomOut => "zoom-out",
+    Rotate => "rotate",
+    PrevPhoto => "prev-photo",
+    NextPhoto => "next-photo",
+    Emoji => "emoji",
+    Slideshow => "slideshow",
+    Plus => "plus",
 }
 
-static HANDLES: OnceLock<Vec<svg::Handle>> = OnceLock::new();
-static MARK: OnceLock<svg::Handle> = OnceLock::new();
-
-impl Icon {
-    pub fn handle(self) -> svg::Handle {
-        HANDLES
-            .get_or_init(|| SOURCES.iter().map(|b| svg::Handle::from_memory(*b)).collect())[self as usize]
-            .clone()
-    }
-
-    /// A tinted square icon of `size` logical px.
-    pub fn view<'a>(self, size: f32, color: Color) -> Svg<'a> {
-        tinted(self.handle(), size, color)
-    }
+fn handle(cache: &OnceLock<svg::Handle>, source: &'static [u8]) -> svg::Handle {
+    cache.get_or_init(|| svg::Handle::from_memory(source)).clone()
 }
 
-/// Placeholder brand mark (two offset cards with a play cut-out).
 pub fn mark<'a>(size: f32, color: Color) -> Svg<'a> {
-    let h = MARK
-        .get_or_init(|| svg::Handle::from_memory(include_bytes!("../assets/mark.svg") as &[u8]))
-        .clone();
-    tinted(h, size, color)
+    static MARK: OnceLock<svg::Handle> = OnceLock::new();
+    tinted(handle(&MARK, include_bytes!("../assets/logo.svg")), size, color)
+}
+
+pub fn layout_preview<'a>() -> Svg<'a> {
+    static PREVIEW: OnceLock<svg::Handle> = OnceLock::new();
+    svg(handle(&PREVIEW, include_bytes!("../assets/layout-preview.svg")))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .content_fit(iced::ContentFit::Cover)
+}
+
+pub fn pip_scrim<'a>(color: Color) -> Svg<'a> {
+    static SCRIM: OnceLock<svg::Handle> = OnceLock::new();
+    svg(handle(&SCRIM, include_bytes!("../assets/pip-scrim.svg")))
+        .width(Length::Fixed(304.0))
+        .height(Length::Fixed(120.0))
+        .style(move |_, _| svg::Style { color: Some(color) })
 }
 
 fn tinted<'a>(h: svg::Handle, size: f32, color: Color) -> Svg<'a> {
