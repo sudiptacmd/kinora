@@ -1,0 +1,4 @@
+# Local dev defaults. Override with real environment variables on other machines (see docs/BUILDING.md).
+[env]
+FFMPEG_DIR = { value = "third_party/ffmpeg", relative = true, force = false }
+LIBCLANG_PATH = { value = "C:\\Program Files\\LLVM\\bin", force = false }

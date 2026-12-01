@@ -1,0 +1,22 @@
+[package]
+name = "kinora-media"
+description = "Kinora demux/decode abstraction, synthetic source and FFmpeg backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# FFmpeg backend. Needs FFmpeg dev libraries (FFMPEG_DIR) and libclang at build time.
+ffmpeg = ["dep:ffmpeg-next"]
+
+[dependencies]
+kinora-core.workspace = true
+bytes.workspace = true
+crossbeam-channel.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ffmpeg-next = { workspace = true, optional = true }
+
+[lints]
+workspace = true

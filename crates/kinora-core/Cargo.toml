@@ -1,0 +1,12 @@
+[package]
+name = "kinora-core"
+description = "Kinora core types, commands/events and master clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+
+[lints]
+workspace = true

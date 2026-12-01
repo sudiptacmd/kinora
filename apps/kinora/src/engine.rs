@@ -1,0 +1,817 @@
+//! UI-facing player handle and the worker that owns decoding and audio output.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kinora_audio::{AudioOutput, AudioProducer, PushOutcome, Resampler, remap_channels};
+use kinora_core::{
+    AudioChunk, Command, Event, MasterClock, MediaInfo, Micros, PlaybackState, SharedAudioParams,
+    TrackKind, VideoFrame,
+};
+use kinora_media::{AudioTarget, Pipeline, PipelineEvent, open_source};
+
+pub trait Engine: std::fmt::Debug {
+    fn open(&mut self, path: &Path);
+    fn close(&mut self);
+    fn command(&mut self, cmd: Command);
+    fn position(&self) -> Micros;
+    /// End of the buffered range, if known.
+    fn buffered(&self) -> Option<Micros> {
+        None
+    }
+    fn poll_frame(&mut self) -> Option<Arc<VideoFrame>>;
+    fn poll_events(&mut self, out: &mut Vec<Event>);
+}
+
+#[derive(Debug, Clone)]
+pub struct Wake(pub async_channel::Receiver<()>);
+
+impl std::hash::Hash for Wake {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // The application has one wake channel for its entire lifetime.
+        state.write_u8(0);
+    }
+}
+
+enum Request {
+    Open {
+        session: u64,
+        revision: u64,
+        path: PathBuf,
+    },
+    Close,
+    Control {
+        revision: u64,
+        command: Command,
+    },
+}
+
+type FrameSlot = Arc<Mutex<Option<(u64, Arc<VideoFrame>)>>>;
+
+#[derive(Debug)]
+pub struct RealEngine {
+    clock: Arc<MasterClock>,
+    params: Arc<SharedAudioParams>,
+    wake: async_channel::Sender<()>,
+    requests: Option<Sender<Request>>,
+    events: Receiver<(u64, Event)>,
+    event_tx: Sender<(u64, Event)>,
+    frame: FrameSlot,
+    session: u64,
+    revision: u64,
+    local_events: Vec<Event>,
+}
+
+impl RealEngine {
+    pub fn new(wake: async_channel::Sender<()>) -> Self {
+        let (event_tx, events) = mpsc::channel();
+        Self {
+            clock: Arc::new(MasterClock::new()),
+            params: SharedAudioParams::new(),
+            wake,
+            requests: None,
+            events,
+            event_tx,
+            frame: Arc::default(),
+            session: 0,
+            revision: 0,
+            local_events: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, request: Request) {
+        if self.requests.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let worker = Worker {
+                clock: Arc::clone(&self.clock),
+                params: Arc::clone(&self.params),
+                wake: self.wake.clone(),
+                events: self.event_tx.clone(),
+                frame: Arc::clone(&self.frame),
+                session_id: 0,
+                revision: 0,
+                session: None,
+                state: PlaybackState::Idle,
+                last_position_event: Instant::now(),
+            };
+            match std::thread::Builder::new()
+                .name("kinora-player".into())
+                .spawn(move || worker.run(rx))
+            {
+                Ok(_) => self.requests = Some(tx),
+                Err(err) => {
+                    self.local_events
+                        .push(Event::StateChanged(PlaybackState::Error));
+                    self.local_events.push(Event::Error(err.to_string()));
+                    return;
+                }
+            }
+        }
+        if self
+            .requests
+            .as_ref()
+            .is_some_and(|tx| tx.send(request).is_err())
+        {
+            self.requests = None;
+            self.local_events
+                .push(Event::StateChanged(PlaybackState::Error));
+            self.local_events
+                .push(Event::Error("Playback worker stopped unexpectedly.".into()));
+        }
+    }
+}
+
+impl Engine for RealEngine {
+    fn open(&mut self, path: &Path) {
+        self.session += 1;
+        self.revision += 1;
+        self.send(Request::Open {
+            session: self.session,
+            revision: self.revision,
+            path: path.to_owned(),
+        });
+    }
+
+    fn close(&mut self) {
+        self.session += 1;
+        self.revision += 1;
+        if self.requests.is_some() {
+            self.send(Request::Close);
+        }
+    }
+
+    fn command(&mut self, cmd: Command) {
+        match cmd {
+            Command::Open(path) => self.open(Path::new(&path)),
+            Command::SetVolume(volume) => self.params.set_volume(volume),
+            Command::SetMuted(muted) => self.params.set_muted(muted),
+            Command::SetRate(rate) if self.requests.is_none() => {
+                if rate.is_finite() {
+                    self.params.set_rate(rate);
+                }
+            }
+            command if self.requests.is_some() => {
+                if matches!(
+                    command,
+                    Command::Stop
+                        | Command::Seek { .. }
+                        | Command::SeekRelative(_)
+                        | Command::FrameStep { .. }
+                ) {
+                    self.revision += 1;
+                }
+                self.send(Request::Control {
+                    revision: self.revision,
+                    command,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn position(&self) -> Micros {
+        self.clock.now().max(0)
+    }
+
+    fn poll_frame(&mut self) -> Option<Arc<VideoFrame>> {
+        let (revision, frame) = self
+            .frame
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()?;
+        (revision == self.revision).then_some(frame)
+    }
+
+    fn poll_events(&mut self, out: &mut Vec<Event>) {
+        out.append(&mut self.local_events);
+        out.extend(
+            self.events
+                .try_iter()
+                .filter_map(|(session, event)| (session == self.session).then_some(event)),
+        );
+    }
+}
+
+struct Worker {
+    clock: Arc<MasterClock>,
+    params: Arc<SharedAudioParams>,
+    wake: async_channel::Sender<()>,
+    events: Sender<(u64, Event)>,
+    frame: FrameSlot,
+    session_id: u64,
+    revision: u64,
+    session: Option<Session>,
+    state: PlaybackState,
+    last_position_event: Instant,
+}
+
+impl Worker {
+    fn run(mut self, requests: Receiver<Request>) {
+        loop {
+            let poll = self.state == PlaybackState::Playing
+                || self.session.as_ref().is_some_and(|session| session.preview);
+            let request = if poll {
+                requests.recv_timeout(Duration::from_millis(4))
+            } else {
+                requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match request {
+                Ok(Request::Open {
+                    session,
+                    revision,
+                    path,
+                }) => self.open(session, revision, &path),
+                Ok(Request::Close) => self.reset(),
+                Ok(Request::Control { revision, command }) => self.control(revision, command),
+                Err(RecvTimeoutError::Timeout) => self.update(),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.send((self.session_id, event));
+        let _ = self.wake.try_send(());
+    }
+
+    fn set_state(&mut self, state: PlaybackState) {
+        if self.state != state {
+            self.state = state;
+            self.emit(Event::StateChanged(state));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.session = None;
+        self.clock.pause();
+        self.clock.set(0);
+        self.state = PlaybackState::Idle;
+    }
+
+    fn open(&mut self, id: u64, revision: u64, path: &Path) {
+        self.reset();
+        self.session_id = id;
+        self.revision = revision;
+        self.set_state(PlaybackState::Loading);
+        self.clock.set_rate(self.params.rate());
+        match Session::open(path, &self.params, &self.clock) {
+            Ok((session, info, warning)) => {
+                tracing::info!(path = %path.display(), "media opened");
+                self.session = Some(session);
+                self.emit(Event::Opened(info));
+                self.set_state(PlaybackState::Paused);
+                if let Some(warning) = warning {
+                    self.emit(Event::Error(warning));
+                }
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn fail(&mut self, error: String) {
+        tracing::error!(%error, "playback failed");
+        self.session = None;
+        self.clock.pause();
+        self.set_state(PlaybackState::Error);
+        self.emit(Event::Error(error));
+    }
+
+    fn pause(&mut self) {
+        if let Some(audio) = self.session.as_ref().and_then(|s| s.audio.as_ref()) {
+            audio.output.pause();
+        }
+        self.clock.pause();
+        self.set_state(PlaybackState::Paused);
+    }
+
+    fn play(&mut self) {
+        if self.state == PlaybackState::Ended {
+            if !self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.pipeline.info().seekable)
+            {
+                return;
+            }
+            self.seek(0, true);
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if let Some(audio) = &s.audio {
+            audio.output.resume();
+        }
+        self.clock.start();
+        self.set_state(PlaybackState::Playing);
+    }
+
+    fn seek(&mut self, to: Micros, exact: bool) {
+        let Some(s) = self.session.as_mut().filter(|s| s.pipeline.info().seekable) else {
+            return;
+        };
+        let to = to.clamp(0, s.pipeline.info().duration.unwrap_or(Micros::MAX).max(0));
+        s.pipeline.seek(to, exact);
+        self.frame
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(audio) = &mut s.audio {
+            audio.output.flush();
+            audio.reset();
+        }
+        self.clock.set(to);
+        s.preview = s.pipeline.has_video();
+        s.early_frame = None;
+        s.last_video_end = to;
+        s.last_video_pts = None;
+        s.silent_audio_end = to;
+        s.video_eof = !s.pipeline.has_video();
+        s.audio_eof = !s.pipeline.has_audio();
+        s.audio_deadline = None;
+        self.emit(Event::Position(to));
+        if self.state == PlaybackState::Ended {
+            self.set_state(PlaybackState::Paused);
+        }
+    }
+
+    fn control(&mut self, revision: u64, command: Command) {
+        self.revision = revision;
+        if let Command::SetRate(rate) = command {
+            if rate.is_finite() && self.params.rate() != rate.clamp(0.25, 4.0) {
+                self.params.set_rate(rate);
+                self.clock.set_rate(self.params.rate());
+                if self.session.as_ref().is_some_and(|s| s.audio.is_some()) {
+                    self.seek(self.clock.now(), true);
+                }
+            }
+            return;
+        }
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        match command {
+            Command::Play => self.play(),
+            Command::Pause => self.pause(),
+            Command::TogglePause if self.state == PlaybackState::Playing => self.pause(),
+            Command::TogglePause => self.play(),
+            Command::Stop => {
+                let seekable = s.pipeline.info().seekable;
+                self.pause();
+                if seekable {
+                    self.seek(0, true);
+                } else {
+                    self.reset();
+                    self.emit(Event::StateChanged(PlaybackState::Idle));
+                    self.emit(Event::Position(0));
+                }
+            }
+            Command::Seek { to, exact } => self.seek(to, exact),
+            Command::SeekRelative(delta) => self.seek(self.clock.now().saturating_add(delta), true),
+            Command::FrameStep { forward } => {
+                let position = s.last_video_pts.unwrap_or_else(|| self.clock.now());
+                let delta = if forward { 1 } else { -s.frame_period };
+                self.pause();
+                self.seek(position.saturating_add(delta), true);
+            }
+            _ => {}
+        }
+    }
+
+    fn update(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let playing = self.state == PlaybackState::Playing;
+        let now = self.clock.now();
+        let update = s.update(now, playing, self.params.rate());
+        let SessionUpdate {
+            frame,
+            ended,
+            warning,
+        } = match update {
+            Ok(update) => update,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+        if let Some(frame) = frame {
+            if !playing && frame.pts > now {
+                // Exact seek can land between video timestamps. Anchor the paused preview
+                // to the first frame the decoder can deliver at or after the requested time.
+                self.clock.set(frame.pts);
+                self.emit(Event::Position(frame.pts));
+            }
+            *self.frame.lock().unwrap_or_else(|err| err.into_inner()) =
+                Some((self.revision, Arc::new(frame)));
+            let _ = self.wake.try_send(());
+        }
+        if let Some(warning) = warning {
+            self.emit(Event::Error(warning));
+        }
+        if ended {
+            self.pause();
+            self.emit(Event::Position(self.clock.now().max(0)));
+            self.set_state(PlaybackState::Ended);
+            self.emit(Event::EndOfStream);
+        } else if playing && self.last_position_event.elapsed() >= Duration::from_millis(100) {
+            self.last_position_event = Instant::now();
+            self.emit(Event::Position(now.max(0)));
+        }
+    }
+}
+
+struct Session {
+    pipeline: Pipeline,
+    audio: Option<AudioFeed>,
+    early_frame: Option<VideoFrame>,
+    preview: bool,
+    video_eof: bool,
+    audio_eof: bool,
+    audio_deadline: Option<Instant>,
+    last_video_end: Micros,
+    last_video_pts: Option<Micros>,
+    silent_audio_end: Micros,
+    frame_period: Micros,
+}
+
+struct SessionUpdate {
+    frame: Option<VideoFrame>,
+    ended: bool,
+    warning: Option<String>,
+}
+
+impl Session {
+    fn open(
+        path: &Path,
+        params: &Arc<SharedAudioParams>,
+        clock: &Arc<MasterClock>,
+    ) -> Result<(Self, MediaInfo, Option<String>), String> {
+        #[cfg(feature = "ffmpeg")]
+        let uri = path.to_string_lossy();
+        #[cfg(not(feature = "ffmpeg"))]
+        let uri = {
+            let uri = path.to_string_lossy();
+            if uri.starts_with("synthetic://") {
+                uri
+            } else {
+                "synthetic://test".into()
+            }
+        };
+        let mut target = AudioTarget::default();
+        let source = open_source(&uri, target).map_err(|err| err.to_string())?;
+        let mut warning = None;
+        let audio = if source
+            .info()
+            .tracks
+            .iter()
+            .any(|track| track.kind == TrackKind::Audio)
+        {
+            match AudioOutput::open(Arc::clone(params), Arc::clone(clock)) {
+                Ok((output, producer)) => {
+                    output.pause();
+                    target = AudioTarget {
+                        sample_rate: output.sample_rate(),
+                        channels: output.channels(),
+                    };
+                    Some(AudioFeed::new(output, producer))
+                }
+                Err(err) => {
+                    warning = Some(format!("Audio output is unavailable. {err}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let pipeline = Pipeline::start(source, target).map_err(|err| err.to_string())?;
+        if !pipeline.has_video() && !pipeline.has_audio() {
+            return Err("This file contains no playable audio or video.".into());
+        }
+        if !pipeline.has_video()
+            && let Some(error) = warning
+        {
+            return Err(error);
+        }
+        let video = pipeline.has_video();
+        let audio_eof = !pipeline.has_audio();
+        let mut info = pipeline.info().clone();
+        if info.title.as_ref().is_none_or(String::is_empty) {
+            info.title = path
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned());
+        }
+        let frame_period = info
+            .frame_rate
+            .filter(|fps| *fps > 0.0)
+            .map_or(33_333, |fps| (1_000_000.0 / fps).round() as Micros)
+            .max(1);
+        Ok((
+            Self {
+                pipeline,
+                audio,
+                early_frame: None,
+                preview: video,
+                video_eof: !video,
+                audio_eof,
+                audio_deadline: None,
+                last_video_end: 0,
+                last_video_pts: None,
+                silent_audio_end: 0,
+                frame_period,
+            },
+            info,
+            warning,
+        ))
+    }
+
+    fn update(&mut self, now: Micros, playing: bool, rate: f64) -> Result<SessionUpdate, String> {
+        let serial = self.pipeline.serial();
+        for event in self.pipeline.events().try_iter() {
+            match event {
+                PipelineEvent::Error(error) => return Err(error),
+                PipelineEvent::VideoEnded { serial: s } if s == serial => self.video_eof = true,
+                PipelineEvent::AudioEnded { serial: s } if s == serial => self.audio_eof = true,
+                _ => {}
+            }
+        }
+        let warning = if self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.output.is_failed())
+        {
+            if !self.pipeline.has_video() {
+                return Err("The audio device disconnected.".into());
+            }
+            self.audio = None;
+            Some("The audio device disconnected. Playback will continue in silence.".into())
+        } else {
+            None
+        };
+        if playing {
+            if let Some(audio) = &mut self.audio {
+                audio.feed(&self.pipeline, self.audio_eof, rate)?;
+            } else {
+                // Consume queued audio to keep the demuxer moving when playing silently.
+                for _ in 0..32 {
+                    let Some(chunk) = self.pipeline.recv_audio_timeout(Duration::ZERO) else {
+                        break;
+                    };
+                    let frames = chunk.samples.len() / usize::from(chunk.channels);
+                    let duration =
+                        (frames as u64 * 1_000_000 / u64::from(chunk.sample_rate)) as Micros;
+                    self.silent_audio_end = self
+                        .silent_audio_end
+                        .max(chunk.pts.saturating_add(duration));
+                }
+            }
+        }
+        let mut due = None;
+        while let Some(frame) = self
+            .early_frame
+            .take()
+            .or_else(|| self.pipeline.recv_video_timeout(Duration::ZERO))
+        {
+            if self.last_video_pts.is_some_and(|last| frame.pts < last) {
+                continue;
+            }
+            // A paused exact seek previews the first frame at or after the requested position.
+            if frame.pts > now && (playing || !self.preview) {
+                self.early_frame = Some(frame);
+                break;
+            }
+            self.last_video_end = frame.pts.saturating_add(self.frame_period);
+            self.last_video_pts = Some(frame.pts);
+            due = Some(frame);
+            if !playing {
+                break;
+            }
+        }
+        if due.is_some() || self.video_eof {
+            self.preview = false;
+        }
+        let audio_empty = self.audio_eof
+            && self.pipeline.audio_rx().is_empty()
+            && self.audio.as_ref().is_none_or(AudioFeed::is_empty);
+        if playing && audio_empty {
+            self.audio_deadline.get_or_insert_with(|| {
+                Instant::now()
+                    + self
+                        .audio
+                        .as_ref()
+                        .map_or(Duration::ZERO, |audio| audio.output.latency())
+            });
+        } else {
+            self.audio_deadline = None;
+        }
+        let ended = playing
+            && self.video_eof
+            && self.early_frame.is_none()
+            && self.pipeline.video_rx().is_empty()
+            && now >= self.last_video_end.max(self.silent_audio_end)
+            && self
+                .audio_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        Ok(SessionUpdate {
+            frame: due,
+            ended,
+            warning,
+        })
+    }
+}
+
+struct AudioFeed {
+    output: AudioOutput,
+    producer: AudioProducer,
+    pending: VecDeque<(AudioChunk, f64)>,
+    resampler: Option<(Resampler, f64)>,
+    next_pts: Option<Micros>,
+}
+
+impl AudioFeed {
+    fn new(output: AudioOutput, producer: AudioProducer) -> Self {
+        Self {
+            output,
+            producer,
+            pending: VecDeque::new(),
+            resampler: None,
+            next_pts: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.resampler = None;
+        self.next_pts = None;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.resampler.is_none() && self.producer.queued_frames() == 0
+    }
+
+    fn feed(&mut self, pipeline: &Pipeline, eof: bool, rate: f64) -> Result<(), String> {
+        loop {
+            if let Some((chunk, speed)) = self.pending.pop_front() {
+                match self
+                    .producer
+                    .push_at_rate(chunk, speed)
+                    .map_err(|err| err.to_string())?
+                {
+                    PushOutcome::Pushed => continue,
+                    PushOutcome::WouldBlock(chunk) => {
+                        self.pending.push_front((chunk, speed));
+                        return Ok(());
+                    }
+                }
+            }
+            let Some(chunk) = pipeline.recv_audio_timeout(Duration::ZERO) else {
+                if eof && self.resampler.is_some() {
+                    self.finish_resampler()?;
+                    continue;
+                }
+                return Ok(());
+            };
+            self.convert(chunk, rate)?;
+        }
+    }
+
+    fn convert(&mut self, chunk: AudioChunk, rate: f64) -> Result<(), String> {
+        let channels = self.producer.channels();
+        let device_rate = self.producer.sample_rate();
+        let input_rate = (f64::from(chunk.sample_rate) * rate).round().max(1.0) as u32;
+        if self
+            .resampler
+            .as_ref()
+            .is_some_and(|(resampler, speed)| resampler.in_rate() != input_rate || *speed != rate)
+        {
+            self.finish_resampler()?;
+        }
+        let samples = if chunk.channels == channels {
+            chunk.samples
+        } else {
+            let mut remapped = Vec::new();
+            remap_channels(&chunk.samples, chunk.channels, channels, &mut remapped);
+            remapped
+        };
+        if input_rate == device_rate {
+            self.queue(chunk.pts, samples, rate);
+        } else {
+            if self.resampler.is_none() {
+                let resampler = Resampler::new(input_rate, device_rate, channels)
+                    .map_err(|err| err.to_string())?;
+                self.resampler = Some((resampler, rate));
+                self.next_pts = Some(chunk.pts);
+            }
+            if let Some((resampler, _)) = &mut self.resampler {
+                let mut converted = Vec::new();
+                resampler
+                    .process(&samples, &mut converted)
+                    .map_err(|err| err.to_string())?;
+                self.queue(self.next_pts.unwrap_or(chunk.pts), converted, rate);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_resampler(&mut self) -> Result<(), String> {
+        if let Some((mut resampler, rate)) = self.resampler.take() {
+            let mut converted = Vec::new();
+            resampler
+                .finish(&mut converted)
+                .map_err(|err| err.to_string())?;
+            self.queue(self.next_pts.unwrap_or(0), converted, rate);
+            self.next_pts = None;
+        }
+        Ok(())
+    }
+
+    fn queue(&mut self, pts: Micros, samples: Vec<f32>, rate: f64) {
+        let channels = self.producer.channels();
+        let sample_rate = self.producer.sample_rate();
+        let capacity = self.producer.capacity_frames() * usize::from(channels);
+        let time = |count: usize| {
+            (count as f64 * (1_000_000.0 * rate / f64::from(sample_rate) / f64::from(channels)))
+                .round() as Micros
+        };
+        self.next_pts = Some(pts.saturating_add(time(samples.len())));
+        if samples.len() > capacity {
+            self.pending
+                .extend(samples.chunks(capacity).enumerate().map(|(i, samples)| {
+                    (
+                        AudioChunk {
+                            pts: pts.saturating_add(time(i * capacity)),
+                            sample_rate,
+                            channels,
+                            samples: samples.to_vec(),
+                        },
+                        rate,
+                    )
+                }));
+        } else if !samples.is_empty() {
+            self.pending.push_back((
+                AudioChunk {
+                    pts,
+                    sample_rate,
+                    channels,
+                    samples,
+                },
+                rate,
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_for<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(value) = poll() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "playback update timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_for_event(engine: &mut RealEngine, expected: impl Fn(&Event) -> bool) {
+        let mut events = Vec::new();
+        wait_for(|| {
+            engine.poll_events(&mut events);
+            let found = events.iter().any(&expected);
+            events.clear();
+            found.then_some(())
+        });
+    }
+
+    #[test]
+    fn synthetic_transport_seeks_stops_and_reaches_end() {
+        let (wake, _rx) = async_channel::bounded(1);
+        let mut engine = RealEngine::new(wake);
+        engine.command(Command::SetMuted(true));
+        engine.open(Path::new("synthetic://test?duration=2"));
+        wait_for_event(&mut engine, |event| matches!(event, Event::Opened(_)));
+
+        let target = 1_015_000;
+        engine.command(Command::Seek { to: target, exact: true });
+        let frame = wait_for(|| engine.poll_frame());
+        assert!((target..target + 34_000).contains(&frame.pts));
+        assert_eq!(engine.position(), frame.pts);
+
+        engine.command(Command::Play);
+        wait_for_event(&mut engine, |event| *event == Event::StateChanged(PlaybackState::Playing));
+        engine.command(Command::Pause);
+        wait_for_event(&mut engine, |event| *event == Event::StateChanged(PlaybackState::Paused));
+        engine.command(Command::SetRate(2.0));
+        engine.command(Command::Stop);
+        wait_for_event(&mut engine, |event| *event == Event::Position(0));
+        assert_eq!(engine.position(), 0);
+        engine.command(Command::Play);
+        wait_for_event(&mut engine, |event| *event == Event::EndOfStream);
+    }
+}

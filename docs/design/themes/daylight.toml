@@ -1,0 +1,43 @@
+[meta]
+id = "daylight"
+name = "Daylight"
+mode = "light"
+
+[color]
+background = "#F4F1EB"
+surface = "#FFFDF7"
+surface_alt = "#E8E4DE"
+overlay = "#FFFDF7DB"
+scrim_top = "#FFFDF7E6"
+scrim_bottom = "#FFFDF7EB"
+text = "#202530"
+text_muted = "#505765"
+accent = "#8E470C"
+accent_text = "#FFF9F2"
+border = "#C8C0B6"
+focus = "#0057A5"
+danger = "#A12A35"
+success = "#226547"
+seek_track = "#84786F"
+seek_buffer = "#62564D"
+seek_fill = "#8E470C"
+
+[shape]
+radius_sm = 6
+radius_md = 8
+radius_lg = 10
+control_height = 36
+border_width = 1
+
+[typography]
+font_family = "Manrope"
+size_xs = 11
+size_sm = 13
+size_md = 14
+size_lg = 17
+size_xl = 24
+
+[motion]
+fast_ms = 120
+normal_ms = 200
+autohide_ms = 2500

@@ -1,0 +1,21 @@
+[meta]
+id = "classic"
+name = "Classic"
+
+[window]
+title_bar = "system"
+min_width = 640
+min_height = 360
+always_on_top = false
+
+[controls]
+placement = "docked"
+auto_hide = false
+show_title = true
+show_playlist_button = true
+compact = false
+
+[sidebar]
+enabled = true
+position = "right"
+width = 320

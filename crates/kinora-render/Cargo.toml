@@ -1,0 +1,15 @@
+[package]
+name = "kinora-render"
+description = "Kinora wgpu video renderer (YUV->RGB, letterboxing, scaling)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kinora-core.workspace = true
+# Only used for its re-export of the matching `wgpu` (iced::widget::shader::wgpu).
+iced = { workspace = true, features = ["wgpu"] }
+bytemuck = "1"
+
+[lints]
+workspace = true

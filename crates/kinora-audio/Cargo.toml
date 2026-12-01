@@ -1,0 +1,17 @@
+[package]
+name = "kinora-audio"
+description = "Kinora audio output, resampling and DSP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kinora-core.workspace = true
+cpal.workspace = true
+rubato.workspace = true
+ringbuf.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

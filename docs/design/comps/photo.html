@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Photo viewer · Kinora</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800&amp;display=swap">
+  <link rel="stylesheet" href="themes.css">
+  <link rel="stylesheet" href="comp.css">
+  
+</head>
+<body class="theme-midnight">
+<main class="shell photo">
+      
+    <header class="window ">
+      <div class="window-label"><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Kinora">
+  <title>Kinora</title>
+  <path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/>
+  <circle cx="9" cy="55" r="5.5" fill="currentColor"/>
+</svg><span>Basalt Study 03</span></div>
+      <div class="window-actions"><button type="button" class="icon-button " aria-label="Zoom out" title="Zoom out"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="10.2" cy="10.2" r="5.65"/><path d="m14.25 14.25 5.5 5.5M8 10.2h4.4"/>
+</svg></button><span class="zoom-readout">Fit · 17%</span><button type="button" class="icon-button " aria-label="Zoom in" title="Zoom in"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="10.2" cy="10.2" r="5.65"/><path d="m14.25 14.25 5.5 5.5M8 10.2h4.4m-2.2-2.2v4.4"/>
+</svg></button><button type="button" class="text-button is-open" aria-label="EXIF" title="EXIF" aria-expanded="true"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="8.5"/><path d="M12 11.2v4.55m0-7.5h.01"/>
+</svg><span>EXIF</span></button><button type="button" class="icon-button " aria-label="Always on top" title="Always on top" aria-pressed="false"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m14.4 3.8 5.8 5.8-2.4.7-2.2 2.2.2 2.6-1 1-6.9-6.9 1-1 2.6.2 2.2-2.2Zm-3.05 8.85L5 19"/>
+</svg></button><button type="button" class="icon-button " aria-label="Minimize" title="Minimize"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M5.5 12h13"/>
+</svg></button><button type="button" class="icon-button " aria-label="Maximize" title="Maximize"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="5.5" y="5.5" width="13" height="13" rx="1.75"/>
+</svg></button><button type="button" class="icon-button " aria-label="Close window" title="Close window"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m6.5 6.5 11 11m0-11-11 11"/>
+</svg></button></div>
+    </header>
+      <div class="two-up photo-body">
+        <figure class="media photo-view">
+          <div class="photo-art" role="img" aria-label="Abstract dark ridge above copper-colored dunes"></div>
+          <button type="button" class="icon-button photo-arrow prev" aria-label="Previous photo" title="Previous photo"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m14.25 5.5-5.8 5.8a1 1 0 0 0 0 1.4l5.8 5.8"/>
+</svg></button>
+          <button type="button" class="icon-button photo-arrow next" aria-label="Next photo" title="Next photo"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m9.75 5.5 5.8 5.8a1 1 0 0 1 0 1.4l-5.8 5.8"/>
+</svg></button>
+        </figure>
+        <aside class="panel" aria-labelledby="photo-heading">
+          <div class="panel-heading"><h1 id="photo-heading">EXIF</h1><button type="button" class="icon-button " aria-label="Collapse EXIF" title="Collapse EXIF"><svg class="icon " aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <path d="m9.25 6.5 4.8 4.8a1 1 0 0 1 0 1.4l-4.8 4.8"/>
+</svg></button></div>
+          <p class="photo-caption">Basalt Study 03.jpg</p>
+          <dl class="photo-details">
+            <dt>Dimensions</dt><dd>6000 × 4000</dd>
+            <dt>Focal length</dt><dd>50 mm</dd>
+            <dt>Aperture</dt><dd>f/8</dd>
+            <dt>Shutter</dt><dd>1/250 s</dd>
+            <dt>ISO</dt><dd>100</dd>
+          </dl>
+        </aside>
+      </div>
+      <nav class="filmstrip" aria-label="Photos in folder"><button type="button" aria-label="Basalt Study 01" ><span class="thumb photo-art still-edge" aria-hidden="true"></span></button><button type="button" aria-label="Basalt Study 02" ><span class="thumb photo-art still-warm" aria-hidden="true"></span></button><button type="button" aria-label="Basalt Study 03" aria-current=true><span class="thumb photo-art " aria-hidden="true"></span></button><button type="button" aria-label="Basalt Study 04" ><span class="thumb photo-art still-close" aria-hidden="true"></span></button><button type="button" aria-label="Basalt Study 05" ><span class="thumb photo-art still-blue" aria-hidden="true"></span></button><button type="button" aria-label="Basalt Study 06" ><span class="thumb photo-art still-gold" aria-hidden="true"></span></button></nav>
+    </main>
+</body>
+</html>

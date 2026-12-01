@@ -1,0 +1,43 @@
+[meta]
+id = "ember"
+name = "Ember"
+mode = "dark"
+
+[color]
+background = "#1D111A"
+surface = "#2B1927"
+surface_alt = "#3C2537"
+overlay = "#1D111ADB"
+scrim_top = "#1D111AE6"
+scrim_bottom = "#1D111AEB"
+text = "#FFF2EE"
+text_muted = "#D9B8C7"
+accent = "#FF8061"
+accent_text = "#2C0D08"
+border = "#654353"
+focus = "#BDEBFF"
+danger = "#FFABB8"
+success = "#A7E0B2"
+seek_track = "#9A778F"
+seek_buffer = "#CE9DB7"
+seek_fill = "#FF8061"
+
+[shape]
+radius_sm = 6
+radius_md = 8
+radius_lg = 10
+control_height = 36
+border_width = 1
+
+[typography]
+font_family = "Manrope"
+size_xs = 11
+size_sm = 13
+size_md = 14
+size_lg = 17
+size_xl = 24
+
+[motion]
+fast_ms = 120
+normal_ms = 200
+autohide_ms = 2500

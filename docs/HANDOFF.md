@@ -1,0 +1,63 @@
+# Kinora — Handoff / Project State
+
+> Living document. **Update it at the end of every working session** (what changed, what's next).
+> Last updated: 2026-12-02.
+
+## 1. What this is
+Kinora: open-source (MPL-2.0) media player + photo viewer in Rust. Fast, light, secure, cross-platform,
+VLC-level format coverage via FFmpeg, plus **Watch Together** (stream your local file to a friend over iroh P2P,
+they never download the whole file). Product spec: `docs/PRD.md`. Architecture: `docs/ARCHITECTURE.md`.
+
+## 2. Status (M0 done, M1 next)
+| Area | Crate | State |
+|---|---|---|
+| Core types, commands, master clock | `crates/kinora-core` | done, tested |
+| Demux/decode pipeline, FFmpeg backend (HW decode D3D11VA/VT/VAAPI) | `crates/kinora-media` | done, builds with FFmpeg 9.1 |
+| Audio out (cpal), EQ, dialogue boost, night mode, resampler | `crates/kinora-audio` | done, tested |
+| wgpu YUV renderer (iced shader widget) | `crates/kinora-render` | done |
+| Themes/layouts (TOML, embedded) | `crates/kinora-theme` | done; **round-3 tokens (Manrope) not yet copied into `builtin/`** |
+| Photo decode, EXIF, prefetch cache | `crates/kinora-image` | done, tested |
+| Watch Together (iroh, range streaming, sync) | `crates/kinora-together` | crate done + tested; **not wired into app UI yet** |
+| Desktop app (iced 0.14) | `apps/kinora` | plays real video/photos; **UI still uses round-2 styling** |
+
+Verification on Windows x64/MSVC (2026-12-02): `cargo test --workspace` 104 passed / 0 failed / 4 ignored; clippy clean.
+Release exe 16.7 MiB. Measured: first window ~1.3 s; RAM after 5 s: 371 MiB (1080p H.264), 1.27 GiB (4K HEVC 10-bit).
+
+## 3. Decisions locked with the product owner
+- Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
+- Default theme **Midnight**, default layout **Cinema**. Font **Manrope**. Logo: radial flip-card fan, `docs/design/assets/logo.svg`.
+- Design direction (round 3): few boxes/borders, gradient scrims instead of control cards, custom **Kinora Line** icon set
+  (`docs/design/icons/`), polish benchmarks IINA / Netflix-YouTube / mpv+uosc. Approved comps: `docs/design/comps/*.png`
+  (HTML sources there; render with `python docs/design/comps/build.py --render`).
+- **Always-on-top** toggle in every layout (pin, Ctrl/Cmd+T). **Mini layout = PiP** (borderless, hover controls, snap to corners).
+- Subtitle search: **OpenSubtitles + SubDL official APIs only**; no scraping or piracy-branded sources in core (YTS-subs rejected).
+- Photos: pure-Rust decoders, super-fast open (embedded preview first, prefetch neighbours).
+- **Never add AI attribution** (no Co-Authored-By, no "Generated with ...") to commits or PRs.
+
+## 4. Dev environment (Windows)
+- Rust stable **MSVC** toolchain (`rust-toolchain.toml`), VS 2022 Build Tools (C++ workload), LLVM (`libclang`).
+- FFmpeg 9.1 LGPL shared build in `third_party/ffmpeg` (git-ignored; download per `docs/BUILDING.md`).
+- `.cargo/config.toml` sets `FFMPEG_DIR` / `LIBCLANG_PATH` defaults. Build copies FFmpeg DLLs next to the exe.
+- Run: `cargo run --release -p kinora -- <file>`; logs: set `KINORA_LOG_FILE`.
+
+## 5. How work is done (agent workflow)
+- Claude acts as senior PM/orchestrator; implementation and design are delegated:
+  - **Codex CLI** (`codex exec -m gpt-6.2-sol --sandbox workspace-write -C <repo> "<brief>"`) — preferred for heavy work
+    to conserve Claude limits. gpt-6.3-sol is rejected on this ChatGPT plan.
+  - Sonnet subagents for scoped crates.
+- Pattern: write a brief file (`docs/INTEGRATION.md`, `docs/design/ROUNDn.md`), launch in background, review results.
+- Codex's sandbox can't launch headless Edge; run `build.py --render` from Claude's shell instead.
+
+## 6. Next steps (priority order)
+1. **Performance pass** (biggest gap vs PRD): startup < 150 ms to window (lazy wgpu/FFmpeg/font init, defer probing),
+   RAM (keep frames on GPU / zero-copy HW surfaces, smaller queues, frame pools, avoid CPU NV12 copies), 4K memory.
+2. **Restyle the app to round 3**: Manrope bundled, Kinora Line icons, scrim-based Cinema controls, copy round-3 theme
+   TOMLs into `crates/kinora-theme/builtin/`, match `docs/design/comps/`.
+3. M1 features: subtitles (SRT/ASS/WebVTT/PGS + OpenSubtitles/SubDL search), track selection, pitch-corrected speed,
+   playlist/folder playback, thumbnails on seek, frame step back, HLS/DASH/RTSP.
+4. Wire Watch Together into the UI (host/guest panel, RemoteFile → FFmpeg AVIO).
+5. CI (GitHub Actions: Win/macOS/Linux build + tests, cargo-deny/audit), then decoder sandbox (M2).
+
+## 7. Session log
+- 2026-12-02 — Research, PRD, architecture; all crates built via Sonnet + Codex agents; MSVC/LLVM/FFmpeg set up;
+  design rounds 1–3 (Manrope, custom icons, HTML comps); M0 integrated and verified; first commit pushed.

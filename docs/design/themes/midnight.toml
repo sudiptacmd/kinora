@@ -1,0 +1,43 @@
+[meta]
+id = "midnight"
+name = "Midnight"
+mode = "dark"
+
+[color]
+background = "#101218"
+surface = "#191D26"
+surface_alt = "#242A36"
+overlay = "#101218DB"
+scrim_top = "#101218E6"
+scrim_bottom = "#101218EB"
+text = "#F4F5F8"
+text_muted = "#A9B2C2"
+accent = "#F5BD69"
+accent_text = "#1D150B"
+border = "#3B4557"
+focus = "#91CCFF"
+danger = "#FF9993"
+success = "#8DE3C0"
+seek_track = "#707D91"
+seek_buffer = "#9AA8BA"
+seek_fill = "#F5BD69"
+
+[shape]
+radius_sm = 6
+radius_md = 8
+radius_lg = 10
+control_height = 36
+border_width = 1
+
+[typography]
+font_family = "Manrope"
+size_xs = 11
+size_sm = 13
+size_md = 14
+size_lg = 17
+size_xl = 24
+
+[motion]
+fast_ms = 120
+normal_ms = 200
+autohide_ms = 2500

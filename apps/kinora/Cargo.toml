@@ -1,0 +1,30 @@
+[package]
+name = "kinora"
+description = "Kinora media player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["mimalloc", "ffmpeg"]
+ffmpeg = ["kinora-media/ffmpeg"]
+
+[dependencies]
+kinora-core.workspace = true
+kinora-media.workspace = true
+kinora-audio.workspace = true
+kinora-image.workspace = true
+kinora-theme.workspace = true
+kinora-render.workspace = true
+iced = { workspace = true, features = ["svg", "canvas", "advanced", "image", "smol"] }
+mimalloc = { workspace = true, optional = true }
+serde.workspace = true
+toml.workspace = true
+rfd.workspace = true
+async-channel = "2"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

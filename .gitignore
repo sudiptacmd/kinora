@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+/third_party/ffmpeg/
+/third_party/llvm/
+*.log
+.claude/settings.local.json
+
+# Headless Edge temp profiles from design renders
+**/.edge-*/

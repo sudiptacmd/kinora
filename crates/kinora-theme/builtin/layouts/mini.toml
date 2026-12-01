@@ -1,0 +1,29 @@
+[meta]
+id = "mini"
+name = "Mini"
+
+[window]
+title_bar = "integrated"
+default_width = 400
+default_height = 225
+min_width = 240
+min_height = 135
+borderless = true
+always_on_top = true
+lock_aspect = true
+snap_to_corners = true
+snap_margin = 16
+remember_geometry = true
+
+[controls]
+placement = "overlay"
+auto_hide = true
+hover_controls = true
+show_title = false
+show_playlist_button = false
+compact = true
+
+[sidebar]
+enabled = false
+position = "right"
+width = 320

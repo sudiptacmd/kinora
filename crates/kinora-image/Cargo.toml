@@ -1,0 +1,32 @@
+[package]
+name = "kinora-image"
+description = "Kinora photo decoding engine: fast sniffing, scaled decode, EXIF, animation, prefetch cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# AVIF decode: image-rs `avif-native` links dav1d (C, needs meson/nasm toolchain). Disabled by default.
+avif = ["image/avif-native"]
+# HEIC/HEIF needs libheif (C); to be run inside the decoder sandbox. Placeholder, no decoder wired yet.
+heic = []
+
+[dependencies]
+thiserror.workspace = true
+zune-jpeg.workspace = true
+zune-core.workspace = true
+image = { workspace = true, features = ["png", "gif", "webp", "bmp", "tiff", "ico", "qoi", "jpeg"] }
+jxl-oxide.workspace = true
+kamadak-exif.workspace = true
+fast_image_resize.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "jpeg"
+harness = false
+
+[lints]
+workspace = true
