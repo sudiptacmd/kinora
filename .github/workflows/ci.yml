@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux deps + FFmpeg 9.1 (BtbN LGPL shared)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libasound2-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libvulkan-dev
+          curl -fsSL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-lgpl-shared-9.1.tar.xz
+          mkdir -p third_party/ffmpeg && tar -xf ff.tar.xz --strip-components=1 -C third_party/ffmpeg
+          echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/third_party/ffmpeg/lib" >> "$GITHUB_ENV"
+          echo "$PWD/third_party/ffmpeg/bin" >> "$GITHUB_PATH"
+
+      - name: Windows FFmpeg 9.1 (BtbN LGPL shared)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ffx
+          New-Item -ItemType Directory -Force third_party | Out-Null
+          Move-Item (Get-ChildItem ffx)[0].FullName third_party/ffmpeg
+          "FFMPEG_DIR=$PWD\third_party\ffmpeg" | Out-File -Append $env:GITHUB_ENV
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append $env:GITHUB_ENV
+          "$PWD\third_party\ffmpeg\bin" | Out-File -Append $env:GITHUB_PATH
+
+      - name: macOS deps
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg llvm pkg-config
+
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo test --workspace
+      - run: cargo build --release -p kinora
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
