@@ -1,0 +1,22 @@
+[package]
+name = "kinora-subtitle"
+description = "Subtitle parsing (SRT/WebVTT/ASS), sidecar discovery and online subtitle search for Kinora"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["online"]
+# Online subtitle providers (OpenSubtitles, SubDL). Pulls in a blocking HTTPS client (rustls),
+# serde_json and zip.
+online = ["dep:ureq", "dep:serde_json", "dep:zip"]
+
+[dependencies]
+thiserror.workspace = true
+encoding_rs = "0.8"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"], optional = true }
+serde_json = { version = "1", optional = true }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"], optional = true }
+
+[lints]
+workspace = true

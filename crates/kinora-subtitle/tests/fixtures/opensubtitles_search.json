@@ -1,0 +1,64 @@
+{
+  "total_pages": 1,
+  "total_count": 3,
+  "per_page": 60,
+  "page": 1,
+  "data": [
+    {
+      "id": "5000001",
+      "type": "subtitle",
+      "attributes": {
+        "subtitle_id": "5000001",
+        "language": "en",
+        "download_count": 4321,
+        "new_download_count": 120,
+        "hearing_impaired": false,
+        "hd": true,
+        "fps": 23.976,
+        "votes": 12,
+        "ratings": 8.5,
+        "from_trusted": true,
+        "foreign_parts_only": false,
+        "ai_translated": false,
+        "machine_translated": false,
+        "upload_date": "2019-03-04T10:11:12Z",
+        "release": "Breakdance.2000.720p.BluRay.x264-GRP",
+        "moviehash_match": true,
+        "feature_details": {
+          "feature_id": 111,
+          "feature_type": "Movie",
+          "year": 2000,
+          "title": "Breakdance",
+          "movie_name": "2000 - Breakdance",
+          "season_number": 0,
+          "episode_number": 0
+        },
+        "files": [
+          { "file_id": 1234567, "cd_number": 1, "file_name": "Breakdance.2000.720p.BluRay.x264-GRP.srt" }
+        ]
+      }
+    },
+    {
+      "id": "5000002",
+      "type": "subtitle",
+      "attributes": {
+        "subtitle_id": "5000002",
+        "language": "FR",
+        "download_count": null,
+        "hearing_impaired": true,
+        "ratings": 0.0,
+        "release": "The.Show.S01E02.HDTV",
+        "moviehash_match": false,
+        "feature_details": { "title": "The Show", "season_number": 1, "episode_number": 2 },
+        "files": [
+          { "file_id": 7654321, "cd_number": 1, "file_name": null }
+        ]
+      }
+    },
+    {
+      "id": "5000003",
+      "type": "subtitle",
+      "attributes": { "subtitle_id": "5000003", "language": "en", "release": "no files", "files": [] }
+    }
+  ]
+}

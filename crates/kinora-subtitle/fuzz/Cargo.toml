@@ -1,0 +1,52 @@
+[package]
+name = "kinora-subtitle-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace: keeps the fuzz package out of the main workspace so
+# `cargo test --workspace` never builds it (it needs nightly + libFuzzer).
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+kinora-subtitle = { path = ".." }
+
+[[bin]]
+name = "srt"
+path = "fuzz_targets/srt.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "vtt"
+path = "fuzz_targets/vtt.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ass"
+path = "fuzz_targets/ass.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "parse_any"
+path = "fuzz_targets/parse_any.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "release_name"
+path = "fuzz_targets/release_name.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "zip_extract"
+path = "fuzz_targets/zip_extract.rs"
+test = false
+doc = false
