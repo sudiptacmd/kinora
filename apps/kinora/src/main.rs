@@ -6,6 +6,7 @@ mod config;
 mod engine;
 mod icons;
 mod photo;
+mod poster;
 mod seek;
 mod style;
 mod ui;

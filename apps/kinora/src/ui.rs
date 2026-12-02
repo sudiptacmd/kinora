@@ -49,7 +49,8 @@ fn icon_button<'a>(
 }
 
 fn action<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message) -> El<'a> {
-    button(row![icon.view(20.0, t.text), txt(label, t.md, t.text).font(BOLD)].spacing(8).align_y(Alignment::Center))
+    button(container(row![icon.view(20.0, t.text), txt(label, t.md, t.text).font(BOLD)].spacing(8).align_y(Alignment::Center))
+        .center_y(Length::Fill))
         .padding([0, 12]).height(t.ctl_h).style(style::ghost(t)).on_press(msg).into()
 }
 
@@ -61,9 +62,17 @@ fn pin_tip(pinned: bool) -> &'static str {
     if pinned { "Always on top: on" } else { "Always on top" }
 }
 
-fn media_thumb(t: Tokens, icon: Icon, width: f32, height: f32) -> El<'static> {
-    container(icon.view(20.0, t.muted)).center_x(width).center_y(height)
-        .style(style::fill(t.surface_alt, t.r_sm)).into()
+/// Poster frame when one is cached, otherwise the icon placeholder.
+fn media_thumb(
+    t: Tokens, poster: Option<&iced::widget::image::Handle>, icon: Icon, width: f32, height: f32,
+) -> El<'static> {
+    match poster {
+        Some(handle) => iced::widget::image(handle.clone())
+            .width(width).height(height).content_fit(iced::ContentFit::Cover)
+            .border_radius(t.r_sm).into(),
+        None => container(icon.view(20.0, t.muted)).center_x(width).center_y(height)
+            .style(style::fill(t.surface_alt, t.r_sm)).into(),
+    }
 }
 
 impl App {
@@ -148,10 +157,10 @@ impl App {
             space().height(8),
             txt(if self.file_hover { "Drop to play" } else { "Drop a media file here" }, t.md, t.muted),
             space().height(24),
-            button(row![
+            button(container(row![
                 Icon::FolderOpen.view(20.0, t.accent_text),
                 txt("Open file", t.md, t.accent_text).font(BOLD),
-            ].spacing(8).align_y(Alignment::Center))
+            ].spacing(8).align_y(Alignment::Center)).center_y(Length::Fill))
                 .padding([0, 16]).height(t.ctl_h).style(style::primary(t)).on_press(Message::PickFile),
             space().height(8),
             row![
@@ -183,7 +192,7 @@ impl App {
                 };
                 recent = recent.push(
                     button(row![
-                        media_thumb(t, Icon::Film, 72.0, 40.5),
+                        media_thumb(t, self.posters.get(&entry.path), Icon::Film, 72.0, 40.5),
                         txt(entry.title.as_str(), t.md, t.text).font(SEMIBOLD).width(Length::Fill).wrapping(text::Wrapping::None),
                         txt(detail, t.sm, t.muted),
                         Icon::ChevronRight.view(20.0, t.muted),
