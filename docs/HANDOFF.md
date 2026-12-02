@@ -13,6 +13,7 @@ they never download the whole file). Product spec: `docs/PRD.md`. Architecture: 
 |---|---|---|
 | Core types, commands, master clock | `crates/kinora-core` | done, tested |
 | Demux/decode pipeline, FFmpeg backend (HW decode D3D11VA/VT/VAAPI) | `crates/kinora-media` | done, builds with FFmpeg 9.1 |
+| Decoder sandbox (M2) | `crates/kinora-media`, `apps/kinora` | implemented on `sandbox`; platform details in ARCHITECTURE §4 |
 | Audio out (cpal), EQ, dialogue boost, night mode, resampler | `crates/kinora-audio` | done, tested |
 | wgpu YUV renderer (iced shader widget) | `crates/kinora-render` | done |
 | Themes/layouts (TOML, embedded) | `crates/kinora-theme` | done; **round-3 tokens (Manrope) not yet copied into `builtin/`** |
@@ -70,11 +71,10 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 ## 4. Dev environment (Windows)
 - Rust stable **MSVC** toolchain (`rust-toolchain.toml`), VS 2022 Build Tools (C++ workload), LLVM (`libclang`).
 - FFmpeg 9.1 LGPL shared build in `third_party/ffmpeg` (git-ignored; download per `docs/BUILDING.md`).
-- `.cargo/config.toml` sets `FFMPEG_DIR` / `LIBCLANG_PATH` defaults. Build copies FFmpeg DLLs next to the exe.
+- Set `FFMPEG_DIR` and `LIBCLANG_PATH` in the Developer Command Prompt per BUILDING.md. The build copies FFmpeg DLLs next to the exe.
 - Run: `cargo run --release -p kinora -- <file>`; logs: set `KINORA_LOG_FILE`.
 - Linux (CachyOS/Arch, verified 2026-12-02): rustup stable, system FFmpeg 9.1 via pkg-config, clang/libclang,
-  X11/Wayland/xkbcommon, ALSA, Vulkan. `rust-toolchain.toml` is host-agnostic (`channel = "stable"`) and the
-  Windows-only `FFMPEG_DIR`/`LIBCLANG_PATH` defaults in `.cargo/config.toml` are scoped to the MSVC target.
+  X11/Wayland/xkbcommon, ALSA, Vulkan. `rust-toolchain.toml` uses the stable channel on all platforms.
   See `docs/BUILDING.md` for the pacman one-liner. `cargo build --workspace` and `cargo test --workspace`
   (72 passed, 2 ignored) pass on Linux.
 
@@ -93,7 +93,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 3. M1 features: ~~subtitles, online search, track selection, pitch-corrected speed~~ (Wave 2A, branch `wave2a`, see session log),
    playlist/folder playback, thumbnails on seek, frame step back, HLS/DASH/RTSP.
 4. Wire Watch Together into the UI (host/guest panel, RemoteFile → FFmpeg AVIO).
-5. CI (GitHub Actions: Win/macOS/Linux build + tests, cargo-deny/audit), then decoder sandbox (M2).
+5. Verify the decoder policy and playback on native Windows and macOS, then merge the decoder sandbox branch.
 
 ## 7. Session log
 - 2026-12-02 — Research, PRD, architecture; all crates built via Sonnet + Codex agents; MSVC/LLVM/FFmpeg set up;
@@ -101,7 +101,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - 2026-12-02 (later) — Round-3 restyle implemented by Codex (stopped at its usage limit before final report);
   release build passes; deviations recorded in §2a. Codex quota resets ~6:20 AM local; Claude also near its limit.
 - 2026-12-02 (Linux setup) — Enabled development on CachyOS: installed rustup/stable, made
-  `rust-toolchain.toml` host-agnostic and target-scoped `.cargo/config.toml` env, documented Arch deps.
+  `rust-toolchain.toml` host-agnostic and documented Arch deps.
   `cargo build --workspace` OK; `cargo test --workspace` 72 passed / 0 failed / 2 ignored.
 - 2026-12-02 (Wave 2A, branch `wave2a`) — Subtitles, tracks and speed wired into the app. New modules only, small hooks in
   `app.rs`/`engine.rs`: `subs.rs` (+`subs/{render,online,feed}.rs`: state, auto-select, ASS event parsing, online search),
@@ -127,3 +127,8 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   chapter keys, frame step via pipeline, A-B loop, screenshots, open-URL dialog, buffering badge. New modules: `playlist.rs`,
   `resume.rs`, `thumbs.rs`, `abloop.rs`, `capture.rs`, `urls.rs`, `bg.rs`, `app/extra.rs`, `ui/extra.rs`.
   Shortcuts: N/P or PgDn/PgUp item; Ctrl+Left/Right or Shift+PgUp/PgDn chapter; `,`/`.` frame step; L A-B loop; S screenshot; Ctrl+U open URL.
+
+- 2026-12-02 (M2 decoder sandbox) — Added the single-executable decoder worker and made it the desktop default
+  for local and URL playback, seek previews, and posters. The Linux worker uses Landlock and seccomp.
+  The player validates frame slots before mapping them and offers Retry when the worker exits unexpectedly.
+  See ARCHITECTURE §4 for platform policy and transport details.

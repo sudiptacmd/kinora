@@ -94,7 +94,23 @@ impl App {
         };
         let radius = if pip { t.r_lg } else { 0.0 };
         let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill).style(style::fill(t.bg, radius)).clip(true)];
-        if let Some((msg, _)) = &self.toast {
+        if self.decoder_failed() && !self.settings_open {
+            let retry = button(txt("Retry", t.md, t.text))
+                .padding([8, 16])
+                .style(style::ghost(t))
+                .on_press(Message::RetryDecoder);
+            layers = layers.push(
+                container(
+                    container(row![
+                        txt(self.home_error.as_deref().unwrap_or_default(), t.md, t.text),
+                        retry,
+                    ].spacing(12).align_y(Alignment::Center))
+                    .padding(12)
+                    .style(style::fill(t.surface, t.r_sm)),
+                )
+                .center(Length::Fill),
+            );
+        } else if let Some((msg, _)) = &self.toast {
             layers = layers.push(
                 container(
                     container(row![

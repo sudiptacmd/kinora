@@ -18,7 +18,7 @@ pub fn micros(d: Duration) -> Micros {
 }
 
 /// Pixel layout of a decoded video frame as handed to the renderer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PixelFormat {
     /// Y plane + interleaved UV plane, 8-bit.
     Nv12,
@@ -30,7 +30,7 @@ pub enum PixelFormat {
     Rgba8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ColorSpace {
     #[default]
     Bt709,
@@ -38,7 +38,7 @@ pub enum ColorSpace {
     Bt2020,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ColorRange {
     #[default]
     Limited,
@@ -74,7 +74,7 @@ pub struct AudioChunk {
     pub samples: Vec<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrackKind {
     Video,
     Audio,
@@ -82,7 +82,7 @@ pub enum TrackKind {
 }
 
 /// One elementary stream of a container.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TrackInfo {
     /// Container stream index; this is the id used by `Command::SelectTrack` and
     /// `Pipeline::select_track`.
@@ -122,7 +122,7 @@ impl TrackInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Chapter {
     pub start: Micros,
     /// End of the chapter (start of the next one, or the media duration for the last).
@@ -130,7 +130,7 @@ pub struct Chapter {
     pub title: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MediaInfo {
     pub title: Option<String>,
     pub duration: Option<Micros>,

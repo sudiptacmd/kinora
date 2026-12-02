@@ -3615,6 +3615,7 @@ name = "kinora-core"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "serde",
 ]
 
 [[package]]
@@ -3639,9 +3640,17 @@ dependencies = [
  "crossbeam-channel",
  "ffmpeg-next",
  "kinora-core",
+ "landlock",
+ "libc",
+ "memmap2",
  "png 0.18.1",
+ "postcard",
+ "rustix 1.1.6",
+ "seccompiler",
+ "serde",
  "thiserror 2.0.21",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3710,6 +3719,17 @@ dependencies = [
  "arrayvec",
  "euclid",
  "smallvec",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6062,6 +6082,15 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit 0.19.2",
  "tiny-skia",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

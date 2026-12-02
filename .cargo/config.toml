@@ -1,7 +1,0 @@
-# Local dev defaults. Real environment variables override these (force = false);
-# see docs/BUILDING.md. Values are scoped per target so one checkout works on
-# Windows (primary dev env) and Linux/macOS (system FFmpeg via pkg-config).
-
-[target.x86_64-pc-windows-msvc.env]
-FFMPEG_DIR = { value = "third_party/ffmpeg", relative = true, force = false }
-LIBCLANG_PATH = { value = "C:\\Program Files\\LLVM\\bin", force = false }

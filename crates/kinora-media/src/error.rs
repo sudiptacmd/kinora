@@ -6,6 +6,8 @@
 /// [`kinora_core::Event::Error`] (see [`MediaError::to_event`]).
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
+    #[error("The decoder stopped unexpectedly")]
+    DecoderStopped,
     #[error("cannot open media: {0}")]
     Open(String),
     #[error("unsupported: {0}")]

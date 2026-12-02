@@ -13,12 +13,14 @@
 //! playlist/manifest can never make FFmpeg read local files (`file`, `subfile`, `concat`, `pipe`
 //! are not whitelisted for network input).
 
+use std::ffi::{CString, c_char, c_int};
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
-use ffmpeg_next::{Dictionary, format};
+use ffmpeg_next::{self as ffmpeg, Dictionary, ffi, format};
 
 use crate::error::{MediaError, Result};
 use crate::kind::UriKind;
@@ -81,8 +83,12 @@ impl std::fmt::Debug for IoState {
 
 impl IoState {
     pub fn new(stall: Duration) -> Arc<Self> {
+        Self::with_handle(stall, InterruptHandle::new())
+    }
+
+    pub fn with_handle(stall: Duration, handle: InterruptHandle) -> Arc<Self> {
         Arc::new(Self {
-            handle: InterruptHandle::new(),
+            handle,
             base: Instant::now(),
             epoch: AtomicU64::new(0),
             op_start_ms: AtomicU64::new(0),
@@ -176,12 +182,21 @@ fn micros(d: Duration) -> String {
 }
 
 /// Demuxer/protocol options for `kind`.
-fn input_options(uri: &str, kind: &UriKind, opts: &OpenOptions, force_tcp: bool) -> Dictionary<'static> {
+fn input_options(
+    uri: &str,
+    kind: &UriKind,
+    opts: &OpenOptions,
+    force_tcp: bool,
+    ca_file: Option<&str>,
+) -> Dictionary<'static> {
     let mut pairs: Vec<(&str, String)> = Vec::new();
     match kind {
         UriKind::File(_) => pairs.push(("protocol_whitelist", LOCAL_WHITELIST.into())),
         _ => {
             pairs.push(("protocol_whitelist", NETWORK_WHITELIST.into()));
+            if let Some(ca_file) = ca_file {
+                pairs.push(("ca_file", ca_file.into()));
+            }
             pairs.push(("user_agent", opts.user_agent.clone()));
             pairs.push(("rw_timeout", micros(opts.rw_timeout)));
             pairs.push(("timeout", micros(opts.rw_timeout)));
@@ -208,11 +223,21 @@ pub(crate) fn open_url(
     opts: &OpenOptions,
     io: &Arc<IoState>,
 ) -> Result<format::context::Input> {
+    open_url_with_ca(uri, kind, opts, io, None)
+}
+
+pub(crate) fn open_url_with_ca(
+    uri: &str,
+    kind: &UriKind,
+    opts: &OpenOptions,
+    io: &Arc<IoState>,
+    ca_file: Option<&str>,
+) -> Result<format::context::Input> {
     let is_rtsp = matches!(kind, UriKind::Network { scheme } if scheme.starts_with("rtsp"));
     let mut force_tcp = false;
     loop {
         io.begin_op(Some(opts.open_timeout));
-        let dict = input_options(uri, kind, opts, force_tcp);
+        let dict = input_options(uri, kind, opts, force_tcp, ca_file);
         let result = match kind {
             // The explicit `file:` prefix stops FFmpeg from interpreting a path such as
             // `concat:a|b` or `subfile,,start,0,:x` as a protocol chain.
@@ -221,7 +246,10 @@ pub(crate) fn open_url(
                 io.callback(),
                 dict,
             ),
-            _ => format::input_with_interrupt_and_dictionary(uri, io.callback(), dict),
+            _ => match ca_file {
+                Some(ca_file) => open_tls_input(uri, dict, io, ca_file),
+                None => format::input_with_interrupt_and_dictionary(uri, io.callback(), dict),
+            },
         };
         io.end_op();
         match result {
@@ -230,6 +258,84 @@ pub(crate) fn open_url(
             Err(_) if is_rtsp && !force_tcp && !io.handle.is_interrupted() => force_tcp = true,
             Err(e) => return Err(MediaError::Open(format!("{uri}: {e}"))),
         }
+    }
+}
+
+type IoOpen = unsafe extern "C" fn(
+    *mut ffi::AVFormatContext,
+    *mut *mut ffi::AVIOContext,
+    *const c_char,
+    c_int,
+    *mut *mut ffi::AVDictionary,
+) -> c_int;
+
+// A decoder worker serves one input. Keep the CA path and default opener available
+// to all nested AVIO requests made by its demuxer, including HLS and DASH.
+static TLS_IO: OnceLock<(CString, IoOpen)> = OnceLock::new();
+
+fn open_tls_input(
+    uri: &str,
+    dict: Dictionary<'_>,
+    io: &Arc<IoState>,
+    ca_file: &str,
+) -> std::result::Result<format::context::Input, ffmpeg::Error> {
+    let uri = CString::new(uri).map_err(|_| ffmpeg::Error::InvalidData)?;
+    let ca_file = CString::new(ca_file).map_err(|_| ffmpeg::Error::InvalidData)?;
+    let interrupt = ffmpeg::util::interrupt::new(Box::new(io.callback()));
+
+    // SAFETY: FFmpeg owns the context allocation. The URI and options remain valid during
+    // open, and the interrupt guard lives until either failure cleanup or the input's drop.
+    unsafe {
+        let mut context = ffi::avformat_alloc_context();
+        if context.is_null() {
+            return Err(ffmpeg::Error::Other { errno: ffmpeg::error::ENOMEM });
+        }
+        let Some(default_open) = (*context).io_open else {
+            ffi::avformat_free_context(context);
+            return Err(ffmpeg::Error::InvalidData);
+        };
+        let (actual_ca, _) = TLS_IO.get_or_init(|| (ca_file.clone(), default_open));
+        if *actual_ca != ca_file {
+            ffi::avformat_free_context(context);
+            return Err(ffmpeg::Error::InvalidData);
+        }
+        (*context).io_open = Some(open_nested_tls);
+        (*context).interrupt_callback = interrupt.interrupt;
+        let mut options = dict.disown();
+        let status = ffi::avformat_open_input(&mut context, uri.as_ptr(), ptr::null_mut(), &mut options);
+        drop(Dictionary::own(options));
+        if status < 0 {
+            return Err(ffmpeg::Error::from(status)); // FFmpeg frees the context on open failure.
+        }
+        let status = ffi::avformat_find_stream_info(context, ptr::null_mut());
+        if status < 0 {
+            ffi::avformat_close_input(&mut context);
+            return Err(ffmpeg::Error::from(status));
+        }
+        Ok(format::context::Input::wrap_with_interrupt(context, interrupt.guard))
+    }
+}
+
+unsafe extern "C" fn open_nested_tls(
+    context: *mut ffi::AVFormatContext,
+    avio: *mut *mut ffi::AVIOContext,
+    url: *const c_char,
+    flags: c_int,
+    options: *mut *mut ffi::AVDictionary,
+) -> c_int {
+    let Some((ca_file, open)) = TLS_IO.get() else {
+        return ffi::AVERROR(ffmpeg::error::EINVAL);
+    };
+    let mut allocated = ptr::null_mut();
+    let dict = if options.is_null() { &mut allocated } else { options };
+    // SAFETY: FFmpeg supplied live callback arguments. The CA path is NUL-terminated and
+    // av_dict_set copies it. Delegate to FFmpeg's original opener to preserve its protocol
+    // whitelist and interrupt behavior. Free only the dictionary allocated by this callback.
+    unsafe {
+        let set = ffi::av_dict_set(dict, c"ca_file".as_ptr(), ca_file.as_ptr(), ffi::AV_DICT_DONT_OVERWRITE);
+        let result = if set < 0 { set } else { open(context, avio, url, flags, dict) };
+        ffi::av_dict_free(&mut allocated);
+        result
     }
 }
 

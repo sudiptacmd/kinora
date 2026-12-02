@@ -1,7 +1,7 @@
 //! Kinora media layer: demux/decode abstraction, threaded pipeline, synthetic test source and
 //! the FFmpeg backend (cargo feature `ffmpeg`).
 //!
-//! `unsafe` is only permitted when the `ffmpeg` feature is enabled (FFI), and every block carries a
+//! `unsafe` is only permitted when the `ffmpeg` feature is enabled (FFmpeg and decoder IPC), and every block carries a
 //! `// SAFETY:` comment.
 #![cfg_attr(not(feature = "ffmpeg"), forbid(unsafe_code))]
 
@@ -16,6 +16,8 @@ mod synthetic;
 
 #[cfg(feature = "ffmpeg")]
 pub mod ffmpeg;
+#[cfg(feature = "ffmpeg")]
+pub mod remote;
 
 pub use error::{MediaError, Result};
 pub use kind::{MediaKind, UriKind, classify_uri, media_kind_from_path};

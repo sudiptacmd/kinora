@@ -70,8 +70,24 @@ impl ThumbnailExtractor {
             return Err(MediaError::Unsupported(format!("no thumbnails for {uri}")));
         }
         let io = IoState::new(opts.stall_threshold);
-        let mut input = open_url(uri, &kind, opts, &io)?;
+        let input = open_url(uri, &kind, opts, &io)?;
+        Self::from_input(input, max_width, io)
+    }
 
+    pub(crate) fn confined(
+        input: super::ConfinedInput,
+        max_width: u32,
+        interrupt: InterruptHandle,
+    ) -> Result<Self> {
+        let (input, io) = input.open(interrupt)?;
+        Self::from_input(input, max_width, io)
+    }
+
+    fn from_input(
+        mut input: format::context::Input,
+        max_width: u32,
+        io: Arc<IoState>,
+    ) -> Result<Self> {
         let (index, params) = input
             .streams()
             .best(media::Type::Video)
@@ -120,6 +136,34 @@ impl ThumbnailExtractor {
             rgba: None,
             io,
         })
+    }
+
+    pub(crate) fn poster(&mut self) -> Result<RgbaImage> {
+        let candidates: Vec<Micros> = match self.duration() {
+            Some(d) => [0.10, 0.20, 0.35, 0.50, 0.05, 0.75, 0.0]
+                .iter()
+                .map(|f| (d as f64 * f) as Micros)
+                .collect(),
+            None => vec![5_000_000, 15_000_000, 0],
+        };
+        let mut best: Option<(f64, RgbaImage)> = None;
+        let mut last_err = None;
+        for t in candidates {
+            match self.thumbnail_at(t) {
+                Ok(img) => {
+                    let dark = dark_fraction(&img);
+                    if dark < 0.97 {
+                        return Ok(img);
+                    }
+                    if best.as_ref().is_none_or(|(d, _)| dark < *d) {
+                        best = Some((dark, img));
+                    }
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        best.map(|(_, img)| img)
+            .ok_or_else(|| last_err.unwrap_or_else(|| MediaError::Decode("no frame".into())))
     }
 
     /// Duration of the media, if known.
@@ -308,29 +352,5 @@ pub fn is_mostly_black(img: &RgbaImage) -> bool {
 /// moving on to other positions when that frame is black. `max_width` caps the width.
 pub fn poster_frame(uri: &str, max_width: u32) -> Result<RgbaImage> {
     let mut ex = ThumbnailExtractor::open_with(uri, max_width, &OpenOptions::default())?;
-    let candidates: Vec<Micros> = match ex.duration() {
-        Some(d) => [0.10, 0.20, 0.35, 0.50, 0.05, 0.75, 0.0]
-            .iter()
-            .map(|f| (d as f64 * f) as Micros)
-            .collect(),
-        None => vec![5_000_000, 15_000_000, 0],
-    };
-    let mut best: Option<(f64, RgbaImage)> = None;
-    let mut last_err = None;
-    for t in candidates {
-        match ex.thumbnail_at(t) {
-            Ok(img) => {
-                let dark = dark_fraction(&img);
-                if dark < 0.97 {
-                    return Ok(img);
-                }
-                if best.as_ref().is_none_or(|(d, _)| dark < *d) {
-                    best = Some((dark, img));
-                }
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    best.map(|(_, img)| img)
-        .ok_or_else(|| last_err.unwrap_or_else(|| MediaError::Decode("no frame".into())))
+    ex.poster()
 }

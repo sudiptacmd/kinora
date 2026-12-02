@@ -55,6 +55,30 @@ fn init() -> Result<()> {
     .map_err(ff)
 }
 
+pub(crate) enum ConfinedInput {
+    File(std::fs::File, Option<String>),
+    Network { uri: String, ca_file: Option<String> },
+}
+
+impl ConfinedInput {
+    fn open(self, interrupt: InterruptHandle) -> Result<(format::context::Input, Arc<IoState>)> {
+        init()?;
+        let opts = OpenOptions::default();
+        let io = IoState::with_handle(opts.stall_threshold, interrupt);
+        let input = match self {
+            Self::File(file, name) => net::open_reader(file, name.as_deref(), &opts, &io)?,
+            Self::Network { uri, ca_file } => net::open_url_with_ca(
+                &uri, &classify_uri(&uri), &opts, &io, ca_file.as_deref(),
+            )?,
+        };
+        Ok((input, io))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) type PlaneWriter =
+    Arc<dyn Fn(&[&[u8]]) -> Result<()> + Send + Sync>;
+
 /// Convert a timestamp in `tb` units to microseconds.
 fn to_micros(ts: i64, tb: Rational) -> Micros {
     let den = i128::from(tb.denominator());
@@ -82,6 +106,8 @@ pub struct FfmpegSource {
     /// Container start time in µs; subtracted so playback starts at 0.
     start_offset: Micros,
     hw_decode: bool,
+    #[cfg(target_os = "linux")]
+    plane_writer: Option<PlaneWriter>,
     audio_target: AudioTarget,
     io: Arc<IoState>,
 }
@@ -142,6 +168,22 @@ impl FfmpegSource {
     /// Enable/disable the hardware decode attempt (default on).
     pub fn set_hw_decode(&mut self, on: bool) {
         self.hw_decode = on;
+    }
+
+    /// Opens an already-authorized input after the decoder's policy is installed.
+    pub(crate) fn confined(
+        input: ConfinedInput,
+        interrupt: InterruptHandle,
+    ) -> Result<Self> {
+        let (input, io) = input.open(interrupt)?;
+        let mut source = Self::from_input(input, io)?;
+        source.set_hw_decode(false);
+        Ok(source)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_plane_writer(&mut self, writer: PlaneWriter) {
+        self.plane_writer = Some(writer);
     }
 
     fn from_input(input: format::context::Input, io: Arc<IoState>) -> Result<Self> {
@@ -245,6 +287,8 @@ impl FfmpegSource {
             subtitle: None,
             start_offset,
             hw_decode: true,
+            #[cfg(target_os = "linux")]
+            plane_writer: None,
             audio_target: AudioTarget::default(),
             io,
         })
@@ -326,6 +370,8 @@ impl MediaSource for FfmpegSource {
             v.time_base,
             self.start_offset,
             self.hw_decode,
+            #[cfg(target_os = "linux")]
+            self.plane_writer.clone(),
         )?;
         Ok(Some(Box::new(dec)))
     }
@@ -449,6 +495,8 @@ struct SendScaler {
 unsafe impl Send for SendScaler {}
 
 struct FfmpegVideoDecoder {
+    #[cfg(target_os = "linux")]
+    plane_writer: Option<PlaneWriter>,
     dec: ffmpeg::decoder::Video,
     params: codec::Parameters,
     time_base: Rational,
@@ -469,9 +517,12 @@ impl FfmpegVideoDecoder {
         time_base: Rational,
         start_offset: Micros,
         try_hw: bool,
+        #[cfg(target_os = "linux")] plane_writer: Option<PlaneWriter>,
     ) -> Result<Self> {
         let (dec, hw_fmt) = open_video(&params, time_base, try_hw)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            plane_writer,
             dec,
             params,
             time_base,
@@ -559,12 +610,26 @@ impl FfmpegVideoDecoder {
             }
         };
 
-        let planes = (0..out.planes())
-            .map(|i| Plane {
+        #[cfg(target_os = "linux")]
+        let writer = self.plane_writer.as_ref();
+        #[cfg(not(target_os = "linux"))]
+        let writer: Option<&fn(&[&[u8]]) -> Result<()>> = None;
+
+        let mut planes = Vec::with_capacity(out.planes());
+        if let Some(write) = writer {
+            let data: Vec<_> = (0..out.planes()).map(|i| out.data(i)).collect();
+            write(&data)?;
+            // The child keeps just the layout here. Bytes are held in the sealed frame slot.
+            planes.extend((0..out.planes()).map(|i| Plane {
+                data: Bytes::new(),
+                stride: out.stride(i) as u32,
+            }));
+        } else {
+            planes.extend((0..out.planes()).map(|i| Plane {
                 data: Bytes::copy_from_slice(out.data(i)),
                 stride: out.stride(i) as u32,
-            })
-            .collect();
+            }));
+        }
         let color_space = match cur.color_space() {
             color::Space::BT709 => ColorSpace::Bt709,
             color::Space::BT470BG | color::Space::SMPTE170M => ColorSpace::Bt601,

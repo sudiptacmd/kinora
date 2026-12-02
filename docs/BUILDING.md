@@ -10,7 +10,11 @@
 2. Download `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip` from
    https://github.com/BtbN/FFmpeg-Builds/releases and extract it to `third_party/ffmpeg`
    (or set `FFMPEG_DIR` to wherever you put it).
-3. `.cargo/config.toml` sets `FFMPEG_DIR` and `LIBCLANG_PATH` defaults; real env vars override them.
+3. Set the paths from the same Developer Command Prompt. Adjust the paths if FFmpeg or LLVM is installed elsewhere.
+   ```cmd
+   set "FFMPEG_DIR=%CD%\third_party\ffmpeg"
+   set "LIBCLANG_PATH=C:\Program Files\LLVM\bin"
+   ```
 4. `cargo run -p kinora -- <file>`
    FFmpeg is enabled by default. The Windows build copies the DLLs from `FFMPEG_DIR/bin` alongside `kinora.exe` and the test executables.
 
@@ -32,6 +36,5 @@ rustup default stable
 cargo build
 ```
 
-FFmpeg is found via `pkg-config` from the system packages; `FFMPEG_DIR`/`LIBCLANG_PATH` in
-`.cargo/config.toml` only apply to `x86_64-pc-windows-msvc`, so the same checkout builds on both.
+On Linux and macOS, Cargo finds system FFmpeg through `pkg-config`.
 `rust-toolchain.toml` pins `channel = "stable"` (MSVC on Windows, GNU on Linux/macOS).

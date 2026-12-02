@@ -12,7 +12,7 @@ use kinora_core::{
     AudioChunk, Command, Event, MasterClock, MediaInfo, Micros, PlaybackState, SharedAudioParams,
     TrackKind, VideoFrame,
 };
-use kinora_media::{AudioTarget, Pipeline, PipelineEvent, open_source};
+use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source};
 
 use crate::subs::{SubBatch, SubFeed};
 
@@ -56,6 +56,7 @@ enum Request {
         session: u64,
         revision: u64,
         path: PathBuf,
+        interrupt: InterruptHandle,
     },
     Close,
     Control {
@@ -118,6 +119,7 @@ pub struct RealEngine {
     session: u64,
     revision: u64,
     local_events: Vec<Event>,
+    open_interrupt: InterruptHandle,
 }
 
 impl RealEngine {
@@ -136,6 +138,7 @@ impl RealEngine {
             session: 0,
             revision: 0,
             local_events: Vec::new(),
+            open_interrupt: InterruptHandle::new(),
         }
     }
 
@@ -185,6 +188,8 @@ impl RealEngine {
 
 impl Engine for RealEngine {
     fn open(&mut self, path: &Path) {
+        self.open_interrupt.interrupt();
+        self.open_interrupt = InterruptHandle::new();
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
@@ -193,10 +198,12 @@ impl Engine for RealEngine {
             session: self.session,
             revision: self.revision,
             path: path.to_owned(),
+            interrupt: self.open_interrupt.clone(),
         });
     }
 
     fn close(&mut self) {
+        self.open_interrupt.interrupt();
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
@@ -288,6 +295,9 @@ impl Worker {
                 || self.session.as_ref().is_some_and(|session| session.preview);
             let request = if poll {
                 requests.recv_timeout(Duration::from_millis(4))
+            } else if self.session.as_ref().is_some_and(|session| session.isolated) {
+                // The child may exit even while paused or after the last frame was delivered.
+                requests.recv_timeout(Duration::from_millis(100))
             } else {
                 requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -296,10 +306,20 @@ impl Worker {
                     session,
                     revision,
                     path,
-                }) => self.open(session, revision, &path),
+                    interrupt,
+                }) => self.open(session, revision, &path, interrupt),
                 Ok(Request::Close) => self.reset(),
                 Ok(Request::Control { revision, command }) => self.control(revision, command),
-                Err(RecvTimeoutError::Timeout) => self.update(),
+                Err(RecvTimeoutError::Timeout) if poll => self.update(),
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(s) = &mut self.session {
+                        match s.poll_pipeline_events() {
+                            Err(error) => self.fail(error),
+                            Ok(Some(buffering)) => self.set_buffering(buffering),
+                            Ok(None) => {}
+                        }
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -331,13 +351,13 @@ impl Worker {
         self.state = PlaybackState::Idle;
     }
 
-    fn open(&mut self, id: u64, revision: u64, path: &Path) {
+    fn open(&mut self, id: u64, revision: u64, path: &Path, interrupt: InterruptHandle) {
         self.reset();
         self.session_id = id;
         self.revision = revision;
         self.set_state(PlaybackState::Loading);
         self.clock.set_rate(self.params.rate());
-        match Session::open(path, &self.params, &self.clock) {
+        match Session::open(path, &self.params, &self.clock, interrupt) {
             Ok((session, info, warning)) => {
                 tracing::info!(path = %path.display(), "media opened");
                 self.session = Some(session);
@@ -354,6 +374,7 @@ impl Worker {
     fn fail(&mut self, error: String) {
         tracing::error!(%error, "playback failed");
         self.session = None;
+        self.set_buffering(false);
         self.clock.pause();
         self.set_state(PlaybackState::Error);
         self.emit(Event::Error(error));
@@ -559,6 +580,7 @@ impl Worker {
 
 struct Session {
     pipeline: Pipeline,
+    isolated: bool,
     audio: Option<AudioFeed>,
     early_frame: Option<VideoFrame>,
     preview: bool,
@@ -589,7 +611,11 @@ impl Session {
         path: &Path,
         params: &Arc<SharedAudioParams>,
         clock: &Arc<MasterClock>,
+        interrupt: InterruptHandle,
     ) -> Result<(Self, MediaInfo, Option<String>), String> {
+        if interrupt.is_interrupted() {
+            return Err("Media open cancelled".into());
+        }
         #[cfg(feature = "ffmpeg")]
         let uri = path.to_string_lossy();
         #[cfg(not(feature = "ffmpeg"))]
@@ -602,7 +628,26 @@ impl Session {
             }
         };
         let mut target = AudioTarget::default();
-        let source = open_source(&uri, target).map_err(|err| err.to_string())?;
+        #[cfg(feature = "ffmpeg")]
+        let isolated = kinora_media::remote::enabled()
+            && matches!(kinora_media::classify_uri(&uri), kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. });
+        #[cfg(not(feature = "ffmpeg"))]
+        let isolated = false;
+        #[cfg(feature = "ffmpeg")]
+        let source = if isolated {
+            use kinora_media::remote::SandboxedSource;
+            let source = if uri.contains("://") {
+                SandboxedSource::open(&uri, interrupt)
+            } else {
+                SandboxedSource::open_file(path, interrupt)
+            };
+            source.map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>)
+        } else {
+            open_source(&uri, target)
+        };
+        #[cfg(not(feature = "ffmpeg"))]
+        let source = open_source(&uri, target);
+        let source = source.map_err(|err| err.to_string())?;
         let mut warning = None;
         let audio = if source
             .info()
@@ -627,7 +672,13 @@ impl Session {
         } else {
             None
         };
-        let pipeline = Pipeline::start(source, target).map_err(|err| err.to_string())?;
+        let mut queues = kinora_media::PipelineConfig::default();
+        if isolated {
+            // These slots already contain full decoded frames.
+            queues.video_packets = 2;
+            queues.audio_packets = 4;
+        }
+        let pipeline = Pipeline::start_with(source, target, queues).map_err(|err| err.to_string())?;
         if !pipeline.has_video() && !pipeline.has_audio() {
             return Err("This file contains no playable audio or video.".into());
         }
@@ -652,6 +703,7 @@ impl Session {
         Ok((
             Self {
                 pipeline,
+                isolated,
                 audio,
                 early_frame: None,
                 preview: video,
@@ -670,7 +722,7 @@ impl Session {
         ))
     }
 
-    fn update(&mut self, now: Micros, playing: bool) -> Result<SessionUpdate, String> {
+    fn poll_pipeline_events(&mut self) -> Result<Option<bool>, String> {
         let serial = self.pipeline.serial();
         let mut buffering = None;
         for event in self.pipeline.events().try_iter() {
@@ -682,6 +734,11 @@ impl Session {
                 _ => {}
             }
         }
+        Ok(buffering)
+    }
+
+    fn update(&mut self, now: Micros, playing: bool) -> Result<SessionUpdate, String> {
+        let buffering = self.poll_pipeline_events()?;
         let warning = if self
             .audio
             .as_ref()

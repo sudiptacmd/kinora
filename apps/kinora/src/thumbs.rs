@@ -1,15 +1,17 @@
 //! Seek-bar hover thumbnails and poster generation.
 //!
-//! A dedicated worker thread owns a [`kinora_media::ffmpeg::ThumbnailExtractor`] (its own demuxer and
+//! A dedicated worker thread owns a preview extractor (its own demuxer and
 //! decoder, independent of playback). Hover requests are coalesced: only the newest wanted bucket is
 //! ever processed ("latest wins"). Finished images are cached in a small LRU at 10 s granularity.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 
 use iced::widget::image::Handle;
 use kinora_core::{Micros, RgbaImage};
+use kinora_media::InterruptHandle;
 
 /// Thumbnail granularity: one image per 10 s of media.
 pub const BUCKET_US: Micros = 10_000_000;
@@ -77,7 +79,7 @@ struct Job {
 #[derive(Default)]
 struct Shared {
     /// New media to read from: `(generation, uri)`.
-    source: Option<(u64, String)>,
+    source: Option<(u64, PathBuf)>,
     /// Newest hover request (older ones are overwritten).
     want: Option<Job>,
     quit: bool,
@@ -92,6 +94,7 @@ struct Done {
 struct Worker {
     shared: Arc<(Mutex<Shared>, Condvar)>,
     done: Receiver<Done>,
+    interrupt: InterruptHandle,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -100,11 +103,13 @@ impl Worker {
         let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
         let (tx, done) = mpsc::channel();
         let state = Arc::clone(&shared);
+        let interrupt = InterruptHandle::new();
+        let worker_interrupt = interrupt.clone();
         let join = std::thread::Builder::new()
             .name("kinora-thumbs".into())
-            .spawn(move || run_worker(&state, &tx, &wake))
+            .spawn(move || run_worker(&state, &tx, &wake, worker_interrupt))
             .ok()?;
-        Some(Self { shared, done, join: Some(join) })
+        Some(Self { shared, done, interrupt, join: Some(join) })
     }
 
     fn update(&self, f: impl FnOnce(&mut Shared)) {
@@ -116,19 +121,49 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.interrupt.interrupt();
         self.update(|s| s.quit = true);
-        // Not joined: an open network/disk read could take a moment; the thread exits by itself.
+        // Decoder cleanup runs on the background worker so the UI can return immediately.
         drop(self.join.take());
     }
 }
 
 #[cfg(feature = "ffmpeg")]
-fn run_worker(state: &(Mutex<Shared>, Condvar), tx: &mpsc::Sender<Done>, wake: &async_channel::Sender<()>) {
-    use kinora_media::ffmpeg::{OpenOptions, ThumbnailExtractor};
+enum Preview {
+    Sandboxed(kinora_media::remote::SandboxedThumbnail),
+    InProcess(Box<kinora_media::ffmpeg::ThumbnailExtractor>),
+}
 
+#[cfg(feature = "ffmpeg")]
+impl Preview {
+    fn open(path: &Path, width: u32, interrupt: InterruptHandle) -> kinora_media::Result<Self> {
+        if kinora_media::remote::enabled() {
+            kinora_media::remote::SandboxedThumbnail::open_file(path, width, interrupt).map(Self::Sandboxed)
+        } else {
+            kinora_media::ffmpeg::ThumbnailExtractor::open_with(&path.to_string_lossy(), width, &Default::default())
+                .map(Box::new)
+                .map(Self::InProcess)
+        }
+    }
+
+    fn thumbnail_at(&mut self, at: Micros) -> kinora_media::Result<RgbaImage> {
+        match self {
+            Self::Sandboxed(extractor) => extractor.thumbnail_at(at),
+            Self::InProcess(extractor) => extractor.thumbnail_at(at),
+        }
+    }
+}
+
+#[cfg(feature = "ffmpeg")]
+fn run_worker(
+    state: &(Mutex<Shared>, Condvar),
+    tx: &mpsc::Sender<Done>,
+    wake: &async_channel::Sender<()>,
+    interrupt: InterruptHandle,
+) {
     let (lock, cv) = state;
-    let mut current: Option<(u64, String)> = None;
-    let mut extractor: Option<ThumbnailExtractor> = None;
+    let mut current: Option<(u64, PathBuf)> = None;
+    let mut extractor: Option<Preview> = None;
     let mut failed = false;
     loop {
         let job = {
@@ -149,7 +184,7 @@ fn run_worker(state: &(Mutex<Shared>, Condvar), tx: &mpsc::Sender<Done>, wake: &
         let Some(job) = job else { continue };
         let Some((generation, uri)) = current.as_ref().filter(|(g, _)| *g == job.generation) else { continue };
         if extractor.is_none() && !failed {
-            match ThumbnailExtractor::open_with(uri, THUMB_WIDTH, &OpenOptions::default()) {
+            match Preview::open(uri, THUMB_WIDTH, interrupt.clone()) {
                 Ok(ex) => extractor = Some(ex),
                 Err(error) => {
                     tracing::debug!(%error, "thumbnails unavailable");
@@ -170,7 +205,7 @@ fn run_worker(state: &(Mutex<Shared>, Condvar), tx: &mpsc::Sender<Done>, wake: &
 }
 
 #[cfg(not(feature = "ffmpeg"))]
-fn run_worker(state: &(Mutex<Shared>, Condvar), _: &mpsc::Sender<Done>, _: &async_channel::Sender<()>) {
+fn run_worker(state: &(Mutex<Shared>, Condvar), _: &mpsc::Sender<Done>, _: &async_channel::Sender<()>, _: InterruptHandle) {
     let (lock, cv) = state;
     let mut shared = lock.lock().unwrap_or_else(|e| e.into_inner());
     while !shared.quit {
@@ -183,7 +218,7 @@ pub struct Thumbs {
     wake: async_channel::Sender<()>,
     worker: Option<Worker>,
     generation: u64,
-    uri: Option<String>,
+    uri: Option<PathBuf>,
     duration: Micros,
     cache: ThumbCache<Handle>,
     requested: Option<i64>,
@@ -211,20 +246,14 @@ impl Thumbs {
     }
 
     /// Points the worker at new media (`None` disables thumbnails, e.g. for streams and audio).
-    pub fn set_source(&mut self, uri: Option<String>) {
+    pub fn set_source(&mut self, uri: Option<PathBuf>) {
         self.generation += 1;
         self.cache.clear();
         self.requested = None;
         self.shown = None;
         self.duration = 0;
         self.uri = uri;
-        if let Some(worker) = &self.worker {
-            let (generation, uri) = (self.generation, self.uri.clone());
-            worker.update(|s| {
-                s.want = None;
-                s.source = uri.map(|u| (generation, u));
-            });
-        }
+        self.worker = None;
     }
 
     pub fn set_duration(&mut self, duration: Micros) {
@@ -300,11 +329,16 @@ pub const MAX_POSTERS: usize = 300;
 /// Makes a poster for `media` if none exists (blocking: decodes video; run on a background thread).
 /// Returns the media path and a handle to the PNG.
 #[cfg(feature = "ffmpeg")]
-pub fn generate_poster(media: &std::path::Path) -> Option<(std::path::PathBuf, Handle)> {
+pub fn generate_poster(media: &Path, interrupt: InterruptHandle) -> Option<(PathBuf, Handle)> {
     let cache = crate::poster::cache_dir()?;
     let target = crate::poster::poster_path(&cache, media);
     if !target.is_file() {
-        let image = kinora_media::ffmpeg::poster_frame(&media.to_string_lossy(), 320).ok()?;
+        let uri = media.to_string_lossy();
+        let image = if kinora_media::remote::enabled() {
+            kinora_media::remote::SandboxedThumbnail::open_file(media, 320, interrupt).and_then(|mut ex| ex.poster())
+        } else {
+            kinora_media::ffmpeg::poster_frame(&uri, 320)
+        }.ok()?;
         let dir = target.parent()?;
         std::fs::create_dir_all(dir).ok()?;
         let tmp = dir.join(format!(".poster.{}.tmp", std::process::id()));
@@ -319,7 +353,7 @@ pub fn generate_poster(media: &std::path::Path) -> Option<(std::path::PathBuf, H
 }
 
 #[cfg(not(feature = "ffmpeg"))]
-pub fn generate_poster(_: &std::path::Path) -> Option<(std::path::PathBuf, Handle)> {
+pub fn generate_poster(_: &Path, _: InterruptHandle) -> Option<(PathBuf, Handle)> {
     None
 }
 
