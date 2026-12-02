@@ -3,29 +3,42 @@
 //! ```text
 //!  demux thread --(Item queue)--> video decode thread --(Stamped<VideoFrame>, ~8)--> consumer
 //!        \--------(Item queue)--> audio decode thread --(Stamped<AudioChunk>, ~0.5 s)--> consumer
+//!         \-------(Item queue)--> subtitle thread ------(SubtitleEvent, bounded)------> consumer
 //! ```
 //!
 //! * Every bounded `send` is a loop with a short timeout that re-checks the stop flag and the
 //!   current serial, so a blocked thread notices `seek`/`stop` within ~10 ms.
 //! * `seek` bumps the shared *serial*, drains the output queues, and sends the command to the
-//!   demuxer, which repositions the source and injects an in-band `Flush` item into both packet
-//!   queues. Decoders skip packets of an older serial and tag every output with their serial, so
+//!   demuxer, which repositions the source and injects an in-band `Flush` item into every packet
+//!   queue. Decoders skip packets of an older serial and tag every output with their serial, so
 //!   the consumer can also discard stale items (`Stamped::serial != Pipeline::serial()`).
+//! * Track switches ride the same in-band mechanism: the new decoder travels through the packet
+//!   queue (`Swap*` items) just before the `Flush` of a seek to the current position, so
+//!   playback continues seamlessly at the same position on the new track. Switching subtitles
+//!   needs no seek; stale cues are filtered by a separate subtitle generation.
+//! * Blocking network reads are aborted through the source's [`InterruptHandle`]: `stop` aborts
+//!   permanently, `seek` aborts only the read in flight.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender};
-use kinora_core::{AudioChunk, MediaInfo, Micros, VideoFrame};
+use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError};
+use kinora_core::{AudioChunk, MediaInfo, Micros, SubtitleEvent, TrackKind, VideoFrame};
 
 use crate::error::{MediaError, Result};
-use crate::source::{AudioDecoder, AudioTarget, MediaSource, Packet, StreamKind, VideoDecoder};
+use crate::source::{
+    AudioDecoder, AudioTarget, InterruptHandle, MediaSource, Packet, StreamKind, SubtitleDecoder,
+    TrackSwitch, VideoDecoder,
+};
 
 const POLL: Duration = Duration::from_millis(10);
 /// Generation of the first packets; fixed so late-starting threads cannot adopt a newer one.
 const INITIAL_SERIAL: u64 = 1;
+/// Frame duration assumed when the container does not report a frame rate.
+const DEFAULT_FRAME_US: Micros = 33_333;
+const NO_POS: i64 = i64::MIN;
 
 /// Queue sizing.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +50,11 @@ pub struct PipelineConfig {
     /// Compressed packets buffered between demuxer and each decoder.
     pub video_packets: usize,
     pub audio_packets: usize,
+    /// Decoded subtitle cues buffered ahead of the consumer. When full the oldest cue is
+    /// dropped, so a consumer that ignores subtitles can never stall playback.
+    pub subtitle_events: usize,
+    /// Compressed subtitle packets buffered between demuxer and the subtitle decoder.
+    pub subtitle_packets: usize,
 }
 
 impl Default for PipelineConfig {
@@ -46,6 +64,8 @@ impl Default for PipelineConfig {
             audio_ms: 500,
             video_packets: 32,
             audio_packets: 64,
+            subtitle_events: 256,
+            subtitle_packets: 64,
         }
     }
 }
@@ -66,6 +86,9 @@ pub enum PipelineEvent {
     VideoEnded { serial: u64 },
     /// The audio decoder emitted its last chunk for `serial`.
     AudioEnded { serial: u64 },
+    /// Network buffering state: `Buffering(0)` when a read stalls (rebuffering started),
+    /// `Buffering(100)` when data flows again.
+    Buffering(u8),
 }
 
 impl PipelineEvent {
@@ -82,27 +105,68 @@ enum Item {
     Packet(Packet),
     Flush {
         serial: u64,
+        /// Drop output (frames/samples) before this position.
         discard_before: Option<Micros>,
+        /// Video only: deliver just the last frame before this position (frame step back),
+        /// then continue normally. Overrides `discard_before` for video.
+        hold_before: Option<Micros>,
     },
     Eof {
         serial: u64,
     },
+    SwapVideo(Option<Box<dyn VideoDecoder>>),
+    SwapAudio(Option<Box<dyn AudioDecoder>>),
+    SwapSubtitle(Option<Box<dyn SubtitleDecoder>>, u64),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SeekReq {
+    serial: u64,
+    to: Micros,
+    exact: bool,
+    hold: Option<Micros>,
+    audio_discard: Option<Micros>,
 }
 
 enum Cmd {
-    Seek {
-        serial: u64,
-        to: Micros,
-        exact: bool,
+    Seek(SeekReq),
+    Select {
+        kind: TrackKind,
+        index: Option<u32>,
+        /// Audio/video: seek to the current position so the new track starts there.
+        seek: Option<(u64, Micros)>,
+        sub_gen: u64,
     },
     Stop,
+}
+
+/// A cue stamped with both generations that can invalidate it.
+struct SubStamped {
+    serial: u64,
+    gen_: u64,
+    event: SubtitleEvent,
 }
 
 /// State shared by all pipeline threads.
 struct Shared {
     serial: AtomicU64,
+    /// Bumped when the subtitle track changes without a seek.
+    sub_gen: AtomicU64,
     stop: AtomicBool,
     events: Sender<PipelineEvent>,
+    /// Selected track ids (`-1` = none), indexed by [`kind_slot`].
+    selected: [AtomicI64; 3],
+    sub_header: Mutex<Option<String>>,
+    last_video_pts: AtomicI64,
+    last_audio_end: AtomicI64,
+}
+
+fn kind_slot(k: &TrackKind) -> usize {
+    match k {
+        TrackKind::Video => 0,
+        TrackKind::Audio => 1,
+        TrackKind::Subtitle => 2,
+    }
 }
 
 impl Shared {
@@ -114,6 +178,9 @@ impl Shared {
     }
     fn emit(&self, e: PipelineEvent) {
         let _ = self.events.send(e);
+    }
+    fn set_selected(&self, kind: &TrackKind, id: Option<u32>) {
+        self.selected[kind_slot(kind)].store(id.map_or(-1, i64::from), Ordering::Release);
     }
 }
 
@@ -141,7 +208,9 @@ pub struct Pipeline {
     cmd_tx: Sender<Cmd>,
     video_rx: Receiver<Stamped<VideoFrame>>,
     audio_rx: Receiver<Stamped<AudioChunk>>,
+    sub_rx: Receiver<SubStamped>,
     events_rx: Receiver<PipelineEvent>,
+    interrupt: Option<InterruptHandle>,
     has_video: bool,
     has_audio: bool,
     threads: Vec<JoinHandle<()>>,
@@ -151,6 +220,15 @@ impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shared")
             .field("serial", &self.serial())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SubStamped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubStamped")
+            .field("serial", &self.serial)
+            .field("event", &self.event)
             .finish_non_exhaustive()
     }
 }
@@ -167,14 +245,27 @@ impl Pipeline {
         cfg: PipelineConfig,
     ) -> Result<Self> {
         let info = source.info().clone();
+        let has_track = |k: TrackKind| info.tracks.iter().any(|t| t.kind == k);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        source.set_event_sink(events_tx.clone());
+        let interrupt = source.interrupt_handle();
         let video_dec = source.video_decoder()?;
         let audio_dec = source.audio_decoder(target)?;
+        let sub_dec = source.subtitle_decoder()?;
 
-        let (events_tx, events_rx) = crossbeam_channel::unbounded();
         let shared = Arc::new(Shared {
             serial: AtomicU64::new(INITIAL_SERIAL),
+            sub_gen: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             events: events_tx,
+            selected: [
+                AtomicI64::new(source.selected_track(TrackKind::Video).map_or(-1, i64::from)),
+                AtomicI64::new(source.selected_track(TrackKind::Audio).map_or(-1, i64::from)),
+                AtomicI64::new(source.selected_track(TrackKind::Subtitle).map_or(-1, i64::from)),
+            ],
+            sub_header: Mutex::new(None),
+            last_video_pts: AtomicI64::new(NO_POS),
+            last_audio_end: AtomicI64::new(NO_POS),
         });
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (video_tx, video_rx) = crossbeam_channel::bounded(cfg.video_frames.max(1));
@@ -183,6 +274,7 @@ impl Pipeline {
             as usize)
             .max(2);
         let (audio_tx, audio_rx) = crossbeam_channel::bounded(audio_cap);
+        let (sub_tx, sub_rx) = crossbeam_channel::bounded(cfg.subtitle_events.max(1));
 
         let has_video = video_dec.is_some();
         let has_audio = audio_dec.is_some();
@@ -191,40 +283,67 @@ impl Pipeline {
             Ok(std::thread::Builder::new().name(name.into()).spawn(f)?)
         };
 
+        // Any failure below must stop the threads spawned so far.
+        let fail = |shared: &Shared, threads: Vec<JoinHandle<()>>, e: MediaError| {
+            shared.stop.store(true, Ordering::Release);
+            for t in threads {
+                let _ = t.join();
+            }
+            e
+        };
+
         let mut vq_tx = None;
-        if let Some(dec) = video_dec {
+        if video_dec.is_some() || has_track(TrackKind::Video) {
             let (tx, rx) = crossbeam_channel::bounded(cfg.video_packets.max(1));
             vq_tx = Some(tx);
             let sh = Arc::clone(&shared);
-            threads.push(spawn(
+            match spawn(
                 "kinora-video-dec",
-                Box::new(move || video_loop(dec, rx, video_tx, sh)),
-            )?);
+                Box::new(move || video_loop(video_dec, rx, video_tx, sh)),
+            ) {
+                Ok(h) => threads.push(h),
+                Err(e) => return Err(fail(&shared, threads, e)),
+            }
         }
         let mut aq_tx = None;
-        if let Some(dec) = audio_dec {
+        if audio_dec.is_some() || has_track(TrackKind::Audio) {
             let (tx, rx) = crossbeam_channel::bounded(cfg.audio_packets.max(1));
             aq_tx = Some(tx);
             let sh = Arc::clone(&shared);
-            threads.push(spawn(
+            match spawn(
                 "kinora-audio-dec",
-                Box::new(move || audio_loop(dec, rx, audio_tx, sh)),
-            )?);
+                Box::new(move || audio_loop(audio_dec, rx, audio_tx, sh)),
+            ) {
+                Ok(h) => threads.push(h),
+                Err(e) => return Err(fail(&shared, threads, e)),
+            }
+        }
+        let mut sq_tx = None;
+        if sub_dec.is_some() || has_track(TrackKind::Subtitle) {
+            let (tx, rx) = crossbeam_channel::bounded(cfg.subtitle_packets.max(1));
+            sq_tx = Some(tx);
+            let sh = Arc::clone(&shared);
+            let evict = sub_rx.clone();
+            match spawn(
+                "kinora-sub-dec",
+                Box::new(move || subtitle_loop(sub_dec, rx, sub_tx, evict, sh)),
+            ) {
+                Ok(h) => threads.push(h),
+                Err(e) => return Err(fail(&shared, threads, e)),
+            }
         }
         let sh = Arc::clone(&shared);
-        let demux = spawn(
+        let queues = Queues {
+            video: vq_tx,
+            audio: aq_tx,
+            subtitle: sq_tx,
+        };
+        match spawn(
             "kinora-demux",
-            Box::new(move || demux_loop(source, cmd_rx, vq_tx, aq_tx, sh)),
-        );
-        match demux {
+            Box::new(move || demux_loop(source, cmd_rx, queues, sh)),
+        ) {
             Ok(h) => threads.push(h),
-            Err(e) => {
-                shared.stop.store(true, Ordering::Release);
-                for t in threads {
-                    let _ = t.join();
-                }
-                return Err(e);
-            }
+            Err(e) => return Err(fail(&shared, threads, e)),
         }
 
         Ok(Self {
@@ -233,7 +352,9 @@ impl Pipeline {
             cmd_tx,
             video_rx,
             audio_rx,
+            sub_rx,
             events_rx,
+            interrupt,
             has_video,
             has_audio,
             threads,
@@ -273,27 +394,201 @@ impl Pipeline {
 
     /// Next non-stale video frame, waiting up to `timeout`.
     pub fn recv_video_timeout(&self, timeout: Duration) -> Option<VideoFrame> {
-        recv_fresh(&self.video_rx, &self.shared, timeout)
+        let f = recv_fresh(&self.video_rx, &self.shared, timeout)?;
+        self.shared.last_video_pts.store(f.pts, Ordering::Release);
+        Some(f)
     }
 
     /// Next non-stale audio chunk, waiting up to `timeout`.
     pub fn recv_audio_timeout(&self, timeout: Duration) -> Option<AudioChunk> {
-        recv_fresh(&self.audio_rx, &self.shared, timeout)
+        let c = recv_fresh(&self.audio_rx, &self.shared, timeout)?;
+        let dur = (c.samples.len() / usize::from(c.channels.max(1))) as i64 * 1_000_000
+            / i64::from(c.sample_rate.max(1));
+        self.shared
+            .last_audio_end
+            .store(c.pts + dur, Ordering::Release);
+        Some(c)
+    }
+
+    /// Next subtitle cue that belongs to the current seek generation and subtitle track.
+    pub fn recv_subtitle_timeout(&self, timeout: Duration) -> Option<SubtitleEvent> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.sub_rx.recv_timeout(left) {
+                Ok(s) if self.sub_fresh(&s) => return Some(s.event),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Non-blocking [`Self::recv_subtitle_timeout`].
+    pub fn try_recv_subtitle(&self) -> Option<SubtitleEvent> {
+        self.recv_subtitle_timeout(Duration::ZERO)
+    }
+
+    /// Cues waiting in the subtitle queue (may include stale ones).
+    pub fn subtitle_queue_len(&self) -> usize {
+        self.sub_rx.len()
+    }
+
+    /// Codec header of the active subtitle track (ASS script header with styles), if any.
+    pub fn subtitle_header(&self) -> Option<String> {
+        self.shared.sub_header.lock().ok().and_then(|h| h.clone())
+    }
+
+    fn sub_fresh(&self, s: &SubStamped) -> bool {
+        s.serial == self.shared.serial() && s.gen_ == self.shared.sub_gen.load(Ordering::Acquire)
+    }
+
+    /// Track id currently selected for `kind` (`None` = disabled). Updated by the demux thread
+    /// once a [`Self::select_track`] request has been processed.
+    pub fn selected_track(&self, kind: TrackKind) -> Option<u32> {
+        let v = self.shared.selected[kind_slot(&kind)].load(Ordering::Acquire);
+        u32::try_from(v).ok()
+    }
+
+    /// Best guess of the consumer's position: the pts of the last frame handed out by
+    /// [`Self::recv_video_timeout`] (or the end of the last audio chunk for audio-only media).
+    pub fn position_hint(&self) -> Option<Micros> {
+        let v = self.shared.last_video_pts.load(Ordering::Acquire);
+        let a = self.shared.last_audio_end.load(Ordering::Acquire);
+        let (v, a) = ((v != NO_POS).then_some(v), (a != NO_POS).then_some(a));
+        if self.has_video { v.or(a) } else { a }
+    }
+
+    fn reset_queues(&self) {
+        while self.video_rx.try_recv().is_ok() {}
+        while self.audio_rx.try_recv().is_ok() {}
+        while self.sub_rx.try_recv().is_ok() {}
+    }
+
+    fn abort_blocked_read(&self) {
+        if let Some(h) = &self.interrupt {
+            h.cancel_current();
+        }
     }
 
     /// Reposition playback. Flushes both output queues, bumps the serial (returned) and tells the
     /// demuxer to seek. Output produced before the call is never delivered as fresh.
     pub fn seek(&self, to: Micros, exact: bool) -> u64 {
+        self.seek_req(SeekReq {
+            serial: 0,
+            to,
+            exact,
+            hold: None,
+            audio_discard: None,
+        })
+    }
+
+    fn seek_req(&self, mut req: SeekReq) -> u64 {
         let serial = self.shared.serial.fetch_add(1, Ordering::AcqRel) + 1;
-        while self.video_rx.try_recv().is_ok() {}
-        while self.audio_rx.try_recv().is_ok() {}
-        let _ = self.cmd_tx.send(Cmd::Seek { serial, to, exact });
+        req.serial = serial;
+        self.shared.last_video_pts.store(NO_POS, Ordering::Release);
+        self.shared.last_audio_end.store(NO_POS, Ordering::Release);
+        self.reset_queues();
+        let _ = self.cmd_tx.send(Cmd::Seek(req));
+        self.abort_blocked_read();
         serial
+    }
+
+    /// Switch the `kind` track to `index` (`None` disables it), continuing at the current
+    /// position ([`Self::position_hint`], `0` if nothing was delivered yet).
+    ///
+    /// Audio/video switches flush and bump the serial (returned) like a seek; subtitle switches
+    /// leave playback untouched and return the current serial.
+    pub fn select_track(&self, kind: TrackKind, index: Option<u32>) -> Result<u64> {
+        let pos = self.position_hint().unwrap_or(0);
+        self.select_track_at(kind, index, pos)
+    }
+
+    /// Like [`Self::select_track`] with an explicit continuation position.
+    pub fn select_track_at(
+        &self,
+        kind: TrackKind,
+        index: Option<u32>,
+        position: Micros,
+    ) -> Result<u64> {
+        if let Some(i) = index
+            && !self
+                .info
+                .tracks
+                .iter()
+                .any(|t| t.id == i && t.kind == kind)
+        {
+            return Err(MediaError::Unsupported(format!(
+                "no {kind:?} track with id {i}"
+            )));
+        }
+        if kind == TrackKind::Subtitle {
+            let gen_ = self.shared.sub_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            while self.sub_rx.try_recv().is_ok() {}
+            let _ = self.cmd_tx.send(Cmd::Select {
+                kind,
+                index,
+                seek: None,
+                sub_gen: gen_,
+            });
+            return Ok(self.serial());
+        }
+        let serial = self.shared.serial.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.last_video_pts.store(NO_POS, Ordering::Release);
+        self.shared.last_audio_end.store(NO_POS, Ordering::Release);
+        self.reset_queues();
+        let _ = self.cmd_tx.send(Cmd::Select {
+            kind,
+            index,
+            seek: Some((serial, position.max(0))),
+            sub_gen: self.shared.sub_gen.load(Ordering::Acquire),
+        });
+        self.abort_blocked_read();
+        Ok(serial)
+    }
+
+    /// Duration of one video frame in microseconds.
+    pub fn frame_duration(&self) -> Micros {
+        self.info
+            .frame_rate
+            .filter(|r| *r > 0.0)
+            .map_or(DEFAULT_FRAME_US, |r| (1_000_000.0 / r).round() as Micros)
+    }
+
+    /// Step one frame forward: the next decoded frame (waits up to 2 s).
+    pub fn step_forward(&self) -> Option<VideoFrame> {
+        self.recv_video_timeout(Duration::from_secs(2))
+    }
+
+    /// Step one frame back from the last frame delivered through [`Self::recv_video_timeout`].
+    /// Returns the new serial, or `None` if no frame has been delivered yet.
+    ///
+    /// The pipeline seeks to the keyframe before the previous frame, decodes forward and
+    /// delivers exactly the frame preceding the current one, followed by the current frame and
+    /// everything after it.
+    pub fn step_back(&self) -> Option<u64> {
+        let cur = self.shared.last_video_pts.load(Ordering::Acquire);
+        (cur != NO_POS).then(|| self.step_back_from(cur))
+    }
+
+    /// [`Self::step_back`] relative to an explicit current frame pts.
+    pub fn step_back_from(&self, current_pts: Micros) -> u64 {
+        let dur = self.frame_duration();
+        self.seek_req(SeekReq {
+            serial: 0,
+            // Keyframe at or before the previous frame (half a frame of slack for rounding).
+            to: (current_pts - dur - dur / 2).max(0),
+            exact: false,
+            hold: Some(current_pts),
+            audio_discard: Some((current_pts - dur).max(0)),
+        })
     }
 
     /// Stop all threads and wait for them. Idempotent.
     pub fn stop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
+        if let Some(h) = &self.interrupt {
+            h.interrupt();
+        }
         let _ = self.cmd_tx.send(Cmd::Stop);
         for t in self.threads.drain(..) {
             if t.join().is_err() {
@@ -321,60 +616,128 @@ fn recv_fresh<T>(rx: &Receiver<Stamped<T>>, sh: &Shared, timeout: Duration) -> O
     }
 }
 
+struct Queues {
+    video: Option<Sender<Item>>,
+    audio: Option<Sender<Item>>,
+    subtitle: Option<Sender<Item>>,
+}
+
+impl Queues {
+    fn all(&self) -> impl Iterator<Item = &Sender<Item>> {
+        [&self.video, &self.audio, &self.subtitle]
+            .into_iter()
+            .flatten()
+    }
+}
+
+#[derive(Default)]
+struct DemuxState {
+    seek: Option<SeekReq>,
+    selects: Vec<(TrackKind, Option<u32>, u64)>,
+    stopping: bool,
+}
+
+impl DemuxState {
+    fn apply(&mut self, c: Cmd) {
+        match c {
+            Cmd::Seek(r) => self.seek = Some(r), // newest wins
+            Cmd::Select {
+                kind,
+                index,
+                seek,
+                sub_gen,
+            } => {
+                self.selects.push((kind, index, sub_gen));
+                if let Some((serial, to)) = seek {
+                    self.seek = Some(SeekReq {
+                        serial,
+                        to,
+                        exact: true,
+                        hold: None,
+                        audio_discard: None,
+                    });
+                }
+            }
+            Cmd::Stop => self.stopping = true,
+        }
+    }
+}
+
 fn demux_loop(
     mut source: Box<dyn MediaSource>,
     cmd_rx: Receiver<Cmd>,
-    vq: Option<Sender<Item>>,
-    aq: Option<Sender<Item>>,
+    queues: Queues,
     sh: Arc<Shared>,
 ) {
+    let seekable = source.info().seekable;
     let mut serial = INITIAL_SERIAL;
     let mut eof = false;
-    let mut pending: Option<(u64, Micros, bool)> = None;
-    let mut stopping = false;
-    fn apply(c: Cmd, pending: &mut Option<(u64, Micros, bool)>, stopping: &mut bool) {
-        match c {
-            Cmd::Seek { serial, to, exact } => *pending = Some((serial, to, exact)), // newest wins
-            Cmd::Stop => *stopping = true,
-        }
-    }
+    let mut st = DemuxState::default();
 
     let broadcast = |make: &dyn Fn() -> Item| {
-        for q in [&vq, &aq].into_iter().flatten() {
+        for q in queues.all() {
             send_until(q, make(), || sh.stopped());
         }
     };
 
     loop {
         while let Ok(c) = cmd_rx.try_recv() {
-            apply(c, &mut pending, &mut stopping);
+            st.apply(c);
         }
-        if stopping || sh.stopped() {
+        if st.stopping || sh.stopped() {
             break;
         }
-        if let Some((s, to, exact)) = pending.take() {
-            if let Err(e) = source.seek(to, exact) {
-                sh.emit(PipelineEvent::Error(e.to_string()));
+        for (kind, index, sub_gen) in std::mem::take(&mut st.selects) {
+            match source.select_track(kind.clone(), index) {
+                Ok(switch) => {
+                    sh.set_selected(&kind, index);
+                    let (q, item) = match switch {
+                        TrackSwitch::Video(d) => (&queues.video, Item::SwapVideo(d)),
+                        TrackSwitch::Audio(d) => (&queues.audio, Item::SwapAudio(d)),
+                        TrackSwitch::Subtitle(d) => {
+                            (&queues.subtitle, Item::SwapSubtitle(d, sub_gen))
+                        }
+                    };
+                    if let Some(q) = q {
+                        send_until(q, item, || sh.stopped());
+                    }
+                }
+                Err(e) => sh.emit(PipelineEvent::Error(e.to_string())),
             }
-            serial = s;
+        }
+        if let Some(r) = st.seek.take() {
+            if seekable && let Err(e) = source.seek(r.to, r.exact) {
+                // A newer command makes this failure moot (e.g. the seek was cancelled).
+                if cmd_rx.is_empty() {
+                    sh.emit(PipelineEvent::Error(e.to_string()));
+                }
+            }
+            serial = r.serial;
             eof = false;
+            let discard = if seekable {
+                r.audio_discard.or(r.exact.then_some(r.to))
+            } else {
+                None
+            };
             broadcast(&|| Item::Flush {
-                serial: s,
-                discard_before: exact.then_some(to),
+                serial: r.serial,
+                discard_before: discard,
+                hold_before: r.hold,
             });
             continue;
         }
         if eof {
             if let Ok(c) = cmd_rx.recv_timeout(Duration::from_millis(20)) {
-                apply(c, &mut pending, &mut stopping);
+                st.apply(c);
             }
             continue;
         }
         match source.read_packet() {
             Ok(Some(p)) => {
                 let q = match p.stream {
-                    StreamKind::Video => &vq,
-                    StreamKind::Audio => &aq,
+                    StreamKind::Video => &queues.video,
+                    StreamKind::Audio => &queues.audio,
+                    StreamKind::Subtitle => &queues.subtitle,
                 };
                 if let Some(q) = q {
                     // Abort the blocked send when a command arrives; a seek makes the packet moot.
@@ -384,6 +747,9 @@ fn demux_loop(
             Ok(None) => {
                 eof = true;
                 broadcast(&|| Item::Eof { serial });
+            }
+            Err(_) if !cmd_rx.is_empty() || sh.stopped() => {
+                // Read aborted by a seek/stop request: handled at the top of the loop.
             }
             Err(e) => {
                 sh.emit(PipelineEvent::Error(e.to_string()));
@@ -409,13 +775,15 @@ fn next_item(rx: &Receiver<Item>, sh: &Shared) -> Option<Item> {
 }
 
 fn video_loop(
-    mut dec: Box<dyn VideoDecoder>,
+    mut dec: Option<Box<dyn VideoDecoder>>,
     rx: Receiver<Item>,
     tx: Sender<Stamped<VideoFrame>>,
     sh: Arc<Shared>,
 ) {
     let mut serial = INITIAL_SERIAL;
     let mut discard: Option<Micros> = None;
+    let mut hold: Option<Micros> = None;
+    let mut held: Option<VideoFrame> = None;
     let mut out = Vec::new();
     while let Some(item) = next_item(&rx, &sh) {
         out.clear();
@@ -424,17 +792,28 @@ fn video_loop(
             Item::Flush {
                 serial: s,
                 discard_before,
+                hold_before,
             } => {
-                dec.flush();
+                if let Some(d) = dec.as_mut() {
+                    d.flush();
+                }
                 serial = s;
-                discard = discard_before;
+                hold = hold_before;
+                discard = if hold.is_some() { None } else { discard_before };
+                held = None;
                 continue;
             }
+            Item::SwapVideo(d) => {
+                dec = d;
+                continue;
+            }
+            Item::SwapAudio(_) | Item::SwapSubtitle(..) => continue,
             Item::Packet(p) => {
                 if sh.serial() != serial {
                     continue;
                 }
-                if let Err(e) = dec.decode(p, &mut out) {
+                let Some(d) = dec.as_mut() else { continue };
+                if let Err(e) = d.decode(p, &mut out) {
                     tracing::warn!("video decode error: {e}");
                 }
             }
@@ -443,29 +822,50 @@ fn video_loop(
                     continue;
                 }
                 ended = true;
-                if let Err(e) = dec.drain(&mut out) {
+                if let Some(d) = dec.as_mut()
+                    && let Err(e) = d.drain(&mut out)
+                {
                     tracing::warn!("video drain error: {e}");
                 }
             }
         }
+        let abort = || sh.stopped() || sh.serial() != serial;
+        let mut alive = true;
         for f in out.drain(..) {
-            if discard.is_some_and(|d| f.pts < d) {
+            if let Some(h) = hold {
+                if f.pts < h {
+                    held = Some(f); // keep only the latest frame before the hold position
+                    continue;
+                }
+                hold = None;
+                if let Some(prev) = held.take() {
+                    alive = send_until(&tx, Stamped { serial, item: prev }, abort);
+                }
+            } else if discard.is_some_and(|d| f.pts < d) {
                 continue;
             }
-            if !send_until(&tx, Stamped { serial, item: f }, || {
-                sh.stopped() || sh.serial() != serial
-            }) {
+            if !alive || !send_until(&tx, Stamped { serial, item: f }, abort) {
+                alive = false;
                 break;
             }
         }
-        if ended && sh.serial() == serial {
-            sh.emit(PipelineEvent::VideoEnded { serial });
+        if ended {
+            // End of stream while still holding: the held frame is the last one.
+            if alive
+                && hold.take().is_some()
+                && let Some(prev) = held.take()
+            {
+                send_until(&tx, Stamped { serial, item: prev }, abort);
+            }
+            if sh.serial() == serial {
+                sh.emit(PipelineEvent::VideoEnded { serial });
+            }
         }
     }
 }
 
 fn audio_loop(
-    mut dec: Box<dyn AudioDecoder>,
+    mut dec: Option<Box<dyn AudioDecoder>>,
     rx: Receiver<Item>,
     tx: Sender<Stamped<AudioChunk>>,
     sh: Arc<Shared>,
@@ -480,17 +880,26 @@ fn audio_loop(
             Item::Flush {
                 serial: s,
                 discard_before,
+                ..
             } => {
-                dec.flush();
+                if let Some(d) = dec.as_mut() {
+                    d.flush();
+                }
                 serial = s;
                 discard = discard_before;
                 continue;
             }
+            Item::SwapAudio(d) => {
+                dec = d;
+                continue;
+            }
+            Item::SwapVideo(_) | Item::SwapSubtitle(..) => continue,
             Item::Packet(p) => {
                 if sh.serial() != serial {
                     continue;
                 }
-                if let Err(e) = dec.decode(p, &mut out) {
+                let Some(d) = dec.as_mut() else { continue };
+                if let Err(e) = d.decode(p, &mut out) {
                     tracing::warn!("audio decode error: {e}");
                 }
             }
@@ -499,7 +908,9 @@ fn audio_loop(
                     continue;
                 }
                 ended = true;
-                if let Err(e) = dec.drain(&mut out) {
+                if let Some(d) = dec.as_mut()
+                    && let Err(e) = d.drain(&mut out)
+                {
                     tracing::warn!("audio drain error: {e}");
                 }
             }
@@ -518,6 +929,69 @@ fn audio_loop(
         }
         if ended && sh.serial() == serial {
             sh.emit(PipelineEvent::AudioEnded { serial });
+        }
+    }
+}
+
+fn subtitle_loop(
+    mut dec: Option<Box<dyn SubtitleDecoder>>,
+    rx: Receiver<Item>,
+    tx: Sender<SubStamped>,
+    evict: Receiver<SubStamped>,
+    sh: Arc<Shared>,
+) {
+    let mut serial = INITIAL_SERIAL;
+    let mut gen_ = sh.sub_gen.load(Ordering::Acquire);
+    let publish_header = |dec: &Option<Box<dyn SubtitleDecoder>>| {
+        if let Ok(mut h) = sh.sub_header.lock() {
+            *h = dec.as_ref().and_then(|d| d.header());
+        }
+    };
+    publish_header(&dec);
+    let mut out = Vec::new();
+    while let Some(item) = next_item(&rx, &sh) {
+        out.clear();
+        match item {
+            Item::Flush { serial: s, .. } => {
+                if let Some(d) = dec.as_mut() {
+                    d.flush();
+                }
+                serial = s;
+                continue;
+            }
+            Item::SwapSubtitle(d, g) => {
+                dec = d;
+                gen_ = g;
+                publish_header(&dec);
+                continue;
+            }
+            Item::SwapVideo(_) | Item::SwapAudio(_) | Item::Eof { .. } => continue,
+            Item::Packet(p) => {
+                if sh.serial() != serial {
+                    continue;
+                }
+                let Some(d) = dec.as_mut() else { continue };
+                if let Err(e) = d.decode(p, &mut out) {
+                    tracing::warn!("subtitle decode error: {e}");
+                }
+            }
+        }
+        for event in out.drain(..) {
+            // Never block: when the consumer is not draining, drop the oldest cue instead.
+            let mut msg = SubStamped {
+                serial,
+                gen_,
+                event,
+            };
+            loop {
+                match tx.try_send(msg) {
+                    Ok(()) | Err(TrySendError::Disconnected(_)) => break,
+                    Err(TrySendError::Full(m)) => {
+                        let _ = evict.try_recv();
+                        msg = m;
+                    }
+                }
+            }
         }
     }
 }

@@ -7,11 +7,17 @@
 //!   decode first (see [`hw`]); frames are delivered as NV12 / I420 / P010 and anything else is
 //!   converted with swscale.
 //! * Audio is resampled with swresample to interleaved f32 in the caller's target format.
+//! * Network URLs get timeouts, reconnects, a protocol whitelist and an interrupt callback
+//!   ([`net`]); embedded subtitles are decoded by [`subtitle`]; [`thumbnail`] provides an
+//!   independent preview extractor.
 
 mod hw;
+mod net;
+mod subtitle;
+mod thumbnail;
 
 use std::io::{Read, Seek};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use ffmpeg_next::{
@@ -23,10 +29,16 @@ use kinora_core::{
     TrackKind, VideoFrame,
 };
 
+pub use net::OpenOptions;
+pub use thumbnail::{DEFAULT_THUMB_WIDTH, ThumbnailExtractor, is_mostly_black, poster_frame};
+
+use net::IoState;
+
 use crate::error::{MediaError, Result};
 use crate::kind::{UriKind, classify_uri};
 use crate::source::{
-    AudioDecoder, AudioTarget, MediaSource, Packet, PacketPayload, StreamKind, VideoDecoder,
+    AudioDecoder, AudioTarget, InterruptHandle, MediaSource, Packet, PacketPayload, StreamKind,
+    SubtitleDecoder, TrackSwitch, VideoDecoder,
 };
 
 fn ff(e: ffmpeg::Error) -> MediaError {
@@ -65,9 +77,13 @@ pub struct FfmpegSource {
     info: MediaInfo,
     video: Option<StreamSel>,
     audio: Option<StreamSel>,
+    /// Selected subtitle stream (none until the user picks one).
+    subtitle: Option<StreamSel>,
     /// Container start time in µs; subtracted so playback starts at 0.
     start_offset: Micros,
     hw_decode: bool,
+    audio_target: AudioTarget,
+    io: Arc<IoState>,
 }
 
 impl std::fmt::Debug for FfmpegSource {
@@ -79,15 +95,22 @@ impl std::fmt::Debug for FfmpegSource {
 }
 
 impl FfmpegSource {
-    /// Open a local path, `file://` URL or network URL.
+    /// Open a local path, `file://` URL or network URL (http(s), HLS, DASH, RTSP, RTMP, SRT, ...)
+    /// with the default [`OpenOptions`].
     pub fn open(uri: &str) -> Result<Self> {
+        Self::open_with(uri, &OpenOptions::default())
+    }
+
+    /// [`Self::open`] with explicit timeouts / user agent.
+    pub fn open_with(uri: &str, opts: &OpenOptions) -> Result<Self> {
         init()?;
-        let input = match classify_uri(uri) {
-            UriKind::File(p) => format::input(&p),
-            _ => format::input(uri),
+        let kind = classify_uri(uri);
+        if matches!(kind, UriKind::Synthetic | UriKind::Unknown { .. }) {
+            return Err(MediaError::Unsupported(format!("cannot open {uri}")));
         }
-        .map_err(|e| MediaError::Open(format!("{uri}: {e}")))?;
-        Self::from_input(input)
+        let io = IoState::new(opts.stall_threshold);
+        let input = net::open_url(uri, &kind, opts, &io)?;
+        Self::from_input(input, io)
     }
 
     /// Open from an arbitrary seekable reader (Watch Together block cache, in-memory data, ...).
@@ -96,11 +119,24 @@ impl FfmpegSource {
         reader: R,
         name_hint: Option<&str>,
     ) -> Result<Self> {
+        Self::from_reader_with(reader, name_hint, &OpenOptions::default())
+    }
+
+    /// [`Self::from_reader`] with explicit options (`open_timeout`, `stall_threshold`).
+    pub fn from_reader_with<R: Read + Seek + Send + 'static>(
+        reader: R,
+        name_hint: Option<&str>,
+        opts: &OpenOptions,
+    ) -> Result<Self> {
         init()?;
-        let io = format::context::StreamIo::from_read_seek(reader).map_err(ff)?;
-        let input = format::input_from_stream(io, name_hint, None)
-            .map_err(|e| MediaError::Open(e.to_string()))?;
-        Self::from_input(input)
+        let io = IoState::new(opts.stall_threshold);
+        let input = net::open_reader(reader, name_hint, opts, &io)?;
+        Self::from_input(input, io)
+    }
+
+    /// Handle that aborts blocking I/O of this source from any thread.
+    pub fn interrupt(&self) -> InterruptHandle {
+        self.io.handle()
     }
 
     /// Enable/disable the hardware decode attempt (default on).
@@ -108,7 +144,7 @@ impl FfmpegSource {
         self.hw_decode = on;
     }
 
-    fn from_input(input: format::context::Input) -> Result<Self> {
+    fn from_input(input: format::context::Input, io: Arc<IoState>) -> Result<Self> {
         let mut tracks = Vec::new();
         for s in input.streams() {
             let params = s.parameters();
@@ -119,15 +155,30 @@ impl FfmpegSource {
                 _ => continue,
             };
             let md = s.metadata();
+            let disp = s.disposition();
+            // SAFETY: `params` owns a valid AVCodecParameters; only plain integers are read.
+            let (pw, ph, channels, rate) = unsafe {
+                let p = params.as_ptr();
+                (
+                    (*p).width,
+                    (*p).height,
+                    (*p).ch_layout.nb_channels,
+                    (*p).sample_rate,
+                )
+            };
+            let pos = |v: i32| u32::try_from(v).ok().filter(|v| *v > 0);
+            let is_video = kind == TrackKind::Video;
+            let is_audio = kind == TrackKind::Audio;
             tracks.push(TrackInfo {
-                id: s.index() as u32,
-                kind,
-                codec: params.id().name().to_string(),
                 language: md.get("language").map(str::to_string),
                 title: md.get("title").map(str::to_string),
-                default: s
-                    .disposition()
-                    .contains(format::stream::Disposition::DEFAULT),
+                default: disp.contains(format::stream::Disposition::DEFAULT),
+                forced: disp.contains(format::stream::Disposition::FORCED),
+                channels: pos(channels).filter(|_| is_audio).map(|c| c as u16),
+                sample_rate: pos(rate).filter(|_| is_audio),
+                width: pos(pw).filter(|_| is_video),
+                height: pos(ph).filter(|_| is_video),
+                ..TrackInfo::new(s.index() as u32, kind, params.id().name())
             });
         }
 
@@ -166,9 +217,13 @@ impl FfmpegSource {
         let duration = input.duration();
         let chapters = input
             .chapters()
-            .map(|c| Chapter {
-                start: to_micros(c.start(), c.time_base()) - start_offset,
-                title: c.metadata().get("title").unwrap_or_default().to_string(),
+            .map(|c| {
+                let start = to_micros(c.start(), c.time_base()) - start_offset;
+                Chapter {
+                    start,
+                    end: (to_micros(c.end(), c.time_base()) - start_offset).max(start),
+                    title: c.metadata().get("title").unwrap_or_default().to_string(),
+                }
             })
             .collect();
 
@@ -187,8 +242,11 @@ impl FfmpegSource {
             info,
             video,
             audio,
+            subtitle: None,
             start_offset,
             hw_decode: true,
+            audio_target: AudioTarget::default(),
+            io,
         })
     }
 
@@ -196,10 +254,41 @@ impl FfmpegSource {
         if let Some(v) = self.video.as_ref().filter(|v| v.index == index) {
             return Some((StreamKind::Video, v.time_base));
         }
-        self.audio
+        if let Some(a) = self.audio.as_ref().filter(|a| a.index == index) {
+            return Some((StreamKind::Audio, a.time_base));
+        }
+        self.subtitle
             .as_ref()
-            .filter(|a| a.index == index)
-            .map(|a| (StreamKind::Audio, a.time_base))
+            .filter(|s| s.index == index)
+            .map(|s| (StreamKind::Subtitle, s.time_base))
+    }
+
+    /// Stream `index` as a selectable stream of type `ty`.
+    fn stream_sel(&self, index: u32, ty: media::Type) -> Result<StreamSel> {
+        let s = self
+            .input
+            .stream(index as usize)
+            .filter(|s| s.parameters().medium() == ty)
+            .ok_or_else(|| MediaError::Unsupported(format!("no {ty:?} stream {index}")))?;
+        Ok(StreamSel {
+            index: s.index(),
+            params: s.parameters(),
+            time_base: s.time_base(),
+        })
+    }
+
+    fn make_subtitle_decoder(&self) -> Result<Option<Box<dyn SubtitleDecoder>>> {
+        let Some(s) = &self.subtitle else {
+            return Ok(None);
+        };
+        let canvas = (self.info.width, self.info.height);
+        let dec = subtitle::FfmpegSubtitleDecoder::new(
+            s.params.clone(),
+            s.time_base,
+            self.start_offset,
+            canvas,
+        )?;
+        Ok(Some(Box::new(dec)))
     }
 }
 
@@ -209,6 +298,96 @@ impl MediaSource for FfmpegSource {
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>> {
+        self.io.begin_op(None);
+        let r = self.read_packet_inner();
+        self.io.end_op();
+        r
+    }
+
+    fn seek(&mut self, to: Micros, _exact: bool) -> Result<()> {
+        // Seek backwards to the keyframe at or before `to`; the pipeline discards the lead-in
+        // when an exact position is wanted.
+        let ts = to.max(0) + self.start_offset;
+        self.io.begin_op(None);
+        let r = self
+            .input
+            .seek(ts, ..ts)
+            .map_err(|e| MediaError::Seek(e.to_string()));
+        self.io.end_op();
+        r
+    }
+
+    fn video_decoder(&mut self) -> Result<Option<Box<dyn VideoDecoder>>> {
+        let Some(v) = &self.video else {
+            return Ok(None);
+        };
+        let dec = FfmpegVideoDecoder::new(
+            v.params.clone(),
+            v.time_base,
+            self.start_offset,
+            self.hw_decode,
+        )?;
+        Ok(Some(Box::new(dec)))
+    }
+
+    fn audio_decoder(&mut self, target: AudioTarget) -> Result<Option<Box<dyn AudioDecoder>>> {
+        self.audio_target = target;
+        let Some(a) = &self.audio else {
+            return Ok(None);
+        };
+        let dec =
+            FfmpegAudioDecoder::new(a.params.clone(), a.time_base, self.start_offset, target)?;
+        Ok(Some(Box::new(dec)))
+    }
+
+    fn subtitle_decoder(&mut self) -> Result<Option<Box<dyn SubtitleDecoder>>> {
+        self.make_subtitle_decoder()
+    }
+
+    fn select_track(&mut self, kind: TrackKind, index: Option<u32>) -> Result<TrackSwitch> {
+        match kind {
+            TrackKind::Video => {
+                self.video = index
+                    .map(|i| self.stream_sel(i, media::Type::Video))
+                    .transpose()?;
+                Ok(TrackSwitch::Video(self.video_decoder()?))
+            }
+            TrackKind::Audio => {
+                self.audio = index
+                    .map(|i| self.stream_sel(i, media::Type::Audio))
+                    .transpose()?;
+                let target = self.audio_target;
+                Ok(TrackSwitch::Audio(self.audio_decoder(target)?))
+            }
+            TrackKind::Subtitle => {
+                self.subtitle = index
+                    .map(|i| self.stream_sel(i, media::Type::Subtitle))
+                    .transpose()?;
+                Ok(TrackSwitch::Subtitle(self.make_subtitle_decoder()?))
+            }
+        }
+    }
+
+    fn selected_track(&self, kind: TrackKind) -> Option<u32> {
+        let sel = match kind {
+            TrackKind::Video => &self.video,
+            TrackKind::Audio => &self.audio,
+            TrackKind::Subtitle => &self.subtitle,
+        };
+        sel.as_ref().map(|s| s.index as u32)
+    }
+
+    fn interrupt_handle(&self) -> Option<InterruptHandle> {
+        Some(self.io.handle())
+    }
+
+    fn set_event_sink(&mut self, sink: crossbeam_channel::Sender<crate::PipelineEvent>) {
+        self.io.set_sink(sink);
+    }
+}
+
+impl FfmpegSource {
+    fn read_packet_inner(&mut self) -> Result<Option<Packet>> {
         loop {
             let mut packet = ffmpeg::Packet::empty();
             match packet.read(&mut self.input) {
@@ -231,37 +410,6 @@ impl MediaSource for FfmpegSource {
                 payload: PacketPayload::Ffmpeg(packet),
             }));
         }
-    }
-
-    fn seek(&mut self, to: Micros, _exact: bool) -> Result<()> {
-        // Seek backwards to the keyframe at or before `to`; the pipeline discards the lead-in
-        // when an exact position is wanted.
-        let ts = to.max(0) + self.start_offset;
-        self.input
-            .seek(ts, ..ts)
-            .map_err(|e| MediaError::Seek(e.to_string()))
-    }
-
-    fn video_decoder(&mut self) -> Result<Option<Box<dyn VideoDecoder>>> {
-        let Some(v) = &self.video else {
-            return Ok(None);
-        };
-        let dec = FfmpegVideoDecoder::new(
-            v.params.clone(),
-            v.time_base,
-            self.start_offset,
-            self.hw_decode,
-        )?;
-        Ok(Some(Box::new(dec)))
-    }
-
-    fn audio_decoder(&mut self, target: AudioTarget) -> Result<Option<Box<dyn AudioDecoder>>> {
-        let Some(a) = &self.audio else {
-            return Ok(None);
-        };
-        let dec =
-            FfmpegAudioDecoder::new(a.params.clone(), a.time_base, self.start_offset, target)?;
-        Ok(Some(Box::new(dec)))
     }
 }
 

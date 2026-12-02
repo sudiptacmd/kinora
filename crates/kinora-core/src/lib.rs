@@ -81,19 +81,52 @@ pub enum TrackKind {
     Subtitle,
 }
 
+/// One elementary stream of a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackInfo {
+    /// Container stream index; this is the id used by `Command::SelectTrack` and
+    /// `Pipeline::select_track`.
     pub id: u32,
     pub kind: TrackKind,
     pub codec: String,
     pub language: Option<String>,
     pub title: Option<String>,
     pub default: bool,
+    /// "Forced" disposition flag (e.g. forced-narrative subtitles).
+    pub forced: bool,
+    /// Audio: channel count.
+    pub channels: Option<u16>,
+    /// Audio: sample rate in Hz.
+    pub sample_rate: Option<u32>,
+    /// Video: coded resolution.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl TrackInfo {
+    /// A track with only the mandatory fields set.
+    pub fn new(id: u32, kind: TrackKind, codec: impl Into<String>) -> Self {
+        Self {
+            id,
+            kind,
+            codec: codec.into(),
+            language: None,
+            title: None,
+            default: false,
+            forced: false,
+            channels: None,
+            sample_rate: None,
+            width: None,
+            height: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chapter {
     pub start: Micros,
+    /// End of the chapter (start of the next one, or the media duration for the last).
+    pub end: Micros,
     pub title: String,
 }
 
@@ -107,6 +140,51 @@ pub struct MediaInfo {
     pub tracks: Vec<TrackInfo>,
     pub chapters: Vec<Chapter>,
     pub seekable: bool,
+}
+
+/// A decoded straight-alpha RGBA8 image (screenshots, thumbnails, subtitle bitmaps).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RgbaImage {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes, tightly packed, row-major.
+    pub data: Vec<u8>,
+}
+
+/// One bitmap of a bitmap subtitle (PGS / VobSub / DVB), already converted from its palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    /// `w * h * 4` bytes, straight alpha.
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubtitlePayload {
+    /// Text cue. `is_ass == true`: the string is an ASS event in FFmpeg's packet layout
+    /// `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text` (feed it to libass'
+    /// `ass_process_chunk` together with the track header). SRT, WebVTT and mov_text are
+    /// converted to this form by FFmpeg. `is_ass == false`: plain text.
+    Text(String, bool),
+    /// Bitmap cue positioned on a `canvas_w x canvas_h` canvas. An event with no rects clears
+    /// the screen.
+    Bitmap {
+        rects: Vec<SubtitleRect>,
+        canvas_w: u32,
+        canvas_h: u32,
+    },
+}
+
+/// A timed subtitle cue decoded from an embedded subtitle stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleEvent {
+    pub start: Micros,
+    /// End time; `Micros::MAX` means "until the next event" (typical for PGS).
+    pub end: Micros,
+    pub payload: SubtitlePayload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
