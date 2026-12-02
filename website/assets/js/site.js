@@ -95,9 +95,11 @@
 
   var ROOT = script && script.src ? new URL('../../', script.src).href : '/kinora/';
   var DL_PAGE = ROOT + 'download/';
-  var RELEASES = 'https://github.com/sudiptacmd/kinora/releases/latest';
-  var API = 'https://api.github.com/repos/sudiptacmd/kinora/releases/latest';
-  var KEY = 'kinora.release.v1';
+  var RELEASES = 'https://github.com/sudiptacmd/kinora/releases';
+  // The list endpoint (not /releases/latest) so a pre-release such as v0.1.0-beta is offered while no stable
+  // release exists. Newest stable wins once there is one.
+  var API = 'https://api.github.com/repos/sudiptacmd/kinora/releases?per_page=10';
+  var KEY = 'kinora.release.v2';
   var ASSETS = {
     msi: /-windows-x64\.msi$/i,
     zip: /-windows-x64\.zip$/i,
@@ -130,8 +132,11 @@
         .then(function (r) {
           if (r.status === 404) { var n = { none: true }; store(false, { exp: Date.now() + 300000, d: n }); return n; }
           if (!r.ok) return null;
-          return r.json().then(function (j) {
-            var d = { tag: String(j.tag_name || ''), assets: {} };
+          return r.json().then(function (list) {
+            list = Array.isArray(list) ? list.filter(function (x) { return x && !x.draft; }) : [];
+            var j = list.filter(function (x) { return !x.prerelease; })[0] || list[0];
+            if (!j) { var n0 = { none: true }; store(false, { exp: Date.now() + 300000, d: n0 }); return n0; }
+            var d = { tag: String(j.tag_name || ''), pre: !!j.prerelease, url: String(j.html_url || ''), assets: {} };
             (j.assets || []).forEach(function (a) {
               Object.keys(ASSETS).forEach(function (k) {
                 if (!d.assets[k] && ASSETS[k].test(a.name) && /^https:\/\//.test(a.browser_download_url)) {

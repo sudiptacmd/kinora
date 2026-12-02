@@ -348,19 +348,19 @@ Kinora 1.0.0 is not released yet: packages for Windows (MSI, zip), macOS (dmg) a
 
 x64 · MSI or zip
 
-An MSI installer with a Start-menu shortcut and optional file associations, or a portable zip.[Releases](https://github.com/sudiptacmd/kinora/releases/latest)
+An MSI installer with a Start-menu shortcut and optional file associations, or a portable zip.[Releases](https://github.com/sudiptacmd/kinora/releases)
 
 ### macOS
 
 Apple Silicon · dmg
 
-Drag Kinora to Applications. The app is ad-hoc signed, not notarized: on first launch right-click it and choose Open.[Releases](https://github.com/sudiptacmd/kinora/releases/latest)
+Drag Kinora to Applications. The app is ad-hoc signed, not notarized: on first launch right-click it and choose Open.[Releases](https://github.com/sudiptacmd/kinora/releases)
 
 ### Linux
 
 x86_64 · AppImage or tar.gz
 
-Make the AppImage executable (`chmod +x`) and run it, or unpack the tar.gz and run `./kinora`. AppImages need FUSE 2 (`libfuse2`).[Releases](https://github.com/sudiptacmd/kinora/releases/latest)
+Make the AppImage executable (`chmod +x`) and run it, or unpack the tar.gz and run `./kinora`. AppImages need FUSE 2 (`libfuse2`).[Releases](https://github.com/sudiptacmd/kinora/releases)
 
 ## Verify your download
 
