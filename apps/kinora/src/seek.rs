@@ -21,6 +21,8 @@ pub struct Seek<'a> {
     pub duration: Micros,
     pub mini: bool,
     pub keyboard: bool,
+    /// A-B loop markers as fractions of the duration.
+    pub markers: [Option<f32>; 2],
 }
 
 #[derive(Default)]
@@ -165,6 +167,16 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
             left_gap = right_gap;
         }
 
+        let mark_h = if self.mini { 10.0 } else { 12.0 };
+        let mark_y = if self.mini { bounds.y + bounds.height - mark_h } else { bounds.center_y() - mark_h / 2.0 };
+        if let [Some(a), Some(b)] = self.markers {
+            let (x0, x1) = (bounds.x + a * bounds.width, bounds.x + b * bounds.width);
+            fill(renderer, Rectangle { x: x0, y, width: (x1 - x0).max(0.0), height }, crate::style::alpha(self.t.accent, 0.55), Border::default());
+        }
+        for marker in self.markers.into_iter().flatten() {
+            let x = (bounds.x + marker * bounds.width - 1.0).clamp(bounds.x, bounds.x + bounds.width - 2.0);
+            fill(renderer, Rectangle { x, y: mark_y, width: 2.0, height: mark_h }, self.t.accent, Border::default().rounded(1.0));
+        }
         if active {
             let x = bounds.x + (played * bounds.width).clamp(6.0, (bounds.width - 6.0).max(6.0)) - 6.0;
             let y = if self.mini { bounds.y + bounds.height - 12.0 } else { bounds.center_y() - 6.0 };
