@@ -7,7 +7,7 @@ use kinora_core::{TrackInfo, TrackKind};
 use super::{El, ibtn, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::Icon;
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 use crate::subs::{self, AUDIO_DELAY_STEP, SUB_DELAY_STEP, Selection, SubMsg, track_label};
 
 fn sub(msg: SubMsg) -> Message {
@@ -15,7 +15,7 @@ fn sub(msg: SubMsg) -> Message {
 }
 
 fn heading<'a>(t: Tokens, label: &'static str) -> El<'a> {
-    container(txt(label, t.xs, t.muted).font(BOLD))
+    container(txt(label, t.xs, t.muted).font(style::bold()))
         .padding([10, 10])
         .into()
 }

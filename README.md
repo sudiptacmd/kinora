@@ -56,6 +56,8 @@ take over your machine.
 - Four built-in themes (Midnight, Daylight, Ember, OLED) and three layouts: Cinema, Classic and a frameless
   Mini layout (no OS title bar, freely resizable, hover controls with its own window buttons). Ctrl/Cmd+L cycles layouts.
 - Always-on-top toggle in every layout.
+- Appearance: pick your own accent colour (presets or any hex colour) and the UI font (Manrope, Inter or the
+  system font); both change live.
 
 **Watch Together**
 - Start a room from the people icon, copy the invite and send it to a friend; they paste it (Home → Join a room)

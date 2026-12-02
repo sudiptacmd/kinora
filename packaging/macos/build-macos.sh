@@ -62,6 +62,7 @@ ls "$frameworks"/libavcodec*.dylib >/dev/null
 docs="$app/Contents/Resources/licenses"; mkdir -p "$docs"
 cp LICENSE THIRD_PARTY_NOTICES.md packaging/common/FFMPEG-SOURCE-OFFER.txt "$docs/"
 cp apps/kinora/assets/fonts/OFL.txt "$docs/OFL-Manrope.txt"
+cp apps/kinora/assets/fonts/OFL-Inter.txt "$docs/OFL-Inter.txt"
 [ -f "${FFMPEG_DIR:-/nonexistent}/LICENSE.md" ] && cp "$FFMPEG_DIR/LICENSE.md" "$docs/FFMPEG-LICENSE.txt"
 [ -f "${FFMPEG_DIR:-/nonexistent}/COPYING.LGPLv2.1" ] && cp "$FFMPEG_DIR/COPYING.LGPLv2.1" "$docs/FFMPEG-LICENSE.txt"
 [ -f "${FFMPEG_BUILD_INFO:-/nonexistent}" ] && cp "$FFMPEG_BUILD_INFO" "$docs/FFMPEG-BUILD-INFO.txt"

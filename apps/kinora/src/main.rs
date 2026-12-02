@@ -3,6 +3,7 @@
 
 mod abloop;
 mod app;
+mod appearance;
 mod bg;
 mod capture;
 mod config;
@@ -75,7 +76,9 @@ fn main() -> iced::Result {
         .clone();
     let ws = window_settings(&cfg, &layout);
     startup.phase("window settings ready");
-    iced::application(
+    appearance::set_font(appearance::font_of(&cfg));
+    let inter_at_boot = appearance::font_of(&cfg) == appearance::FontChoice::Inter;
+    let mut app = iced::application(
         move || App::boot(cfg.clone(), catalog.clone(), startup),
         App::update,
         App::view,
@@ -91,8 +94,13 @@ fn main() -> iced::Result {
     .font(include_bytes!("../assets/fonts/Manrope-Medium.ttf").as_slice())
     .font(include_bytes!("../assets/fonts/Manrope-Bold.ttf").as_slice())
     .default_font(style::FONT)
-    .antialiasing(false)
-    .run()
+    .antialiasing(false);
+    if inter_at_boot {
+        for bytes in appearance::INTER_FONTS {
+            app = app.font(bytes);
+        }
+    }
+    app.run()
 }
 
 #[derive(Clone, Copy, Debug)]

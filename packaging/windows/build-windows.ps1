@@ -35,6 +35,7 @@ Copy-Item (Join-Path $target 'release\kinora.exe') $payload
 Copy-Item (Join-Path $env:FFMPEG_DIR 'bin\*.dll') $payload
 Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, packaging\common\FFMPEG-SOURCE-OFFER.txt $payload
 Copy-Item apps\kinora\assets\fonts\OFL.txt (Join-Path $payload 'OFL-Manrope.txt')
+Copy-Item apps\kinora\assets\fonts\OFL-Inter.txt (Join-Path $payload 'OFL-Inter.txt')
 $ffLicense = Join-Path $env:FFMPEG_DIR 'LICENSE.txt'
 if (Test-Path $ffLicense) { Copy-Item $ffLicense (Join-Path $payload 'FFMPEG-LICENSE.txt') }
 if ($env:FFMPEG_BUILD_INFO -and (Test-Path $env:FFMPEG_BUILD_INFO)) { Copy-Item $env:FFMPEG_BUILD_INFO (Join-Path $payload 'FFMPEG-BUILD-INFO.txt') }

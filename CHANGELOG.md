@@ -6,6 +6,11 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Settings, Appearance: custom accent colour (eight presets or any `#RRGGBB`; the hover, focus ring, seek-bar fill and
+  text-on-accent colours are derived, and the accent is adjusted for readable contrast on each theme) and a font
+  choice: Manrope (default), Inter, or the system font. Both apply live, app wide.
+
 ## [1.0.0] - Unreleased
 
 First stable release.
