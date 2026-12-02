@@ -2,10 +2,13 @@ FFmpeg source code offer
 ========================
 
 Kinora uses the FFmpeg libraries (libavcodec, libavformat, libavutil, libavfilter,
-libavdevice, libswscale, libswresample) under the GNU Lesser General Public License,
-version 2.1 or later. The copies shipped with Kinora are unmodified, LGPL-only
-(no --enable-gpl, no --enable-nonfree) shared libraries built by the BtbN FFmpeg-Builds
-project (Windows, Linux) or from the upstream source tarball configured LGPL-only (macOS).
+libavdevice, libswscale, libswresample) under the GNU Lesser General Public License.
+The copies shipped with Kinora are unmodified, LGPL-only (no --enable-gpl, no --enable-nonfree)
+shared libraries:
+  * Windows (x64, ARM64) and Linux (x86_64, aarch64): built by the BtbN FFmpeg-Builds project with
+    --enable-version3, hence licensed under the LGPL version 3 or later.
+  * macOS (universal): built from the upstream source tarball without --enable-version3, hence
+    licensed under the LGPL version 2.1 or later.
 They are loaded dynamically, so you can replace them with your own build of
 FFmpeg 9.1 that has a compatible ABI (same major library versions).
 
@@ -24,4 +27,5 @@ If you cannot obtain the source from those locations, open an issue at
 https://github.com/sudiptacmd/kinora/issues and we will provide it. This offer is valid for at
 least three years after the release of the corresponding Kinora version.
 
-The full text of the license is in FFMPEG-LICENSE.txt (LGPL-2.1) distributed with the build.
+The full text of the license that applies to the bundled build (LGPL-3.0 for Windows and Linux,
+LGPL-2.1 for macOS) is in FFMPEG-LICENSE.txt distributed with the build.
