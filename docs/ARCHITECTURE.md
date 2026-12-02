@@ -57,6 +57,14 @@ late frames dropped; early frames wait. Clock exposed via atomics.
   metadata, time and format bounds, plane count, strides and derived ranges, PCM format and bitmap rectangles.
   The worker monitor reports connection loss or a stalled decoder as a playback error, including while paused.
   The player offers **Retry**, which starts a fresh worker for the same media. Close interrupts and reaps it.
+- **Reader sources** (Watch Together guest streams, in-memory data) are decoded in the same worker via
+  `SandboxedSource::open_reader`. The parent keeps the `Read + Seek` and serves the child's `ReadAt{seq, offset,
+  len}` requests (len at most 1 MiB, replies at most 128 KiB, short reads allowed) with `ReadData`/`ReadEof`/
+  `ReadError` messages on the existing pipe; the child wraps that in its custom AVIO. The child gets the strict
+  local-file profile (no sockets, no file opens) and may use the warm spare. Every request is validated (offset
+  within the declared size, length bounds, increasing sequence, at most 4 queued). Reads run on a dedicated
+  parent thread and are never joined, so closing playback or the interrupt handle kills the child immediately
+  even if the reader is stuck; the thread ends when the stuck read returns (Together's `ReadCanceller` does that).
 - Video, bitmap subtitles and previews use shared memory. The Linux transport cycles through 16 logical slot
   numbers. Each publication has a byte capacity derived from its actual format and strides (128 MiB maximum).
   The child writes FFmpeg video planes directly into a memfd and seals it against writes, shrink and growth.

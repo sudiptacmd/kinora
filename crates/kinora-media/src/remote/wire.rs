@@ -7,9 +7,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::AudioTarget;
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const MAX_MESSAGE: usize = 256 * 1024;
 pub(super) const MAX_BLOB: usize = 128 * 1024 * 1024;
+/// Largest `ReadAt` length a child may request.
+pub(super) const MAX_READ: u32 = 1024 * 1024;
+/// Largest payload of one `ReadData` reply (must fit in `MAX_MESSAGE`); longer requests get a
+/// short read, which `Read` permits.
+pub(super) const MAX_READ_REPLY: usize = 128 * 1024;
 pub(super) const MAX_DIMENSION: u32 = 8192;
 const MAX_TIME: Micros = 366 * 24 * 60 * 60 * 1_000_000;
 
@@ -20,6 +25,11 @@ pub(super) enum Input {
     #[cfg(windows)]
     File(Vec<u16>),
     Network(String),
+    /// Bytes are served by the parent over `Reply::ReadAt` / `Command::Read*`.
+    Reader {
+        name: Option<String>,
+        size: Option<u64>,
+    },
 }
 
 impl Input {
@@ -68,6 +78,18 @@ pub(super) enum Command {
     Thumbnail(Micros),
     Poster,
     Cancel,
+    /// Answer to `Reply::ReadAt { seq }`: 1..=`MAX_READ_REPLY` bytes at the requested offset.
+    ReadData {
+        seq: u32,
+        data: Vec<u8>,
+    },
+    ReadEof {
+        seq: u32,
+    },
+    ReadError {
+        seq: u32,
+        message: String,
+    },
     #[cfg(windows)]
     Mapping(u64),
 }
@@ -88,9 +110,22 @@ pub(super) enum Reply {
     Video(Video),
     Audio(Audio),
     Subtitle(Subtitle),
-    Image { width: u32, height: u32, blob: Blob },
+    Image {
+        width: u32,
+        height: u32,
+        blob: Blob,
+    },
     Eof,
     Error(String),
+    /// The child wants bytes of a `Input::Reader` source. At most one is outstanding.
+    ReadAt(ReadRequest),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ReadRequest {
+    pub seq: u32,
+    pub offset: u64,
+    pub len: u32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
