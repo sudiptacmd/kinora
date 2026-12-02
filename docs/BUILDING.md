@@ -10,8 +10,7 @@
 2. Download `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip` from
    https://github.com/BtbN/FFmpeg-Builds/releases and extract it to `third_party/ffmpeg`
    (or set `FFMPEG_DIR` to wherever you put it).
-3. `.cargo/config.toml` defaults `FFMPEG_DIR` to `third_party/ffmpeg` and `LIBCLANG_PATH` to the LLVM install for the
-   MSVC target. If yours differ, override them from the same Developer Command Prompt:
+3. Point the build at FFmpeg and LLVM from the same Developer Command Prompt (adjust if installed elsewhere):
    ```cmd
    set "FFMPEG_DIR=%CD%\third_party\ffmpeg"
    set "LIBCLANG_PATH=C:\Program Files\LLVM\bin"
@@ -37,8 +36,7 @@ rustup default stable
 cargo build
 ```
 
-On Linux and macOS, Cargo finds system FFmpeg through `pkg-config`; the `.cargo/config.toml` defaults only apply to
-`x86_64-pc-windows-msvc`.
+On Linux and macOS, Cargo finds system FFmpeg through `pkg-config`.
 `rust-toolchain.toml` pins `channel = "stable"` (MSVC on Windows, GNU on Linux/macOS).
 
 ## Packaging
