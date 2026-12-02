@@ -2,26 +2,22 @@
 id = "mini"
 name = "Mini"
 
+# Frameless, freely resizable window: no OS decorations, Kinora draws the window buttons
+# and resize grips. Same full controls as Cinema.
 [window]
 title_bar = "integrated"
-default_width = 400
-default_height = 225
-min_width = 240
-min_height = 135
+min_width = 320
+min_height = 180
 borderless = true
-always_on_top = true
-lock_aspect = true
-snap_to_corners = true
-snap_margin = 16
+always_on_top = false
 remember_geometry = true
 
 [controls]
 placement = "overlay"
 auto_hide = true
-hover_controls = true
-show_title = false
-show_playlist_button = false
-compact = true
+show_title = true
+show_playlist_button = true
+compact = false
 
 [sidebar]
 enabled = false

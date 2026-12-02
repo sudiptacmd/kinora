@@ -42,14 +42,13 @@ pub struct Config {
     pub layout: String,
     pub volume: f32,
     pub muted: bool,
-    /// Always-on-top for the full player layouts.
+    /// Always-on-top (the pin toggle), in every layout. Off by default.
     pub always_on_top: bool,
-    /// Always-on-top for the mini (PiP) layout; on by default.
-    pub mini_always_on_top: bool,
     pub reduced_motion: Option<bool>,
     pub bicubic: bool,
     pub window: Option<Geometry>,
-    pub mini: Option<Geometry>,
+    /// The frameless Mini layout's own size and position.
+    pub mini_window: Option<Geometry>,
     /// Seconds each photo is shown in the slideshow.
     pub photo_slideshow_secs: u32,
     /// Preferred subtitle languages, comma separated (`en, es`). Empty: system language, then English.
@@ -89,11 +88,10 @@ impl Default for Config {
             volume: 1.0,
             muted: false,
             always_on_top: false,
-            mini_always_on_top: true,
             reduced_motion: None,
             bicubic: true,
             window: None,
-            mini: None,
+            mini_window: None,
             photo_slideshow_secs: 3,
             subtitle_languages: String::new(),
             audio_languages: String::new(),
