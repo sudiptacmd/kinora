@@ -34,6 +34,7 @@ fn main() -> iced::Result {
     let started = Instant::now();
     #[cfg(feature = "ffmpeg")]
     kinora_media::remote::run_if_requested();
+    kinora_render::prefer_native_backend();
     let startup = Startup {
         started,
         enabled: std::env::var_os("KINORA_TRACE_STARTUP").as_deref() == Some("1".as_ref()),

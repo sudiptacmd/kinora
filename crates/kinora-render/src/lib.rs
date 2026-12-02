@@ -93,6 +93,48 @@ impl YuvParams {
     }
 }
 
+/// True when at least one Vulkan driver manifest (ICD) is installed in the standard locations.
+fn vulkan_driver_installed() -> bool {
+    let has_json = |dir: &str| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        })
+    };
+    [
+        "/usr/share/vulkan/icd.d",
+        "/etc/vulkan/icd.d",
+        "/usr/local/share/vulkan/icd.d",
+    ]
+    .into_iter()
+    .any(has_json)
+}
+
+/// Prefer the platform's native GPU API (Vulkan on Linux, DX12 on Windows, Metal on macOS) unless the
+/// user already chose one with `WGPU_BACKEND`. Probing every backend, including OpenGL, adds roughly
+/// 50–100 ms to cold start.
+///
+/// Must be called at the very start of `main`, before any other thread exists.
+pub fn prefer_native_backend() {
+    if std::env::var_os("WGPU_BACKEND").is_some() {
+        return;
+    }
+    let backend = if cfg!(target_os = "windows") {
+        "dx12"
+    } else if cfg!(target_vendor = "apple") {
+        "metal"
+    } else if vulkan_driver_installed() {
+        "vulkan"
+    } else {
+        // No Vulkan driver: let wgpu fall back to OpenGL as usual.
+        return;
+    };
+    // SAFETY: called first thing in `main` while the process is single-threaded, so no other
+    // thread can read or write the environment concurrently.
+    unsafe { std::env::set_var("WGPU_BACKEND", backend) };
+}
+
 /// Aspect-correct (contain) destination rectangle as fractions of the viewport:
 /// `[x0, y0, x1, y1]`, origin top-left.
 pub fn letterbox(video_w: f32, video_h: f32, view_w: f32, view_h: f32) -> [f32; 4] {

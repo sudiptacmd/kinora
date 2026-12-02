@@ -105,3 +105,14 @@ were checked at dependency resolution.
 `cargo test --workspace --no-fail-fast` passed on Linux. The workspace suite reported 319 tests
 passed and 7 ignored. The release playback check also verified seeking while paused and resuming
 audio and video.
+
+### Re-measured on the real GPU (Intel UHD 620, Mesa ANV Vulkan, Wayland) after preferring the native backend
+| Measurement | Result | Target |
+|---|---:|---|
+| Cold launch to Home paint (warm shader cache, median of 2) | ~170 ms (was ~450 ms with backend probing incl. GL) | < 150 ms, close |
+| Home RSS | 86 MB app + 39 MB warm spare decoder | < 60 MB, missed (app) |
+| 720p H.264 playback RSS | 83 MB app + 67 MB decoder + 35 MB spare | |
+
+The first launch after a rebuild/driver update pays a one-time shader-cache cost (~2.6 s). `prefer_native_backend()`
+(kinora-render) sets `WGPU_BACKEND` to dx12/metal/vulkan unless the user set it, and leaves it unset on Linux when
+no Vulkan ICD is installed so wgpu still falls back to OpenGL.
