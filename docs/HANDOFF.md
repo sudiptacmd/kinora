@@ -45,8 +45,14 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   step back/forward, frame_to_rgba/save_png, network URLs w/ protocol whitelist + interrupt, custom AVIO reader),
   1D audio (WSOLA TimeStretcher + StretchFeeder, audio delay in SharedAudioParams).
 - CI workflow (`.github/workflows/ci.yml`, unverified on GitHub yet) and `deny.toml` (cargo deny passes locally).
-- Linux main: 231 tests pass, clippy clean. Wave 2 running on branches `wave2a` (subs/tracks/speed/online search)
-  and `wave2b` (playlist/resume/thumbs/chapters/A-B/screenshot/URL) in `.claude/worktrees/`.
+- Wave 2 merged: 2B playlist/folder queue + m3u, resume store, posters, seek thumbnails, chapter jumps, frame step,
+  A-B loop, screenshots (S), open URL (Ctrl+U); 2A pitch-preserving speed, audio/subtitle delay, subtitle+audio track
+  menus, subtitle overlay (text/ASS/bitmap), sidecar auto-select, online search panel (OpenSubtitles/SubDL, keys in
+  settings). Together crate: `TogetherService` sync facade, cancellable RemoteFile, clock refresh, quality, bandwidth.
+- Linux main: 300 tests pass, clippy -D warnings clean.
+- In flight: branch `photos` (photo viewer M1.5, being merged with main + verified), branch `sandbox`
+  (decoder sandbox via Codex, brief `docs/SANDBOX.md` on that branch).
+- Remaining after that: Together UI wiring, performance pass (startup/RAM), packaging + release docs.
 - Gotchas: worktrees made by the Agent tool branch from origin/main (stale) — create worktrees manually from local main.
   `KINORA_SCREENSHOT` works in debug builds only. Codex quota exhausted until ~4:38 PM.
 
