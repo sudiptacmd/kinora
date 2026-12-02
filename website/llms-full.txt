@@ -1,860 +1,524 @@
-# Kinora: full site content
+# Kinora website
 
-> Plain-text version of https://sudiptacmd.github.io/kinora/ for language models. Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust (MPL-2.0). It plays practically any format through FFmpeg, decodes untrusted media in a sandboxed process, has no telemetry and includes end-to-end encrypted peer-to-peer Watch Together, which streams a local video to a friend without them downloading the whole file.
+## A media player for your own files
 
-Last updated: 2026-12-03.
+https://sudiptacmd.github.io/kinora/
 
+Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux.
 
----
+[Download Kinora](https://sudiptacmd.github.io/kinora/download/)
 
-Source: https://sudiptacmd.github.io/kinora/
+[View on GitHub](https://github.com/sudiptacmd/kinora)
 
-Open source · MPL-2.0 · Written in Rust
+First public release: `v0.1.0-beta`. [Build from source](https://sudiptacmd.github.io/kinora/download/#build).
 
-# Play anything. Beautifully. Safely.
+### Watch Together
 
-Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust. [Download Kinora](https://sudiptacmd.github.io/kinora/download/)[Star on GitHub](https://github.com/sudiptacmd/kinora)
+Open a video, send a room invite and watch in sync. Kinora streams the parts your friend watches from your computer over an encrypted connection.
 
-Free forever · No telemetry · No accounts · v1.0.0 packages are being prepared    ~170 mscold start to Home on Linux0% CPUwhen paused or idle4 + 3themes and layouts built in0telemetry, accounts or update pings
+[See how Watch Together works](https://sudiptacmd.github.io/kinora/watch-together/)
 
-Startup measured on an Intel Core i7-8665U laptop (Linux, warm shader cache). See the [FAQ](https://sudiptacmd.github.io/kinora/faq/#how-fast-and-light-is-kinora) for details.   The look
+### Playback, photos and more
 
-## Designed like a film, not a toolbar.
+[See all features](https://sudiptacmd.github.io/kinora/features/)
 
-Kinora gives the picture the largest possible area and lets quiet overlays do the rest. These are the approved design comps; screenshots of the shipping app will replace them. CinemaThe default layout: the picture gets the whole window, controls fade away.HomeRecent files with posters, Open file and Join a room.ClassicA conventional control bar for those who prefer one.MiniA borderless Picture-in-Picture player that snaps to screen corners.PhotosInstant photo viewing with zoom to cursor, slideshow and EXIF.Watch TogetherRoom members and chat beside the video.SettingsThemes, subtitles, keyboard shortcuts and more. ←→   Why Kinora
+- [**Video and audio** Play local files and playlists, pick a track or step through a scene.](https://sudiptacmd.github.io/kinora/features/#playback)
+- [**Photo viewer** Browse a folder, zoom to a detail or inspect EXIF metadata.](https://sudiptacmd.github.io/kinora/features/#photos)
+- [**Layouts and shortcuts** Choose Cinema, Classic or Mini and set your own keybindings.](https://sudiptacmd.github.io/kinora/features/#look-and-feel)
+- [**Sandboxed decoding** A separate worker handles media decoding. Kinora has no telemetry.](https://sudiptacmd.github.io/kinora/security/)
 
-## Everything a daily driver needs. Nothing it does not.
+### Common questions
 
-### Instant by design
+[Read the FAQ](https://sudiptacmd.github.io/kinora/faq/)
 
-About 170 ms from launch to the Home screen on Linux and no work on the UI thread before the first paint. Paused or idle, Kinora uses 0% CPU.
+#### What is Kinora?
 
-### Plays practically anything
+Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux. It uses FFmpeg to play local files and supported network streams.
 
-FFmpeg 9.1 under the hood, with speed from 0.25x to 4x and pitch preserved, chapters, A-B loop, frame step and network URLs.
+#### Is Kinora available on phones?
 
-### Subtitles done right
+Kinora runs on desktop. Android and iOS apps are planned.
 
-SRT, ASS/SSA, WebVTT, PGS and VobSub, sidecar discovery, language-based auto-selection and optional OpenSubtitles and SubDL search.
+#### Does my friend need a copy of the video?
 
-### A photo viewer that keeps up
-
-Pure-Rust decoders for JPEG, PNG, WebP, AVIF, JPEG XL and more, with the embedded preview shown first and neighbours prefetched.
-
-### Beautiful out of the box
-
-Four themes, three layouts and the Manrope typeface. No configuration, no skins to hunt for.
-
-### No telemetry. Ever.
-
-No accounts and no update pings. Nothing leaves your computer unless you ask it to.
-
-[See every feature →](https://sudiptacmd.github.io/kinora/features/)   Security
-
-## Untrusted media, locked in a box.
-
-Media files are untrusted input. Kinora is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious file cannot take over your machine.
-
-- Linux: Landlock and seccomp confine the worker. Windows and macOS use native sandbox facilities.
-- Every frame the worker produces is validated; if it dies, you click Retry.
-- Dependencies audited in CI with cargo deny.
- [How the sandbox works →](https://sudiptacmd.github.io/kinora/security/)
-
-### Process model
-
-```
-kinora            UI, renderer, audio
- └─ kinora --decoderd
-      demux + decode (sandboxed)
-      no sockets, no file opens,
-      no subprocesses (local files)
-```
-
-Frames travel through sealed shared memory. Control messages are length-prefixed and capped at 256 KiB.    Watch Together
-
-## Movie night, without the download.
-
-Start a room, send an invite, approve your friend. They stream only the parts they watch over an end-to-end encrypted peer-to-peer connection, and playback stays in sync.
-
-- Your friend never downloads the whole file.
-- You approve every join; only the one shared file is served.
-- Chat, emoji reactions and a connection-quality indicator.
- [How Watch Together works →](https://sudiptacmd.github.io/kinora/watch-together/)   Themes
-
-## Four themes. Three layouts.
-
-Midnight is the default. Daylight, Ember and OLED are one click away, and the Cinema, Classic and Mini layouts work with all of them.  MidnightCharcoal and amber. The default. OLEDTrue black with sea-glass accents. DaylightWarm paper and burnt ochre. Ember (plum and persimmon) completes the set.  Compare
-
-## How does Kinora compare with VLC, mpv, IINA and MPC-HC?
-
-Kinora is newer and narrower: desktop only, with sandboxed decoding, a fast photo viewer and built-in Watch Together as its differentiators. The established players are more mature and broader. [Read the fair side-by-side table →](https://sudiptacmd.github.io/kinora/compare/) FAQ
-
-## Quick answers
-
-### What is Kinora?
-
-**Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.**
-
-It plays practically any video or audio format through FFmpeg, opens photos almost instantly, ships with four themes and three layouts, and decodes untrusted media in a sandboxed helper process. It is licensed under the Mozilla Public License 2.0.
-
-### Is Kinora free?
-
-**Yes. Kinora is free and open source under the Mozilla Public License 2.0, with no account, no subscription and no paid tier.**
-
-The source code is on GitHub. Online subtitle search uses the OpenSubtitles and SubDL APIs with keys you provide, so any quota or account terms there are set by those services, not by Kinora.
-
-### Is Kinora safe?
-
-**Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained.**
-
-On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories.
-
-### How do I watch a video together with a friend remotely?
-
-**Open the file in Kinora, click the people icon to start a Watch Together room, copy the invite and send it to your friend, who pastes it under Home, Join a room.**
-
-You approve the join request, and playback stays in sync. Your friend streams only the parts of the file they watch over an end-to-end encrypted peer-to-peer connection, so they never download the whole movie. Both of you need Kinora installed.
-
-### Is there a mobile app for Kinora?
-
-**Not yet. Kinora is desktop-first; Android and iOS apps are planned for later and are not available today.**
-
-Kinora currently targets Windows (x64), macOS (Apple Silicon) and Linux (x86_64).
-
-[All questions →](https://sudiptacmd.github.io/kinora/faq/)
-
-## Ready for a better player?
-
-Kinora is free and open source. Version 1.0.0 packages for Windows, macOS and Linux are being prepared; you can build from source today. [Download Kinora](https://sudiptacmd.github.io/kinora/download/)[★ Star on GitHub](https://github.com/sudiptacmd/kinora)
-
+Your friend needs the Kinora desktop app. When they join a Watch Together room, Kinora streams the parts they watch from your computer.
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/features/
+## Kinora features
 
-# Everything Kinora does.
+https://sudiptacmd.github.io/kinora/features/
 
-Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux. Here is the complete feature list. **TL;DR**
+Play videos and music, view photos, and watch a file with a friend. Kinora uses FFmpeg for audio and video and includes a separate photo viewer.
 
-Kinora plays practically any video or audio format through FFmpeg, supports SRT, ASS, WebVTT and bitmap subtitles, opens photos instantly, offers four themes and three layouts, decodes in a sandbox and includes peer-to-peer Watch Together.
+### Video and audio playback
 
-## Playback
+Open files, folders, M3U playlists or supported network URLs. Home keeps recent files and their resume positions within reach.
 
-- Video and audio in nearly any format and codec through FFmpeg 9.1, rendered with wgpu and output with cpal. Audio is the master clock for A/V sync.
-- Hardware decoding support: D3D11VA on Windows, VideoToolbox on macOS, VAAPI on Linux. The sandboxed worker currently decodes video in software.
-- Network streams: open a URL with `Ctrl+U`. HTTP(S) and other FFmpeg-supported protocols from a safe whitelist.
-- Playlist and folder playback (including `.m3u`), per-file resume and a recent-files home screen with posters.
-- Seek bar with thumbnail previews and chapter marks; chapter jumps, frame step forward and backward, A-B loop and screenshots.
-- Playback speed from 0.25x to 4x with pitch preserved; audio delay and subtitle delay adjustment.
-- Audio, subtitle and video track selection.
+- Find a scene with seek previews, chapter marks and frame stepping.
+- Choose audio, video and subtitle tracks, adjust delay, or set an A–B loop.
+- Change speed from 0.25× to 4× with pitch preserved.
 
-## Subtitles
+### Subtitles
 
-- SRT, ASS/SSA (styled), WebVTT and bitmap subtitles (PGS, VobSub), embedded or as sidecar files, auto-selected by your preferred languages.
-- Optional online search through the official OpenSubtitles and SubDL APIs, using keys you provide. Nothing is sent until you click Find subtitles, and the file path is never sent.
+Use embedded or sidecar SRT, ASS/SSA, WebVTT, PGS and VobSub tracks. Set preferred languages or search OpenSubtitles and SubDL with your own API keys.
 
-## Photos
+### Themes and appearance
 
-- Pure-Rust decoders for JPEG, PNG/APNG, GIF, WebP, AVIF, JPEG XL, BMP, TIFF, ICO and more.
-- Embedded EXIF preview first for near-instant opening, with neighbouring photos prefetched for instant next and previous.
-- Zoom to cursor, pan, fit, fill and 1:1, rotate (EXIF orientation honoured), slideshow, EXIF panel, copy to clipboard and delete to trash.
+Choose Midnight, Daylight, Ember or OLED. Adjust the accent colour and font in Appearance settings.
 
-## Look and feel
+### Photo viewer
 
-- Four built-in themes: Midnight (default), Daylight, Ember and OLED.
-- Three layouts: Cinema, Classic and a borderless Mini player (Picture-in-Picture) that snaps to screen corners.
-- Always-on-top toggle in every layout. Manrope typeface and the Kinora Line icon set.
+Browse JPEG, PNG, GIF, WebP, AVIF, JPEG XL, BMP, TIFF and ICO images. Kinora can show the embedded EXIF preview first and load neighbouring images ahead of time.
+
+Zoom to the cursor, rotate, start a slideshow, or inspect EXIF data.
+
+### Cinema, Classic and Mini
+
+Cinema puts controls over the video. Classic keeps them below it. The frameless Mini window resizes and snaps to screen corners. All three support always on top.
+
+### Editable keybindings
+
+Change keybindings in Settings → Shortcuts. On macOS, use `Cmd` in place of `Ctrl` for the defaults below.
+
+### Default playback shortcuts
+
+See the [full keyboard reference](https://github.com/sudiptacmd/kinora#keyboard-shortcuts) for photo navigation, speed controls and delays.
+
+Common player shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play or pause |
+| `←` / `→` | Seek 5 seconds (60 with `Shift`) |
+| `↑` / `↓` | Change volume |
+| `M` | Mute |
+| `F` | Full screen |
+| `,` / `.` | Step back or forward by one frame |
+| `V` / `B` | Cycle subtitle or audio tracks |
+| `L` | Set, end or clear an A–B loop |
+| `Ctrl` + `U` | Open a network URL |
+| `Ctrl` + `T` | Toggle always on top |
+
+### Watch Together
+
+Start a room and approve each guest. Playback follows the host, with chat and reactions inside the player.
+
+[Read the Watch Together guide](https://sudiptacmd.github.io/kinora/watch-together/)
+
+### Decoder isolation
+
+Demuxing and decoding run in a separate sandboxed process. Kinora validates the frames the worker returns.
+
+[Read about security](https://sudiptacmd.github.io/kinora/security/)
+
+### Screenshot credits
+
+Screenshots show *Big Buck Bunny*, *Sintel* and *Tears of Steel* (© Blender Foundation, CC BY 3.0/4.0) and photos from Wikimedia Commons under their stated licences.
+
+---
 
 ## Watch Together
 
-- Start a room, copy the invite, and your friend streams only the parts they watch over an end-to-end encrypted peer-to-peer connection (iroh).
-- You approve every join. The host controls playback and guests stay in sync automatically. Chat, emoji reactions and a connection-quality indicator.
+https://sudiptacmd.github.io/kinora/watch-together/
 
-[How Watch Together works →](https://sudiptacmd.github.io/kinora/watch-together/)
+Watch a local video with a friend in Kinora. Invite them into a room, approve their request and control the playback from your computer.
+
+### Watch from the host’s file
+
+Kinora sends the video in byte ranges as the guest watches. If the guest has the same file, Kinora can sync the two local copies. Chat and reactions are available in the room panel.
+
+### Start a room
+
+Install [Kinora](https://sudiptacmd.github.io/kinora/download/) on both computers before opening the video.
+
+1. Open the video Open a local video in Kinora on your desktop computer.
+2. Start a room Select the people icon in the player and start a Watch Together room.
+3. Send the invite Copy the room invite and send it to your friend. In their copy of Kinora, they select Join a room on Home and paste the invite.
+4. Approve your guest Approve the join request in the Watch Together panel. Start playback when you’re ready.
+
+### Connection and privacy
+
+Watch Together uses iroh for end-to-end encrypted connections. Kinora shares only the open file and the host approves each guest. Discovery and relay servers can connect peers without seeing the contents of the stream.
+
+A relay can carry the encrypted traffic when a direct connection is unavailable. Your upload speed still limits how quickly a guest can receive the video.
+
+### Common questions
+
+#### Does my friend need the file?
+
+Kinora streams the parts your friend watches. If they already have the same file, Kinora can sync playback using both local copies.
+
+#### Who controls playback?
+
+The host controls playback. Guest players follow the host’s pauses and seeks and adjust automatically if they drift.
+
+#### Can I join from a browser or phone?
+
+Guests use Kinora on Windows, macOS or Linux. Browser playback and mobile apps are planned.
+
+---
 
 ## Security and privacy
 
-- Memory-safe Rust; demuxing and decoding in a separate sandboxed worker process.
-- No telemetry, no accounts, no update pings.
+https://sudiptacmd.github.io/kinora/security/
 
-[Security details →](https://sudiptacmd.github.io/kinora/security/)
+Kinora runs media decoding in a separate worker with operating-system restrictions. The desktop app has no accounts, telemetry or update pings.
 
-## Keyboard shortcuts
+### Decoder sandbox
 
-Use `Cmd` instead of `Ctrl` on macOS. The same list is in Settings, Keyboard shortcuts.
+FFmpeg demuxes and decodes media in a separate process. The player checks frame metadata and bounds before it hands frames to the renderer. The sandbox uses software video decoding.
 
-Player shortcuts
-| Key | Action |
-|---|---|``
-| Space | Play / pause |````
-| Left / Right | Seek 5 s (60 s with Shift) |````
-| Up / Down | Volume |``
-| M | Mute |````
-| F, double-click | Full screen |``
-| Esc | Close open panel or leave full screen |````
-| , / . | Step one frame back / forward |``````
-| [ / ], \ | Speed -0.1x / +0.1x, reset to 1x |````
-| - / = | Audio delay -50 ms / +50 ms |````
-| Z / X | Subtitle delay -100 ms / +100 ms |````
-| V / B | Cycle subtitle / audio tracks |````````
-| N / P, PgDn / PgUp | Next / previous item in the playlist |````````
-| Ctrl+Left / Ctrl+Right, Shift+PgUp / Shift+PgDn | Previous / next chapter |``
-| L | Set A-B loop start, then end, then clear |``
-| S | Save a screenshot to Pictures/Kinora |``
-| Ctrl+U | Open a network URL |``
-| Ctrl+T | Always on top |
+- **Linux** — Landlock and seccomp restrict the worker. Local files are opened before confinement. Network URL playback uses a separate profile and a protocol allowlist.
+- **Windows** — The player uses a restricted process token and a job object to limit the decoder worker.
+- **macOS** — The sandbox limits writes and process creation. The local-file profile also blocks network access.
 
-Photo viewer shortcuts
-| Key | Action |
-|---|---|````````````
-| Left / Right, PgUp / PgDn, N / P | Previous / next photo |````
-| Home / End | First / last photo |``````````
-| + / -, 0, 1, Z | Zoom in / out, fit, actual size, cycle zoom |````
-| R, Shift+R | Rotate clockwise / counter-clockwise |``
-| Space | Start / stop slideshow |``
-| I | EXIF information |``
-| Ctrl+C | Copy image |``
-| Delete | Move to trash (asks for confirmation) |
+Kinora logs failures to apply sandbox restrictions. Linux is the most thoroughly verified platform. See the [architecture notes](https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md#4-security-plan) for the platform behavior.
 
-## Try it yourself.[Download Kinora](https://sudiptacmd.github.io/kinora/download/)[Compare players](https://sudiptacmd.github.io/kinora/compare/)
+### When Kinora connects
 
+- **Network playback** — Kinora fetches network URLs you open through its FFmpeg protocol allowlist.
+- **Subtitle search** — When you select Find subtitles, Kinora sends a file hash and parsed title to the provider you configured. Your file path stays local. Provider keys are stored in plain text in `config.toml`.
+- **Watch Together** — Only invited and approved guests can stream the shared file. The connection is encrypted end to end, including when traffic goes through a relay.
+
+### Vulnerability reports
+
+Use [GitHub’s private vulnerability form](https://github.com/sudiptacmd/kinora/security/advisories/new). Include the Kinora version, your operating system and enough detail for the maintainers to investigate. See the [security policy](https://github.com/sudiptacmd/kinora/security/policy) for scope and response timelines.
+
+### Common questions
+
+#### Does Kinora collect data?
+
+Kinora has no telemetry, accounts or update pings. Settings, resume positions, posters and cached subtitles stay in local config and cache directories.
+
+#### What happens if the decoder stops?
+
+Kinora reports a playback error and offers Retry, which starts a fresh decoder worker for that media.
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/watch-together/
+## Download Kinora
 
-# Watch your own files together, from anywhere.
+https://sudiptacmd.github.io/kinora/download/
 
-Watch Together lets you play a video from your own computer for a friend in another place, in perfect sync, without them downloading the file. **TL;DR**
+Kinora is free and open source. Prebuilt packages target Windows x64, Apple Silicon Macs and x86_64 Linux.
 
-Watch Together streams a video from the host to guests over an end-to-end encrypted peer-to-peer connection (iroh). Guests fetch only the parts they watch, the host approves every join, and playback, chat and reactions stay in sync.
+First public release: `v0.1.0-beta`. If packages aren’t listed on GitHub yet, [build from source](https://sudiptacmd.github.io/kinora/download/#build).
 
-## How it works
+[See install options](https://sudiptacmd.github.io/kinora/download/#platforms)
 
-The host opens a file and starts a room, which produces an invite (an iroh ticket). A guest pastes it into Kinora and connects. All traffic runs over a single end-to-end encrypted QUIC connection with TLS 1.3, and peers are identified by public keys.
+[View GitHub Releases](https://github.com/sudiptacmd/kinora/releases)
 
-The guest never downloads the whole file. Its player requests byte ranges on demand (up to 4 MiB each) and reads them through a seekable block cache with readahead. The host does not re-encode anything. If the guest already has an identical file (same size and the same BLAKE3 hash of the first, middle and last MiB), Kinora switches to **sync-only mode** and only playback is synchronised.
+### Packages and installation
 
-## Staying in sync
+#### Windows
 
-- The host's clock is authoritative; clock offsets are estimated with ping and pong messages.
-- Small drift is corrected by gentle playback-rate nudges, and large drift by a seek.
-- Play, pause, seek, speed and subtitle track are mirrored to every guest.
+x64
 
-## Privacy and safety
+[Get the MSI installer](https://github.com/sudiptacmd/kinora/releases)
 
-- **End-to-end encrypted.** Discovery and relay servers help the two peers find each other but cannot read the stream.
-- **You decide who joins.** The host approves every guest.
-- **One file only.** The host serves just the shared file; guests cannot request paths. Requests are rate-limited and every message is size-capped and versioned.
-- **Nothing cached to disk by default** on the guest side.
-- **Sandboxed decoding.** A guest's stream is decoded in the same sandboxed worker as local files.
+[Get the portable ZIP](https://github.com/sudiptacmd/kinora/releases)
 
-## How to watch together: step by step
+Run the MSI for a Start menu shortcut and optional file associations. For the portable package, extract the ZIP and run `kinora.exe`.
 
-1. Open a file and start a roomOpen the video in Kinora and click the people icon to start a Watch Together room.
-1. Copy the inviteClick Copy invite and send the invite to your friend by any chat app.
-1. Your friend joinsIn Kinora, your friend goes to Home, Join a room, and pastes the invite.
-1. Approve the joinYou approve the request. Only the one shared file is ever served to the guest.
-1. Watch, chat and reactPlayback stays in sync. Use the chat and emoji reactions, and check the connection-quality indicator.
+Windows SmartScreen may show a prompt because Windows builds are unsigned. Verify the package before using **More info** → **Run anyway**.
 
-## Requirements and tips
+#### macOS
 
-- Both people need Kinora installed.
-- The host's upload speed should comfortably exceed the video's bitrate. Kinora warns when upload is below the bitrate times 1.2.
-- Kinora shows whether the connection is direct or relayed, and the buffer health.
+Apple Silicon
 
-## Why peer to peer?
+[Get the DMG](https://github.com/sudiptacmd/kinora/releases)
 
-There is no upload to a server, no account and no size limit. Your file stays on your machine. Browser guests and adaptive transcoding are possible future additions, not features today.
+Open the DMG and drag Kinora into Applications. The app is ad-hoc signed and requires a first-launch approval because it hasn’t been notarized. Right-click the app and choose **Open**, or use **Open Anyway** under System Settings → Privacy & Security if macOS blocks it.
 
-## Plan a movie night.[Download Kinora](https://sudiptacmd.github.io/kinora/download/)[Read the FAQ](https://sudiptacmd.github.io/kinora/faq/)
+On an Intel Mac, [build from source](https://sudiptacmd.github.io/kinora/download/#build).
 
+#### Linux
 
----
+x86_64
 
-Source: https://sudiptacmd.github.io/kinora/security/
+[Get the AppImage](https://github.com/sudiptacmd/kinora/releases)
 
-# Built so a bad file cannot hurt you.
+[Get the tar.gz](https://github.com/sudiptacmd/kinora/releases)
 
-Media files are untrusted input. Kinora treats them that way. **TL;DR**
-
-Kinora is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process (kinora --decoderd), confined with Landlock and seccomp on Linux and native sandbox facilities on Windows and macOS. It has no telemetry.
-
-## Memory-safe by construction
-
-Kinora is written in Rust. `unsafe` code is confined to the two crates that touch the FFmpeg and GPU boundaries (`kinora-media` and `kinora-render`), and every `unsafe` block carries a `// SAFETY:` comment. The core, theme, Watch Together and audio crates forbid unsafe code.
-
-## A sandboxed decoder process
-
-Demuxing and decoding, the code that parses complex and often hostile file formats, runs in a separate worker: the same executable started as `kinora --decoderd`. The worker starts before the UI. If the worker crashes or stalls, the player shows an error and offers **Retry**; closing playback kills and reaps it.
-
-What each platform's sandbox does
-| Platform | Confinement |
-|---|---|
-| Linux | For local files the worker opens the selected file before confinement and gives FFmpeg only that descriptor. Landlock grants no filesystem paths; a seccomp-BPF allowlist forbids new sockets, new file access, executable mappings and subprocesses. It sets no-new-privileges, dies with its parent, closes inherited descriptors and limits address space and core dumps. URLs use a separate seccomp profile that allows TCP and UDP and read access to resolver settings and trust roots. |
-| Windows | The worker is created suspended with a privilege-stripped, low-integrity token, assigned to a job object with kill-on-close, a one-process limit and a 3 GiB memory limit, then resumed. | ``
-| macOS | The worker applies sandbox_init to deny file writes, process spawning and exec; the local-file profile also denies network access. If the profile cannot be installed, the error is logged and Kinora continues with process isolation. |
-
-Windows and macOS sandboxes are implemented; Linux is the most thoroughly verified platform.
-
-## Validated at the boundary
-
-- Control messages are versioned, length-prefixed and capped at 256 KiB.
-- The player validates metadata, time and format bounds, plane counts, strides, derived ranges, PCM format and bitmap rectangles for every frame.
-- Video frames travel through shared memory. On Linux the worker writes into a memfd sealed against writes, shrinking and growth, and the parent verifies the seals before the renderer maps it read-only.
-
-## Network protocol whitelist
-
-Network URLs (`Ctrl+U`) are opened only through a whitelist of FFmpeg protocols. The URL worker keeps its own network-capable sandbox profile and uses your system trust roots for TLS.
-
-## Watch Together
-
-Peer-to-peer sessions use iroh QUIC with TLS 1.3. The host approves joins, serves only the single shared file, rate-limits requests, and caps and versions every message. See [Watch Together privacy](https://sudiptacmd.github.io/kinora/watch-together/#privacy).
-
-## No telemetry
-
-Kinora has no telemetry, no accounts and no update pings. Subtitle search is off until you click Find subtitles. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories. One honest caveat: API keys for subtitle services are stored in `config.toml` in plain text.
-
-## Supply chain and testing
-
-- Dependencies are audited in CI with `cargo deny` (RustSec advisories, licenses and sources); `Cargo.lock` is pinned.
-- Release workflows publish checksums (`SHA256SUMS`) and build-provenance attestations you can check with `gh attestation verify`.
-- Parsers Kinora owns (subtitles, playlists and the Watch Together protocol) are designed to be fuzzed with cargo-fuzz.
-
-## Reporting a vulnerability
-
-Please do not open a public issue. Use [GitHub's private vulnerability reporting](https://github.com/sudiptacmd/kinora/security/advisories/new). The project aims to acknowledge reports within 7 days and to ship a fix or mitigation within 90 days, crediting reporters who want to be named. FFmpeg vulnerabilities should also be reported upstream. Read the full [security policy](https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md).
-
-Debugging only: `KINORA_NO_SANDBOX=1` disables the sandbox. Do not use it for untrusted files.
-
-## Read the code.
-
-Kinora is open source. Audit the sandbox yourself.[View on GitHub](https://github.com/sudiptacmd/kinora)[Architecture notes](https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md)
-
-
----
-
-Source: https://sudiptacmd.github.io/kinora/download/
-
-# Download Kinora.
-
-Free and open source. Windows, macOS and Linux. **TL;DR**
-
-Kinora 1.0.0 is not released yet: packages for Windows (MSI, zip), macOS (dmg) and Linux (AppImage, tar.gz) are being prepared on GitHub Releases. Until then, build it from source with Rust and FFmpeg 9.x.
-
-**Heads up:** v1.0.0 packages are being prepared, so the Releases page may not list installers yet. Until then, [build from source](https://sudiptacmd.github.io/kinora/download/#build). This page will be updated when the release is published.
-
-### Windows
-
-x64 · MSI or zip
-
-An MSI installer with a Start-menu shortcut and optional file associations, or a portable zip.[Releases](https://github.com/sudiptacmd/kinora/releases)
-
-### macOS
-
-Apple Silicon · dmg
-
-Drag Kinora to Applications. The app is ad-hoc signed, not notarized: on first launch right-click it and choose Open.[Releases](https://github.com/sudiptacmd/kinora/releases)
-
-### Linux
-
-x86_64 · AppImage or tar.gz
-
-Make the AppImage executable (`chmod +x`) and run it, or unpack the tar.gz and run `./kinora`. AppImages need FUSE 2 (`libfuse2`).[Releases](https://github.com/sudiptacmd/kinora/releases)
-
-## Verify your download
-
-Check the file against `SHA256SUMS` from the release, or verify its build provenance with `gh attestation verify <file> --repo sudiptacmd/kinora`.
-
-## Build from source
-
-1. Install the toolchainInstall stable Rust (edition 2024), the FFmpeg 9.x shared development libraries (an LGPL build is recommended) and libclang.
-1. Clone the repositoryRun: git clone https://github.com/sudiptacmd/kinora.git and change into the kinora directory.
-1. Build in release modeRun: cargo build --release -p kinora
-1. Run KinoraRun: cargo run --release -p kinora -- path/to/video.mkv
+Make the AppImage executable and run it.
 
 ```
-git clone https://github.com/sudiptacmd/kinora.git
-cd kinora
-cargo build --release -p kinora
-cargo run --release -p kinora -- path/to/video.mkv
+chmod +x Kinora-*.AppImage
+./Kinora-*.AppImage
 ```
 
-### Platform setup
+The AppImage needs FUSE 2 (`libfuse2`). Without it, pass `--appimage-extract-and-run`. For the tar.gz, unpack it and run `./kinora`. ChromeOS users can use the Linux development environment. On ARM Linux, [build from source](https://sudiptacmd.github.io/kinora/download/#build).
 
-- **Linux:** install `libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavdevice-dev libavfilter-dev clang pkg-config`. On Arch-based distros install `ffmpeg clang pkgconf alsa-lib` plus the X11/Wayland and Vulkan libraries listed in the build guide.
-- **macOS:** `brew install ffmpeg llvm`, then `cargo build`.
-- **Windows:** Visual Studio 2022 Build Tools (C++ workload), LLVM, and an FFmpeg 9.1 LGPL shared build extracted to `third_party/ffmpeg` (or point `FFMPEG_DIR` to it).
+### Verify your download
 
-Full instructions: [docs/BUILDING.md](https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md) on GitHub.
+Compare the package with `SHA256SUMS` from the same release. You can also verify its GitHub build attestation.
 
-## System notes
+```
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify <file> --repo sudiptacmd/kinora
+```
 
-- Cargo finds system FFmpeg through `pkg-config` on Linux and macOS.
-- Licensed under MPL-2.0; FFmpeg is used as dynamically linked LGPL shared libraries.
-- There is no mobile app yet.
+### Build from source
 
-## Follow the release.
-
-Star the repository to be reminded when v1.0.0 lands.[★ Star on GitHub](https://github.com/sudiptacmd/kinora)[Changelog](https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md)
-
+1. Install the build tools Install stable Rust, the FFmpeg 9.x development libraries and libclang. Follow the [platform build guide](https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md) for system packages.
+2. Clone the repository Clone [sudiptacmd/kinora](https://github.com/sudiptacmd/kinora) and open a terminal in its root directory.
+3. Build and run Kinora Run `cargo build --release -p kinora`, then `cargo run --release -p kinora -- path/to/video.mkv` to open a file.
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/compare/
+## Compare open-source media players
 
-# Kinora vs VLC, mpv, IINA and MPC-HC.
+https://sudiptacmd.github.io/kinora/compare/
 
-An honest, side-by-side look at five open-source media players. **TL;DR**
+Kinora combines desktop playback with a dedicated photo viewer and built-in Watch Together. This table shows how it compares with VLC, mpv, IINA and MPC-HC.
 
-Kinora is a newer Rust media player for Windows, macOS and Linux with sandboxed decoding, a fast photo viewer and built-in peer-to-peer Watch Together. VLC, mpv, IINA and MPC-HC are more mature; VLC and mpv cover more platforms and options.
+### Feature comparison
 
-Comparison of open-source media players. Competitor entries reflect public information as of December 2026 and may be out of date; "to our knowledge" marks things we could not confirm. Corrections welcome on GitHub.
+Scroll the table to see all five players.
+
+Kinora, VLC, mpv, IINA and MPC-HC
+
 | Feature | Kinora | VLC | mpv | IINA | MPC-HC |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
+| Platforms | Windows, macOS, Linux | Desktop, Android, iOS and others | Windows, macOS, Linux and others | macOS | Windows |
 | License | MPL-2.0 | GPL-2.0-or-later | GPL-2.0-or-later | GPL-3.0 | GPL-3.0 |
-| Platforms | Windows, macOS, Linux | Windows, macOS, Linux, Android, iOS and more | Windows, macOS, Linux and others | macOS only | Windows only |
-| Written in | Rust | C and C++ | C | Swift (uses the mpv engine) | C++ |
-| Sandboxed decoding | Yes: separate process (Landlock + seccomp on Linux) | Not by default, to our knowledge | Not by default, to our knowledge | Not by default, to our knowledge | Not by default, to our knowledge |
-| Watch together with remote friends | Built in, peer to peer, end-to-end encrypted | Not built in | Not built in (community scripts may exist) | Not built in | Not built in |
-| Photo viewer | Yes, fast pure-Rust decoders | Not a focus | Not a focus | Not a focus | Not a focus |
-| Subtitle search | Opt-in: OpenSubtitles and SubDL (your own keys) | Via an extension | Via user scripts | Built in | Built in |
-| Hardware decoding | Yes (the sandboxed worker currently uses software decode) | Yes | Yes | Yes | Yes |
-| Maturity | New; v1.0.0 not yet released | Long established | Long established | Established | Established |
+| Language | Rust | C and C++ | C | Swift and the mpv engine | C++ |
+| Separate decoder sandbox | Built in | Unconfirmed | Unconfirmed | Unconfirmed | Unconfirmed |
+| Remote viewing together | Built in | No built-in feature | No built-in feature | No built-in feature | No built-in feature |
+| Photo browsing | Dedicated photo viewer | Not a focus | Not a focus | Not a focus | Not a focus |
+| Online subtitle search | Built in with provider keys | Via an extension | Via user scripts | Built in | Built in |
+| Hardware video decoding | Available in debugging mode outside the sandbox | Yes | Yes | Yes | Yes |
 
-## Where each player shines
+“Unconfirmed” means the comparison doesn’t establish whether another player uses an equivalent sandbox.
 
-- **Kinora:** sandboxed decoding, instant startup and photo viewing, a polished default look, and Watch Together built in. Desktop only, and not yet at a 1.0.0 release.
-- **VLC:** the most widely used player, with support for many platforms including mobile, plus streaming and conversion features and a huge track record.
-- **mpv:** a minimalist, highly scriptable and configurable engine favoured by enthusiasts.
-- **IINA:** a native macOS interface built on the mpv engine.
-- **MPC-HC:** a classic, lightweight Windows player.
+### Common questions
 
-## Which should you choose?
+#### How is Kinora different from VLC?
 
-Choose Kinora if you want a modern, safe-by-design player with built-in remote viewing with friends. Choose VLC for the widest platform reach and features, mpv for deep configuration, IINA for a native Mac experience and MPC-HC for the classic Windows workflow. They are all excellent software; Kinora stands on the shoulders of FFmpeg, the engine behind much of this ecosystem.
+Kinora includes remote Watch Together rooms, a dedicated photo viewer and a separate decoder sandbox. VLC supports more platforms and includes conversion tools.
 
-See also: [How is Kinora different from VLC?](https://sudiptacmd.github.io/kinora/faq/#how-is-kinora-different-from-vlc)
+#### How is Kinora different from mpv?
 
-## See for yourself.[Download Kinora](https://sudiptacmd.github.io/kinora/download/)[All features](https://sudiptacmd.github.io/kinora/features/)
+Kinora has a graphical settings interface, themes and layouts. mpv offers deeper configuration and scripting.
 
+[Read the VLC comparison](https://sudiptacmd.github.io/kinora/vlc-alternative/)
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/faq/
+## Frequently asked questions
 
-# Frequently asked questions.
+https://sudiptacmd.github.io/kinora/faq/
 
-Straight answers about Kinora, the free, open-source media player and photo viewer. **TL;DR**
+Find answers about installing Kinora, playing media, watching with friends and how the app handles your data.
 
-Kinora is free, open source (MPL-2.0), collects no data, and runs on Windows, macOS and Linux. It has no mobile app yet. Below are answers about safety, formats, subtitles, Watch Together and how it differs from VLC.
+### The app
 
-## What is Kinora?
+#### What is Kinora?
 
-Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.
+Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux. It uses FFmpeg for video and audio.
 
-It plays practically any video or audio format through FFmpeg, opens photos almost instantly, ships with four themes and three layouts, and decodes untrusted media in a sandboxed helper process. It is licensed under the Mozilla Public License 2.0.
+#### Is Kinora free?
 
-## Is Kinora free?
+Yes. Kinora is open source under the Mozilla Public License 2.0.
 
-Yes. Kinora is free and open source under the Mozilla Public License 2.0, with no account, no subscription and no paid tier.
+#### Which operating systems does Kinora support?
 
-The source code is on GitHub. Online subtitle search uses the OpenSubtitles and SubDL APIs with keys you provide, so any quota or account terms there are set by those services, not by Kinora.
+Kinora runs on Windows, macOS and Linux. Check the [package list](https://sudiptacmd.github.io/kinora/download/#platforms) for supported CPU architectures.
 
-## Is Kinora safe?
+#### Is there a mobile app?
 
-Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained.
+Kinora runs on desktop today. Android and iOS apps are planned.
 
-On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories.
+#### Where can I download Kinora?
 
-## Does Kinora collect data?
+Use the [download page](https://sudiptacmd.github.io/kinora/download/) to find packages, install instructions and steps for building from source.
 
-No. Kinora has no telemetry, no accounts and no update pings, and nothing leaves your computer unless you ask it to.
+#### Does Kinora run on Wayland?
 
-Subtitle search is off until you click Find subtitles; it then sends a file hash and a parsed title (never the file path) to OpenSubtitles or SubDL using your own API keys. Watch Together connects you and your friend peer to peer. Network URLs you open are fetched, of course. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories.
+Yes. Kinora runs on Linux under Wayland and X11.
 
-## Does Kinora play MKV, HEVC and AV1?
+#### Can I use Kinora as a VLC alternative?
 
-Kinora plays video and audio through FFmpeg 9.1, so it handles the containers and codecs your FFmpeg build supports, including MKV and HEVC; 3840x2160 10-bit HEVC is part of its performance testing.
+Kinora covers local media playback on Windows, macOS and Linux. See the [VLC comparison](https://sudiptacmd.github.io/kinora/vlc-alternative/) for differences.
 
-AV1 playback depends on the AV1 decoder included in the FFmpeg libraries Kinora is built against. Kinora has not published a full codec test matrix, so check your own files. Bitmap subtitle formats (PGS, VobSub) are supported.
+#### Does Kinora offer a graphical alternative to mpv?
 
-## How is Kinora different from VLC?
+Yes. Kinora has graphical settings, themes and layouts, while mpv offers deeper configuration and scripting.
 
-Kinora is a newer, Rust-based player focused on sandboxed decoding, fast startup, a modern default look and built-in Watch Together; VLC is a long-established player with far broader platform and feature coverage.
+#### How is Kinora different from VLC?
 
-Kinora runs decoding in a separate sandboxed process, includes a fast photo viewer and peer-to-peer Watch Together, and targets desktop only for now. VLC supports more platforms, streaming and conversion features. See the comparison page for a side-by-side table.
+Kinora includes remote Watch Together rooms, a dedicated photo viewer and a separate decoder sandbox. VLC supports more platforms and includes conversion tools.
 
-## How do I watch a video together with a friend remotely?
+### Playback and photos
 
-Open the file in Kinora, click the people icon to start a Watch Together room, copy the invite and send it to your friend, who pastes it under Home, Join a room.
+#### Does Kinora play MKV, HEVC and AV1?
 
-You approve the join request, and playback stays in sync. Your friend streams only the parts of the file they watch over an end-to-end encrypted peer-to-peer connection, so they never download the whole movie. Both of you need Kinora installed.
+Yes. Kinora uses FFmpeg to read MKV containers and decode formats such as HEVC and AV1.
 
-## Does my friend need to download the movie file for Watch Together?
+#### Which subtitle formats can I use?
 
-No. A guest streams only the byte ranges they are watching, on demand, and never downloads the whole file.
+Kinora supports embedded or sidecar SRT, ASS/SSA and WebVTT subtitles, plus PGS and VobSub bitmap subtitles.
 
-If the guest already has an identical copy of the file, Kinora switches to sync-only mode and only playback is synchronised. The host's upload speed should exceed the video bitrate; Kinora warns when it does not leave enough headroom.
+#### Can Kinora find subtitles online?
 
-## Is Watch Together private and encrypted?
+Yes. Choose Find subtitles to search OpenSubtitles or SubDL with a key you provide. Kinora can also load local subtitles automatically.
 
-Yes. Watch Together uses an end-to-end encrypted peer-to-peer QUIC connection (iroh, TLS 1.3), the host approves every guest, and only the one shared file is served.
+#### Which photo formats can Kinora open?
 
-Discovery and relay servers help the two peers find each other but cannot read the stream. Guest streaming also runs through Kinora's sandboxed decoder worker.
+Kinora opens JPEG, PNG, APNG, GIF, WebP, AVIF, JPEG XL, BMP, TIFF and ICO, among other formats.
 
-## Which subtitle formats does Kinora support?
+#### Which themes and layouts are available?
 
-Kinora supports SRT, ASS/SSA (with styling), WebVTT and bitmap subtitles (PGS and VobSub), either embedded in the file or as sidecar files.
+Kinora has Midnight, Daylight, Ember and OLED themes and three layouts: Cinema, Classic and a frameless Mini player.
 
-Subtitles are auto-selected by your preferred languages. You can adjust subtitle delay with Z and X, and cycle tracks with V.
+#### Does Kinora support hardware decoding?
 
-## Can Kinora download subtitles automatically?
+Hardware decoding is available in the in-process debugging mode. The default sandboxed player uses software video decoding.
 
-Kinora can search OpenSubtitles and SubDL on request, using official APIs and keys you provide; nothing is sent until you click Find subtitles.
+#### How much memory does Kinora use?
 
-Kinora sends a file hash and a parsed title, never the file path. API keys are stored in config.toml in plain text.
+On the Linux reference setup, the app used 86 MB on Home and the idle decoder used another 39 MB. See the [benchmark notes](https://sudiptacmd.github.io/kinora/lightweight-video-player/) for conditions.
 
-## Is there a mobile app for Kinora?
+#### How fast does Kinora start?
 
-Not yet. Kinora is desktop-first; Android and iOS apps are planned for later and are not available today.
+A Linux reference build opened Home in about 170 ms with a warm shader cache. See the [performance measurements](https://sudiptacmd.github.io/kinora/lightweight-video-player/) for the test conditions and memory figures.
 
-Kinora currently targets Windows (x64), macOS (Apple Silicon) and Linux (x86_64).
+### Watching together
 
-## Which operating systems does Kinora support?
+#### How do I watch a video remotely with a friend?
 
-Kinora runs on Windows (x64), macOS (Apple Silicon) and Linux (x86_64).
+Start a Watch Together room after opening a local video. Send your friend the invite, then approve their join request. See the [room instructions](https://sudiptacmd.github.io/kinora/watch-together/#howto).
 
-Packages are an MSI installer or portable zip for Windows, a dmg for macOS and an AppImage or tar.gz for Linux. You can also build it from source.
+#### Does my friend need the movie file?
 
-## Which photo formats can Kinora open?
+Your friend can stream the parts they watch from your computer. If they already have the same file, Kinora can sync the two local copies.
 
-Kinora's photo viewer opens JPEG, PNG and APNG, GIF, WebP, AVIF, JPEG XL, BMP, TIFF, ICO and more using memory-safe, pure-Rust decoders.
+#### Does my friend also need Kinora?
 
-It shows the embedded EXIF preview first for near-instant opening and prefetches neighbouring photos so next and previous are immediate. You can zoom to the cursor, rotate (EXIF orientation is honoured), run a slideshow, view EXIF data, copy to the clipboard and delete to trash.
+Yes. Both people use the Kinora desktop app.
 
-## How fast and light is Kinora?
+#### Is Watch Together encrypted?
 
-On the reference Linux laptop (Intel Core i7-8665U) Kinora paints its home screen about 170 ms after launch and draws the first frame of a 1080p H.264 file in roughly 264 ms, using 0% CPU when idle or paused.
+Yes. Kinora encrypts Watch Together traffic end to end. The host approves every guest and shares only the open file.
 
-The home screen uses about 86 MB of RAM for the app plus a 39 MB warm spare decoder. The project's own target for idle memory is under 60 MB, so that goal is not yet met. These are measurements from one machine, listed in the project's performance notes.
+#### Who controls playback in a room?
 
-## Does Kinora support hardware decoding?
+The host controls playback. The guest player follows the host’s pauses and seeks.
 
-Kinora's engine supports hardware decoding through D3D11VA on Windows, VideoToolbox on macOS and VAAPI on Linux.
+#### Is watching together free?
 
-Note that the sandboxed decoder worker currently decodes video in software; hardware device access is available in the in-process debugging mode (KINORA_NO_SANDBOX=1).
+Yes. You can both use the free desktop app. Follow the [movie guide](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/) to share playback.
 
-## What themes and layouts does Kinora have?
+#### Can Watch Together work without a direct connection?
 
-Kinora has four built-in themes (Midnight, Daylight, Ember and OLED) and three layouts: Cinema, Classic and a borderless Mini player (Picture-in-Picture).
+Yes. When a direct connection is unavailable, a relay can carry the encrypted traffic.
 
-Midnight with the Cinema layout is the default. The Mini player snaps to screen corners, and an always-on-top toggle is available in every layout.
+### Security and privacy
 
-## Where can I download Kinora?
+#### Can I use Kinora without an account?
 
-Download Kinora from the GitHub Releases page; version 1.0.0 packages are still being prepared, and until then you can build it from source.
+Yes. Kinora runs without accounts, including when you start or join a Watch Together room.
 
-Verify downloads with SHA256SUMS or gh attestation verify. Build instructions are on the Download page.
+#### Does Kinora collect data?
 
-## Does my friend need to install Kinora to watch together?
+Kinora has no telemetry, accounts or update pings. The app connects when you open a network URL, search for subtitles online or use Watch Together.
 
-Yes. Both the host and every guest need Kinora installed, because the guest's own Kinora player streams and decodes the video.
+#### How does Kinora handle untrusted media?
 
-A browser guest option is a possible future addition, not a feature today. Kinora is free, so your friend only needs to install it once.
-
-## How do I watch a movie with a friend for free?
-
-Install the free Kinora on both computers, open the movie, start a Watch Together room and send your friend the invite. They stream it in sync without downloading the whole file.
-
-No account, subscription or upload is needed. Follow the [step-by-step guide to watching a movie with a friend](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/).
-
-## Who controls playback in Watch Together?
-
-The host. Play, pause, seek, speed and subtitle track are mirrored to every guest, and the host's clock is authoritative.
-
-Small drift is corrected by gentle playback-rate nudges and large drift by a seek, so guests stay in sync automatically.
-
-## Does Watch Together work behind a router or firewall?
-
-Watch Together is built to connect peers across home networks: it connects directly when it can, and discovery and relay servers help the two peers find each other.
-
-Relay servers cannot read the stream. Kinora shows whether your connection is direct or relayed, plus buffer health, and warns when the host's upload speed is below the video bitrate times 1.2.
-
-## Is Kinora a good VLC alternative?
-
-Kinora is a good VLC alternative if you want a modern desktop player with sandboxed decoding, built-in Watch Together and a fast photo viewer.
-
-Choose VLC if you need mobile apps, conversion tools or the widest feature set. See the [Kinora as a VLC alternative page](https://sudiptacmd.github.io/kinora/vlc-alternative/) and the [comparison table](https://sudiptacmd.github.io/kinora/compare/).
-
-## Is Kinora an mpv alternative with a graphical interface?
-
-Kinora is a graphical player that works out of the box, with four themes, three layouts and no config files required; mpv is more minimalist and scriptable.
-
-mpv offers deeper configuration and scripting. Kinora is newer and desktop only. See the [fair comparison of Kinora, VLC, mpv, IINA and MPC-HC](https://sudiptacmd.github.io/kinora/compare/).
-
-## Is there an open-source media player with no telemetry?
-
-Yes. Kinora is an open-source media player (MPL-2.0) with no telemetry, no accounts and no update pings.
-
-Nothing leaves your computer unless you ask it to: subtitle search is off until you click Find subtitles, and Watch Together connects you and your friend peer to peer.
-
-## Is Kinora a lightweight video player?
-
-Kinora starts fast and is idle-friendly: about 170 ms to the home screen and 0% CPU when idle or paused, measured on one Linux laptop.
-
-It is not minimal on memory yet: the home screen uses about 86 MB for the app plus a 39 MB warm spare decoder. See the [measured numbers](https://sudiptacmd.github.io/kinora/lightweight-video-player/).
-
-## Does Kinora run on Linux, and on Wayland?
-
-Yes. Kinora runs on Linux (x86_64) and is built for both X11 and Wayland desktops.
-
-Linux packages are an AppImage (which needs FUSE 2) or a tar.gz. Linux is also the most thoroughly verified platform for the decoder sandbox, which uses Landlock and seccomp.
-
-Missing something? Ask on [GitHub](https://github.com/sudiptacmd/kinora/issues).
-
-## Still curious?[Download Kinora](https://sudiptacmd.github.io/kinora/download/)[All features](https://sudiptacmd.github.io/kinora/features/)
+Kinora decodes media in a separate worker with OS-level restrictions and validates the frames it returns. Read the [security notes](https://sudiptacmd.github.io/kinora/security/) for platform details.
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/vlc-alternative/
+## Kinora as a VLC alternative
 
-# A VLC alternative with Watch Together and a sandboxed decoder.
+https://sudiptacmd.github.io/kinora/vlc-alternative/
 
-Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.
+Kinora is an open-source desktop alternative to VLC for local playback, photo browsing and watching a file with a friend.
 
-TL;DR: Kinora is a free, open-source VLC alternative for Windows, macOS and Linux. It adds built-in peer-to-peer Watch Together, sandboxed decoding and a fast photo viewer, but it is desktop only and 1.0.0 is not yet released. VLC remains the broader, more mature player.
+### Local playback
 
-## Is Kinora a good VLC alternative?
+Kinora reads a wide range of files through FFmpeg, including MKV and MP4, with playlists, subtitle tracks and resume positions. Its desktop interface offers Cinema, Classic and a small frameless Mini layout.
 
-Kinora is a good VLC alternative if you want a modern desktop player with sandboxed decoding, built-in Watch Together and a fast photo viewer. Choose VLC if you need mobile apps, conversion tools or the widest feature set.
+### Differences that affect your choice
 
-Kinora plays practically any video or audio format through FFmpeg, the engine behind much of the open-source player ecosystem. It has not published a full codec test matrix, so check your own files.
+- **Kinora** — Built-in Watch Together rooms, a photo viewer with folder navigation and separate sandboxed decoding.
+- **VLC** — Mobile and desktop clients, media conversion and a broader range of tools for streaming.
 
-## What Kinora offers that VLC does not offer out of the box
+[Compare all five players](https://sudiptacmd.github.io/kinora/compare/)
 
-- Watch Together. Stream a video from your own computer to a friend, in sync, over an end-to-end encrypted peer-to-peer connection. They never download the whole file. [How Watch Together works](https://sudiptacmd.github.io/kinora/watch-together/).
-- Sandboxed decoding. Demuxing and decoding run in a separate worker process, confined with Landlock and seccomp on Linux. VLC does not do this by default, to our knowledge. [How the sandbox works](https://sudiptacmd.github.io/kinora/security/).
-- A fast photo viewer. Pure-Rust decoders, the embedded EXIF preview shown first and neighbouring photos prefetched.
-- Quick and quiet. About 170 ms from launch to the home screen on one Linux laptop and 0% CPU when idle or paused. [See the measured numbers](https://sudiptacmd.github.io/kinora/lightweight-video-player/).
-- No telemetry. No accounts and no update pings.
+### Common questions
 
-## Where VLC is the better choice
+#### Can I watch a file with someone remotely?
 
-- Mobile: VLC has Android and iOS apps; Kinora is desktop only for now.
-- Maturity: VLC has a long track record. Kinora 1.0.0 packages are still being prepared.
-- Breadth: VLC offers streaming and conversion features Kinora does not.
-- Hardware decoding: Kinora supports it, but its sandboxed worker currently decodes video in software.
+Yes. Both people open Kinora, the host shares a room invite and playback follows the host. Kinora streams from the host’s computer.
 
-## Kinora vs VLC at a glance
+#### Can I replace VLC on my phone with Kinora?
 
-| Feature | Kinora | VLC |
-|---|---|---|
-| License | MPL-2.0 | GPL-2.0-or-later |
-| Price | Free, no account | Free |
-| Platforms | Windows, macOS, Linux | Windows, macOS, Linux, Android, iOS and more |
-| Written in | Rust | C and C++ |
-| Sandboxed decoding | Yes: separate process (Landlock + seccomp on Linux) | Not by default, to our knowledge |
-| Watch together with remote friends | Built in, peer to peer, end-to-end encrypted | Not built in |
-| Photo viewer | Yes, fast pure-Rust decoders | Not a focus |
-| Subtitle search | Opt-in: OpenSubtitles and SubDL (your own keys) | Via an extension |
-| Maturity | New; v1.0.0 not yet released | Long established |
-
-Want mpv, IINA and MPC-HC too? See the [full comparison](https://sudiptacmd.github.io/kinora/compare/).
-
-## Switching from VLC
-
-- Open files, folders, .m3u playlists and network URLs (Ctrl+U); per-file resume and a recent-files home screen are built in.
-- Subtitles: SRT, ASS/SSA, WebVTT, PGS and VobSub, found automatically beside the video and selected by your preferred languages.
-- Speed from 0.25x to 4x with pitch preserved, audio and subtitle delay, A-B loop, frame step and chapters.
-- Every shortcut is listed under [keyboard shortcuts](https://sudiptacmd.github.io/kinora/features/#shortcuts) and in Settings.
-
-## Common questions
-
-### Is Kinora free like VLC?
-
-Yes. Kinora is free and open source under the Mozilla Public License 2.0, with no account, no subscription and no paid tier.
-
-It collects no telemetry and sends no update pings. The source code is on GitHub.
-
-### Does Kinora replace VLC for MKV and HEVC files?
-
-Kinora plays video and audio through FFmpeg, so it handles the containers and codecs your FFmpeg build supports, including MKV and HEVC.
-
-3840x2160 10-bit HEVC is part of its performance testing, but Kinora has not published a full codec test matrix. Check your own files, and keep VLC installed if you need something Kinora cannot play yet.
-
-### Is there a Kinora app for Android or iPhone like VLC's?
-
-Not yet. Kinora is desktop-first; Android and iOS apps are planned for later and are not available today.
-
-Kinora currently targets Windows (x64), macOS (Apple Silicon) and Linux (x86_64).
-
-### Can I watch a movie with a friend using Kinora instead of VLC?
-
-Yes. Kinora has built-in Watch Together: you start a room, send an invite and approve your friend, who streams only the parts they watch, in sync.
-
-Both of you need Kinora installed. [Read the step-by-step guide](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/).
+Kinora is desktop software. VLC offers Android and iOS apps, and Kinora’s mobile apps are planned.
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/watch-movies-with-friends/
+## Watch movies with friends online
 
-# How to watch a movie with a friend remotely, for free.
+https://sudiptacmd.github.io/kinora/watch-movies-with-friends/
 
-Stream a video from your own computer to a friend in another place, in sync, with chat. No upload, no account, no file transfer.
+Use Kinora’s Watch Together to share playback of a movie file with a friend. Both of you need the free desktop app on Windows, macOS or Linux.
 
-TL;DR: Install Kinora on both computers, open the movie, start a Watch Together room, send the invite and approve your friend. They stream only the parts they watch over an end-to-end encrypted peer-to-peer connection and never download the whole file. It is free.
+### Watch a movie together
 
-## What you need
+1. Choose a movie file you can share Open the file in Kinora on the computer that will host the session.
+2. Invite your friend Start a Watch Together room and send the invite. Your friend pastes it in Join a room on their Kinora Home screen.
+3. Approve the request and press play Approve your friend’s join request. Your player controls playback and their player follows your pauses and seeks.
 
-- Kinora on both computers (Windows, macOS or Linux). It is free and open source.
-- The video file on the host's computer.
-- Any chat app to send the invite.
-- A host upload speed comfortably above the video's bitrate.
+### Before you press play
 
-Kinora 1.0.0 packages are still being prepared. Until they are published, [build Kinora from source](https://sudiptacmd.github.io/kinora/download/#build).
+Your upload connection carries the stream. If both of you have the same file, Kinora can sync playback using the two local copies. If a guest can’t connect directly, the app can use an encrypted relay.
 
-## How to watch a movie together, step by step
+[Read the Watch Together guide](https://sudiptacmd.github.io/kinora/watch-together/)
 
-- Install Kinora on both computers: Kinora is free. Download it from the Download page, or build it from source until 1.0.0 packages are published.
-- Open the movie and start a room: On the host's computer, open the video in Kinora and click the people icon to start a Watch Together room.
-- Copy the invite: Click Copy invite and send the invite to your friend by any chat app.
-- Your friend joins: In Kinora, your friend goes to Home, Join a room, and pastes the invite.
-- Approve the join: The host approves the request. Only the one shared file is ever served to the guest.
-- Watch, chat and react: Playback stays in sync. Use the chat and emoji reactions, and check the connection-quality indicator.
+### Common questions
 
-## Watch Together at a glance
+#### Do I have to upload the movie first?
 
-| Question | Answer |
-|---|---|
-| Cost | Free and open source (MPL-2.0) |
-| Account | None |
-| Upload to a server | None; the connection is peer to peer |
-| Friend downloads the file | No; they stream only the parts they watch |
-| Encryption | End-to-end, QUIC with TLS 1.3 (iroh) |
-| Who can join | Only guests the host approves |
-| What is shared | Only the one file the host opened |
-| Sync | Host-authoritative; small drift nudged, large drift re-seeked |
-| Extras | Chat, emoji reactions, connection-quality indicator |
-| Guests need Kinora | Yes (browser guests are a possible future addition) |
-| Mobile | Not yet; desktop first |
+You can start the room with the file on your own computer. Kinora streams pieces of the file as your friend watches.
 
-## Tips for a smooth movie night
+#### Does either person need an account or subscription?
 
-- Kinora warns when the host's upload speed is below the video bitrate times 1.2.
-- It shows whether the connection is direct or relayed, and the buffer health.
-- If your friend already has the identical file, Kinora switches to sync-only mode and only playback is synchronised.
-- Play, pause, seek, speed and subtitle track are mirrored to every guest.
-
-## Why not just send the file?
-
-Sending the whole file means your friend waits for the entire download and ends up with a copy. Watch Together streams only the byte ranges your friend is watching, reads them on demand with readahead, and never re-encodes the video on the host.
-
-For the technical details, see [how Watch Together works](https://sudiptacmd.github.io/kinora/watch-together/).
-
-## Common questions
-
-### Does my friend need to install Kinora to watch together?
-
-Yes. Both the host and every guest need Kinora installed, because the guest's own Kinora player streams and decodes the video.
-
-A browser guest option is a possible future addition, not a feature today. Kinora is free, so your friend only needs to install it once.
-
-### Is watching movies with friends in Kinora free?
-
-Yes. Kinora and Watch Together are free and open source, with no account and no subscription.
-
-Because the connection is peer to peer, your file is never uploaded to a server and there is no size limit.
-
-### Can my friend watch without downloading the whole movie?
-
-Yes. A guest streams only the parts of the file they are watching, on demand, and never downloads the whole movie.
-
-If the guest already has an identical copy, Kinora switches to sync-only mode and only playback is synchronised.
-
-### Which video formats can I watch together?
-
-Watch Together shares the one video file the host has opened in Kinora, which plays the formats FFmpeg supports, including MKV and HEVC.
-
-The guest's player decodes the stream in Kinora's sandboxed worker, the same one used for local files.
-
-### Is it safe to watch a movie with a friend using Kinora?
-
-Yes. The connection is end-to-end encrypted, the host approves every guest and only the one shared file is served.
-
-Requests are rate-limited and every message is size-capped and versioned. Read more on the [Watch Together privacy section](https://sudiptacmd.github.io/kinora/watch-together/#privacy).
-
-### Who controls playback during a watch party?
-
-The host. Play, pause, seek, speed and subtitle track are mirrored to every guest, and the host's clock is authoritative.
-
-Small drift is corrected by gentle playback-rate nudges and large drift by a seek, so guests stay in sync automatically.
+No. Kinora is free and runs without accounts. Both people need the desktop app.
 
 ---
 
-Source: https://sudiptacmd.github.io/kinora/lightweight-video-player/
+## Kinora playback performance
 
-# A fast, light video player for Windows, macOS and Linux.
+https://sudiptacmd.github.io/kinora/lightweight-video-player/
 
-Kinora is a free, open-source media player written in Rust. These are its measured numbers, including the ones that miss the project's own targets.
+On a Linux reference system with a warm shader cache, Kinora opened Home in about 170 ms. Startup and memory use vary by hardware, drivers and media.
 
-TL;DR: Kinora paints its home screen about 170 ms after launch, shows the first frame of a 1080p H.264 file in roughly 264 ms and uses 0% CPU when idle or paused. It is not the smallest player: the home screen uses about 86 MB of RAM plus a 39 MB warm spare decoder.
+### Measured startup and memory
 
-## Is Kinora a lightweight video player?
+Linux reference results
 
-Kinora is fast and idle-friendly: about 170 ms to the home screen and 0% CPU when idle or paused. It is not minimal on memory: the home screen uses about 86 MB for the app plus a 39 MB warm spare decoder.
+| Measurement | Result |
+| --- | --- |
+| Cold start to Home | ~170 ms |
+| Home memory | 86 MB app + 39 MB idle decoder |
+| 720p H.264 playback memory | 83 MB app + 67 MB decoder + 35 MB idle decoder |
 
-The memory figure includes the sandboxed decoder worker, which keeps untrusted media away from the app, and a spare worker started after the first paint so files open faster. That is a deliberate trade of some RAM for safety and speed.
+The measurements used an Intel UHD 620 GPU, Mesa ANV Vulkan and Wayland. Startup is the median of two runs with the shader cache already warm. The first start after a build or driver change may take longer.
 
-## Measured numbers
+[Read the benchmark notes](https://github.com/sudiptacmd/kinora/blob/main/docs/PERF.md#results)
 
-| Measurement | Result | Project target | Status |
-|---|---|---|---|
-| Cold launch to Home paint | About 170 ms (warm shader cache, median of 2) | Under 150 ms | Close |
-| 1080p H.264 open to first visible frame | About 264 ms (median of 5, through the sandboxed decoder) | Under 300 ms | Met |
-| CPU on the Home screen | 0% | 0% | Met |
-| CPU while a 1080p video is paused | 0% | 0% | Met |
-| Home screen memory (RSS) | About 86 MB app plus 39 MB warm spare decoder | Under 60 MB | Not met |
-| 720p H.264 playback memory (RSS) | About 83 MB app, 67 MB decoder and 35 MB spare | None | n/a |
-| 4K 10-bit HEVC playback memory (RSS) | About 662 MiB in total (299 app, 329 decoder, 35 spare) | Under 1 GiB | Met |
-| 24 MP JPEG, embedded preview ready | About 0.13 ms | Under 50 ms | Met |
-| Stripped Linux release binary | 22.91 MiB | None | n/a |
+### Why there’s a separate decoder
 
-Source: the [performance notes](https://github.com/sudiptacmd/kinora/blob/main/docs/PERF.md) in the repository. The idle memory, startup and 1080p open rows come from different measurement runs on the same laptop. Numbers from one machine do not predict yours.
+Kinora opens media in a sandboxed worker. It keeps an idle decoder ready to start the next file, which uses extra memory on Home. See [how decoder isolation works](https://sudiptacmd.github.io/kinora/security/#sandbox).
 
-## What keeps it quick
+### Common questions
 
-- No work on the UI thread before the first paint, and iroh and the async runtime start lazily, only when you use Watch Together.
-- Native GPU backend preferred (Direct3D 12, Metal or Vulkan), which cut cold start from about 450 ms to about 170 ms on the test laptop.
-- When paused, Kinora suspends the audio device and ticks nothing, so CPU use is 0%.
-- Photos open from the embedded EXIF preview first, and neighbouring photos are prefetched.
+#### How much space does Kinora take?
 
-## Looking for something else?
+The stripped app binary measured 22.91 MiB on the Linux reference build. The total installation size varies with bundled libraries and platform.
 
-If you are weighing players, read the [fair comparison with VLC, mpv, IINA and MPC-HC](https://sudiptacmd.github.io/kinora/compare/) or the [VLC alternative page](https://sudiptacmd.github.io/kinora/vlc-alternative/). For safety details, see [how decoding is sandboxed](https://sudiptacmd.github.io/kinora/security/).
+#### Does the default player use the GPU?
 
-## Common questions
-
-### Is Kinora lighter than VLC?
-
-We have not benchmarked Kinora against VLC or other players, so we make no claim either way.
-
-All numbers on this page are Kinora's own measurements from one Linux laptop, published with their targets, including the ones the project misses.
-
-### How much RAM does Kinora use?
-
-On the reference Linux laptop the home screen uses about 86 MB for the app plus a 39 MB warm spare decoder, and 720p H.264 playback about 83 MB for the app plus 67 MB for the decoder.
-
-That is above the project's idle target of under 60 MB, which is not yet met.
-
-### Does Kinora use CPU when paused?
-
-No. Kinora measured 0% CPU on the home screen and while a 1080p video was paused, on the reference Linux laptop.
-
-When you pause, the app asks the audio device to suspend once the callback has faded to silence.
-
-### Which operating systems is Kinora available for?
-
-Kinora runs on Windows (x64), macOS (Apple Silicon) and Linux (x86_64).
-
-The performance numbers on this page come from Linux; Windows and macOS numbers are not published yet.
+Kinora uses the GPU to render video. The sandboxed worker uses software decoding, with hardware decoding available through the in-process debugging mode.
