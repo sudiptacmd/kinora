@@ -7,7 +7,9 @@ description = "Kinora peer-to-peer Watch Together sessions"
 
 [dependencies]
 blake3.workspace = true
+async-channel = "2"
 bytes.workspace = true
+crossbeam-channel.workspace = true
 iroh.workspace = true
 kinora-core.workspace = true
 postcard.workspace = true
@@ -18,3 +20,11 @@ tracing.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+kinora-media.workspace = true
+
+[features]
+default = []
+# Run the FFmpeg end-to-end test (needs FFmpeg dev libraries and the ffmpeg CLI).
+ffmpeg-tests = ["kinora-media/ffmpeg"]

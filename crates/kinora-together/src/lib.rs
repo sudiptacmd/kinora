@@ -1,42 +1,58 @@
 ﻿//! Peer-to-peer Watch Together sessions and a seekable remote media source.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
+pub mod bandwidth;
 mod cache;
 pub mod fingerprint;
 pub mod guest;
 pub mod host;
 pub mod protocol;
 mod runtime;
+pub mod service;
 mod session;
 pub mod sync;
 
-pub use guest::{GuestOptions, GuestSession, RemoteFile};
+pub use guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 pub use host::{HostEvent, HostSession, JoinApproval};
 pub use protocol::{FileIdentity, FileMeta, JoinMode, SocialMessage, Sync};
-pub use session::{ClockEstimate, NetworkMode, local_time_us};
+pub use service::{
+    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, PeerId, Pending, TogetherService,
+};
+pub use session::{ClockEstimate, NetworkMode, Route, local_time_us};
 pub use sync::{LocalPlayback, SyncAction, SyncController};
 
 /// An error from a Watch Together session.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A peer sent a malformed, oversized or unexpected message.
     #[error(transparent)]
     Protocol(#[from] protocol::ProtocolError),
+    /// A local I/O failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The iroh transport failed.
     #[error("iroh transport failed: {0}")]
     Transport(String),
+    /// The ticket could not be parsed.
     #[error("invalid Watch Together ticket")]
     InvalidTicket,
+    /// The host denied or did not answer the join request.
     #[error("the host declined the join request")]
     JoinRejected,
+    /// The named step took too long.
     #[error("{0} timed out")]
     Timeout(&'static str),
+    /// The session ended.
     #[error("session closed")]
     Closed,
+    /// Too many messages are waiting to be sent.
     #[error("outgoing message queue is full")]
     QueueFull,
+    /// The caller supplied unusable settings.
     #[error("invalid session configuration: {0}")]
     Configuration(&'static str),
+    /// A background task panicked or was cancelled.
     #[error(transparent)]
     Task(#[from] tokio::task::JoinError),
 }
