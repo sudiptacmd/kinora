@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 304 120">
-  <defs>
-    <radialGradient id="scrim">
-      <stop offset=".64" stop-color="#000"/>
-      <stop offset="1" stop-color="#000" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="304" height="120" fill="url(#scrim)"/>
-</svg>

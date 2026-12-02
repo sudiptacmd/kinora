@@ -19,7 +19,6 @@ pub struct Seek<'a> {
     /// Chapter start times; drawn as splits in the bar (empty = one continuous bar).
     pub chapters: &'a [Micros],
     pub duration: Micros,
-    pub mini: bool,
     pub keyboard: bool,
     /// A-B loop markers as fractions of the duration.
     pub markers: [Option<f32>; 2],
@@ -57,10 +56,7 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(
-            Length::Fill,
-            Length::Fixed(if self.mini { 18.0 } else { 16.0 }),
-        )
+        Size::new(Length::Fill, Length::Fixed(16.0))
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
@@ -164,11 +160,7 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
         let state = tree.state.downcast_ref::<State>();
         let active = cursor.is_over(bounds) || state.dragging;
         let height = if active { 5.0 } else { 3.0 };
-        let y = if self.mini {
-            bounds.y + bounds.height - height
-        } else {
-            bounds.center_y() - height / 2.0
-        };
+        let y = bounds.center_y() - height / 2.0;
         let fill = |renderer: &mut Renderer, bounds: Rectangle, color: Color, border: Border| {
             renderer.fill_quad(
                 renderer::Quad {
@@ -225,12 +217,8 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
             left_gap = right_gap;
         }
 
-        let mark_h = if self.mini { 10.0 } else { 12.0 };
-        let mark_y = if self.mini {
-            bounds.y + bounds.height - mark_h
-        } else {
-            bounds.center_y() - mark_h / 2.0
-        };
+        let mark_h = 12.0;
+        let mark_y = bounds.center_y() - mark_h / 2.0;
         if let [Some(a), Some(b)] = self.markers {
             let (x0, x1) = (bounds.x + a * bounds.width, bounds.x + b * bounds.width);
             fill(
@@ -263,11 +251,7 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
         if active {
             let x =
                 bounds.x + (played * bounds.width).clamp(6.0, (bounds.width - 6.0).max(6.0)) - 6.0;
-            let y = if self.mini {
-                bounds.y + bounds.height - 12.0
-            } else {
-                bounds.center_y() - 6.0
-            };
+            let y = bounds.center_y() - 6.0;
             fill(
                 renderer,
                 Rectangle {

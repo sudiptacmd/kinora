@@ -92,7 +92,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Design direction (round 3): few boxes/borders, gradient scrims instead of control cards, custom **Kinora Line** icon set
   (`docs/design/icons/`), polish benchmarks IINA / Netflix-YouTube / mpv+uosc. Approved comps: `docs/design/comps/*.png`
   (HTML sources there; render with `python docs/design/comps/build.py --render`).
-- **Always-on-top** toggle in every layout (pin, Ctrl/Cmd+T). **Mini layout = PiP** (borderless, hover controls, snap to corners).
+- **Always-on-top** toggle in every layout (pin, Ctrl/Cmd+T). **Mini layout = frameless, freely resizable window** (no OS decorations, hover controls with custom window buttons, full controls; owner clarified 2026-12-03 it is not a tiny PiP).
 - Subtitle search: **OpenSubtitles + SubDL official APIs only**; no scraping or piracy-branded sources in core (YTS-subs rejected).
 - Photos: pure-Rust decoders, super-fast open (embedded preview first, prefetch neighbours).
 - **Never add AI attribution** (no Co-Authored-By, no "Generated with ...") to commits or PRs.
@@ -164,3 +164,4 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   for local and URL playback, seek previews, and posters. The Linux worker uses Landlock and seccomp.
   The player validates frame slots before mapping them and offers Retry when the worker exits unexpectedly.
   See ARCHITECTURE §4 for platform policy and transport details.
+- 2026-12-03 (branch `mini-frameless`): Mini reworked from a 400x225 PiP into a frameless, freely resizable window (custom min/max/close + resize grips in `ui/frame.rs`, drag-to-move, own remembered geometry `mini_window`, full Cinema-style controls). Ctrl/Cmd+L cycles layouts in every view (listed in Settings, Shortcuts). Removed forced snap-to-corner and forced always-on-top. Verified by debug screenshots on Linux; interactive resize/drag not exercised on a real WM, Windows/macOS unverified.
