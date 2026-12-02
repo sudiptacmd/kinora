@@ -53,14 +53,15 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Linux main: 300 tests pass, clippy -D warnings clean.
 - Merged since: photo viewer (M1.5) and decoder sandbox (`kinora --decoderd`, Landlock+seccomp on Linux;
   Windows/macOS implemented but unverified; `KINORA_NO_SANDBOX=1` disables). Main: 319 tests pass, clippy clean.
-- Paused at usage limit (2026-12-02 evening):
-  - branch `together-ui` (worktree `.claude/worktrees/together-ui`): Watch Together UI wiring by a Sonnet agent,
-    stopped mid-work — inspect uncommitted changes there, finish, verify, merge.
-  - branch `perf` (worktree `.claude/worktrees/perf`, brief `docs/PERF.md`): Codex hit its limit (resets 9:39 PM);
-    check for partial changes, then rerun. Includes fixing +105 ms sandbox first-frame overhead (warm worker) and
-    480 ms photo fit-decode.
-- Remaining after that: packaging (AppImage/MSI/dmg), README/CHANGELOG, verify CI on GitHub, Windows build check,
-  live-test OpenSubtitles/SubDL with real keys, real-network Together test.
+- Merged 2026-12-02 night: Watch Together UI (host/guest panels, approve/deny, chat, reactions, quality chip;
+  loopback two-instance test passed; debug hooks KINORA_TOGETHER_LOOPBACK / KINORA_DEBUG_TOGETHER), packaging
+  (`packaging/` AppImage/tar.gz verified locally; MSI/zip and .app/dmg scripts untested), `release.yml`, README,
+  CHANGELOG, SECURITY, CONTRIBUTING, THIRD_PARTY_NOTICES, docs/RELEASING.md, version 1.0.0 (not tagged).
+  Sandbox fix: loader access() probes now get ENOSYS instead of killing the worker (verified with LD_LIBRARY_PATH).
+  Main: 327 tests pass, clippy clean. Together guest streams decode in-process (not sandboxed) — follow-up.
+- In flight: branch `perf` (worktree `.claude/worktrees/perf`, brief `docs/PERF.md`), Codex resumes from WIP commit.
+- Before tagging v1.0.0: push + green CI on GitHub, Windows/macOS package runs, live OpenSubtitles/SubDL test,
+  real-network Together test.
 
 ## 3. Decisions locked with the product owner
 - Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
