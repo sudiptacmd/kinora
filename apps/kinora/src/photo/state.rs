@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, key::Named};
+
+use crate::keymap::Action;
 use iced::widget::image::Handle;
 use iced::{Size, Subscription, Task};
 use kinora_image::{
@@ -774,7 +776,7 @@ impl App {
         Task::none()
     }
 
-    pub(crate) fn photo_key(&mut self, key: &Key, mods: Modifiers) -> Option<Task<Message>> {
+    pub(crate) fn photo_key(&mut self, key: &Key, action: Option<Action>) -> Option<Task<Message>> {
         if self.view != View::Photo || self.settings_open {
             return None;
         }
@@ -785,40 +787,24 @@ impl App {
                 _ => Task::none(),
             });
         }
-        let msg = match key.as_ref() {
-            Key::Named(Named::Space) => Msg::SlideshowToggle,
-            Key::Named(Named::Delete) => Msg::AskTrash,
-            Key::Named(Named::ArrowLeft | Named::PageUp) => return Some(self.photo_nav(false)),
-            Key::Named(Named::ArrowRight | Named::PageDown) => return Some(self.photo_nav(true)),
-            Key::Named(Named::Home) => return Some(self.photo_jump(0)),
-            Key::Named(Named::End) => {
+        let msg = match action? {
+            Action::PhotoSlideshow => Msg::SlideshowToggle,
+            Action::PhotoTrash => Msg::AskTrash,
+            Action::PhotoPrev => return Some(self.photo_nav(false)),
+            Action::PhotoNext => return Some(self.photo_nav(true)),
+            Action::PhotoFirst => return Some(self.photo_jump(0)),
+            Action::PhotoLast => {
                 return Some(self.photo_jump(self.ph.paths.len().saturating_sub(1)));
             }
-            Key::Character(c) => {
-                let c = c.to_ascii_lowercase();
-                if mods.command() {
-                    if c == "c" {
-                        Msg::CopyImage
-                    } else {
-                        return None;
-                    }
-                } else if mods.alt() {
-                    return None;
-                } else {
-                    match c.as_str() {
-                        "0" => Msg::Fit,
-                        "1" => Msg::Actual,
-                        "z" => Msg::Cycle,
-                        "r" => Msg::Rotate(!mods.shift()),
-                        "i" => Msg::InfoToggle,
-                        "+" | "=" => Msg::ZoomStep(1.25),
-                        "-" | "_" => Msg::ZoomStep(0.8),
-                        "n" => return Some(self.photo_nav(true)),
-                        "p" => return Some(self.photo_nav(false)),
-                        _ => return None,
-                    }
-                }
-            }
+            Action::PhotoFit => Msg::Fit,
+            Action::PhotoActual => Msg::Actual,
+            Action::PhotoCycleZoom => Msg::Cycle,
+            Action::PhotoRotateCw => Msg::Rotate(true),
+            Action::PhotoRotateCcw => Msg::Rotate(false),
+            Action::PhotoInfo => Msg::InfoToggle,
+            Action::PhotoZoomIn => Msg::ZoomStep(1.25),
+            Action::PhotoZoomOut => Msg::ZoomStep(0.8),
+            Action::PhotoCopy => Msg::CopyImage,
             _ => return None,
         };
         Some(self.update_photo(msg))

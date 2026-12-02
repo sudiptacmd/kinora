@@ -1,6 +1,7 @@
 //! Shared shell, Home and component styling.
 
 mod extra;
+pub(crate) mod keybinds;
 mod photo;
 mod player;
 mod settings;
@@ -16,6 +17,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::{App, Message, View, fmt_time};
 use crate::icons::{self, Icon};
+use crate::keymap::Action;
 use crate::style::{self, BOLD, SEMIBOLD, Tokens};
 
 type El<'a> = Element<'a, Message>;
@@ -31,7 +33,12 @@ fn space() -> Space {
     Space::new()
 }
 
-fn with_tip<'a>(t: Tokens, child: El<'a>, label: &'a str, position: tooltip::Position) -> El<'a> {
+fn with_tip<'a>(
+    t: Tokens,
+    child: El<'a>,
+    label: impl text::IntoFragment<'a>,
+    position: tooltip::Position,
+) -> El<'a> {
     tooltip(
         child,
         container(txt(label, t.sm, t.text))
@@ -43,14 +50,20 @@ fn with_tip<'a>(t: Tokens, child: El<'a>, label: &'a str, position: tooltip::Pos
     .into()
 }
 
-fn ibtn<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message, active: bool) -> El<'a> {
+fn ibtn<'a>(
+    t: Tokens,
+    icon: Icon,
+    label: impl text::IntoFragment<'a>,
+    msg: Message,
+    active: bool,
+) -> El<'a> {
     icon_button(t, icon, label, Some(msg), active, tooltip::Position::Top)
 }
 
 fn icon_button<'a>(
     t: Tokens,
     icon: Icon,
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     message: Option<Message>,
     active: bool,
     position: tooltip::Position,
@@ -91,11 +104,15 @@ fn pin_icon(pinned: bool) -> Icon {
     if pinned { Icon::Pinned } else { Icon::Pin }
 }
 
-fn pin_tip(pinned: bool) -> &'static str {
-    if pinned {
-        "Always on top: on"
-    } else {
-        "Always on top"
+impl App {
+    /// `Always on top (Ctrl+T)`, with whatever key the user has bound.
+    fn pin_tip(&self, pinned: bool) -> String {
+        let text = if pinned {
+            "Always on top: on"
+        } else {
+            "Always on top"
+        };
+        self.keymap.tip(text, Action::AlwaysOnTop)
     }
 }
 
@@ -239,7 +256,7 @@ impl App {
                 .push(txt(chapter, t.sm, t.muted).wrapping(text::Wrapping::None));
         }
         let label = container(label).width(Length::Fill).clip(true);
-        let down = |icon, tip, message, active| {
+        let down = |icon, tip: String, message, active| {
             icon_button(
                 t,
                 icon,
@@ -257,14 +274,14 @@ impl App {
         if self.settings_open {
             controls = controls.push(down(
                 Icon::Close,
-                "Close settings",
+                "Close settings".into(),
                 Message::OpenSettings(false),
                 false,
             ));
         } else {
             controls = controls.push(down(
                 pin_icon(pinned),
-                pin_tip(pinned),
+                self.pin_tip(pinned),
                 Message::TogglePin,
                 pinned,
             ));
@@ -272,16 +289,31 @@ impl App {
                 controls = controls
                     .push(down(
                         Icon::Minimize,
-                        "Minimize",
+                        "Minimize".into(),
                         Message::WinMinimize,
                         false,
                     ))
                     .push(if self.maximized {
-                        down(Icon::Restore, "Restore window", Message::WinMaximize, false)
+                        down(
+                            Icon::Restore,
+                            "Restore window".into(),
+                            Message::WinMaximize,
+                            false,
+                        )
                     } else {
-                        down(Icon::Maximize, "Maximize", Message::WinMaximize, false)
+                        down(
+                            Icon::Maximize,
+                            "Maximize".into(),
+                            Message::WinMaximize,
+                            false,
+                        )
                     })
-                    .push(down(Icon::Close, "Close window", Message::WinClose, false));
+                    .push(down(
+                        Icon::Close,
+                        "Close window".into(),
+                        Message::WinClose,
+                        false,
+                    ));
             }
         }
         let bar = container(row![label, controls].spacing(16).align_y(Alignment::Center))

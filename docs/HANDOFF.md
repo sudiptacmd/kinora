@@ -164,3 +164,6 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   for local and URL playback, seek previews, and posters. The Linux worker uses Landlock and seccomp.
   The player validates frame slots before mapping them and offers Retry when the worker exits unexpectedly.
   See ARCHITECTURE §4 for platform policy and transport details.
+- 2026-12-03 (keybinds) — Editable shortcuts: `keymap.rs` (Action enum, scopes Global/Player/Photo, defaults, parse/format, overrides,
+  conflicts), `ui/keybinds.rs` (Settings, Keyboard shortcuts editor + recorder), `[keybinds]` in config.toml, tooltips use current keys.
+  `CycleLayout` (Primary+L) is bound but a no-op until the layout cycler lands: hook it up in `App::key` (`Action::CycleLayout`).

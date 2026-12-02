@@ -7,6 +7,7 @@ use kinora_core::{TrackInfo, TrackKind};
 use super::{El, ibtn, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::Icon;
+use crate::keymap::Action;
 use crate::style::{self, BOLD, Tokens};
 use crate::subs::{self, AUDIO_DELAY_STEP, SUB_DELAY_STEP, Selection, SubMsg, track_label};
 
@@ -56,8 +57,8 @@ fn delay_row<'a>(
     t: Tokens,
     label: &'static str,
     value: String,
-    earlier: (&'static str, Message),
-    later: (&'static str, Message),
+    earlier: (String, Message),
+    later: (String, Message),
     reset: Message,
 ) -> El<'a> {
     row![
@@ -176,8 +177,14 @@ impl App {
                 t,
                 "Delay",
                 subs::delay_label(self.subs.delay),
-                ("Earlier (Z)", sub(SubMsg::Delay(-SUB_DELAY_STEP))),
-                ("Later (X)", sub(SubMsg::Delay(SUB_DELAY_STEP))),
+                (
+                    self.keymap.tip("Earlier", Action::SubDelayDown),
+                    sub(SubMsg::Delay(-SUB_DELAY_STEP)),
+                ),
+                (
+                    self.keymap.tip("Later", Action::SubDelayUp),
+                    sub(SubMsg::Delay(SUB_DELAY_STEP)),
+                ),
                 sub(SubMsg::ResetDelay),
             ))
             .push(space().height(4))
@@ -220,8 +227,14 @@ impl App {
             t,
             "Audio delay",
             subs::delay_label(self.subs.audio_delay),
-            ("Earlier (-)", sub(SubMsg::AudioDelay(-AUDIO_DELAY_STEP))),
-            ("Later (=)", sub(SubMsg::AudioDelay(AUDIO_DELAY_STEP))),
+            (
+                self.keymap.tip("Earlier", Action::AudioDelayDown),
+                sub(SubMsg::AudioDelay(-AUDIO_DELAY_STEP)),
+            ),
+            (
+                self.keymap.tip("Later", Action::AudioDelayUp),
+                sub(SubMsg::AudioDelay(AUDIO_DELAY_STEP)),
+            ),
             sub(SubMsg::ResetAudioDelay),
         ));
         let video = self.tracks_of(TrackKind::Video);

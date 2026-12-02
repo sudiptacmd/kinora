@@ -38,7 +38,7 @@ impl App {
         let content = match self.tab {
             Tab::Appearance => self.appearance_tab(t),
             Tab::Playback => self.playback_tab(t),
-            Tab::Shortcuts => self.shortcuts_tab(t),
+            Tab::Shortcuts => self.keybinds_tab(t),
             Tab::Subtitles => self.subtitles_tab(t),
             Tab::Together => settings_section(
                 t,
@@ -211,64 +211,6 @@ impl App {
         ]
         .spacing(16)
         .into()
-    }
-
-    fn shortcuts_tab(&self, t: Tokens) -> El<'_> {
-        let mut keys = column![txt("Keyboard shortcuts", t.xl, t.text).font(BOLD)].spacing(12);
-        for (key, description) in [
-            ("Space", "Play or pause"),
-            ("Left / Right", "Seek 5 seconds, or 60 with Shift"),
-            ("Up / Down", "Volume"),
-            ("F", "Full screen"),
-            ("Esc", "Close the open panel or exit full screen"),
-            ("M", "Mute"),
-            (", / .", "Step one frame back or forward"),
-            ("[ / ]", "Slower or faster by 0.1x"),
-            ("\\", "Reset speed to 1x"),
-            ("- / =", "Audio delay -50 or +50 ms"),
-            ("Z / X", "Subtitle delay -100 or +100 ms"),
-            ("V", "Cycle subtitle tracks"),
-            ("B", "Cycle audio tracks"),
-            (
-                "N / P, PgDn / PgUp",
-                "Next or previous item in the playlist",
-            ),
-            (
-                "Ctrl+Left / Right, Shift+PgUp / PgDn",
-                "Previous or next chapter",
-            ),
-            ("L", "Set loop start, then loop end, then clear"),
-            ("S", "Save a screenshot to Pictures/Kinora"),
-            (
-                if cfg!(target_os = "macos") {
-                    "Cmd+U"
-                } else {
-                    "Ctrl+U"
-                },
-                "Open a network URL",
-            ),
-            (
-                if cfg!(target_os = "macos") {
-                    "Cmd+T"
-                } else {
-                    "Ctrl+T"
-                },
-                "Always on top",
-            ),
-            (
-                "Double-click",
-                "Full screen, or back to full player in Mini",
-            ),
-        ] {
-            keys = keys.push(
-                row![
-                    txt(key, t.md, t.text).width(Length::Fixed(260.0)),
-                    txt(description, t.md, t.muted)
-                ]
-                .spacing(12),
-            );
-        }
-        keys.into()
     }
 }
 

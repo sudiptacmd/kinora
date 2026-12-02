@@ -6,6 +6,11 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Customizable keyboard shortcuts: Settings, Keyboard shortcuts lists every action by category with a search box,
+  records new keys, detects conflicts, and resets one or all to the defaults. Only changes are stored in `config.toml`;
+  tooltips show the current key.
+
 ## [1.0.0] - Unreleased
 
 First stable release.

@@ -24,6 +24,7 @@ use self::online::{Downloaded, Keys, SearchOutcome, SearchParams};
 use self::render::{AssContext, RenderCue, cue_to_render, decode_event};
 use crate::app::{App, Menu, Message, View};
 use crate::config::Config;
+use crate::keymap::Action;
 
 /// Subtitle delay step of the Z / X keys.
 pub const SUB_DELAY_STEP: Micros = 100_000;
@@ -689,6 +690,9 @@ impl App {
                     self.tab = crate::app::Tab::Subtitles;
                     self.settings_open = true;
                 }
+                "settings_tab" | "kb_filter" | "kb_record" | "kb_press" => {
+                    self.debug_keybinds(name, value)
+                }
                 _ => {}
             }
         }
@@ -866,58 +870,45 @@ impl App {
         all
     }
 
-    /// Keyboard shortcuts of this module. Returns `None` when the key is not ours.
-    pub fn subs_key(
-        &mut self,
-        key: &iced::keyboard::Key,
-        mods: iced::keyboard::Modifiers,
-    ) -> Option<Task<Message>> {
-        use iced::keyboard::Key;
-        if self.view != View::Player
-            || self.settings_open
-            || mods.command()
-            || mods.alt()
-            || self.subs.search.open
-        {
+    /// Keyboard shortcuts of this module. Returns `None` when the action is not ours.
+    pub fn subs_key(&mut self, action: Option<Action>) -> Option<Task<Message>> {
+        if self.view != View::Player || self.settings_open || self.subs.search.open {
             return None;
         }
-        let Key::Character(c) = key.as_ref() else {
-            return None;
-        };
-        let task = match c {
-            "[" => {
+        let task = match action? {
+            Action::SpeedDown => {
                 self.set_speed(crate::speed::step(self.rate, -crate::speed::NUDGE));
                 Task::none()
             }
-            "]" => {
+            Action::SpeedUp => {
                 self.set_speed(crate::speed::step(self.rate, crate::speed::NUDGE));
                 Task::none()
             }
-            "\\" => {
+            Action::SpeedReset => {
                 self.set_speed(1.0);
                 Task::none()
             }
-            "-" | "_" => {
+            Action::AudioDelayDown => {
                 self.nudge_audio_delay(-AUDIO_DELAY_STEP);
                 Task::none()
             }
-            "=" | "+" => {
+            Action::AudioDelayUp => {
                 self.nudge_audio_delay(AUDIO_DELAY_STEP);
                 Task::none()
             }
-            "z" | "Z" => {
+            Action::SubDelayDown => {
                 self.nudge_subtitle_delay(-SUB_DELAY_STEP);
                 Task::none()
             }
-            "x" | "X" => {
+            Action::SubDelayUp => {
                 self.nudge_subtitle_delay(SUB_DELAY_STEP);
                 Task::none()
             }
-            "v" | "V" => {
+            Action::SubTrackNext => {
                 let next = cycle_selection(self.subs.selection, &self.subtitle_cycle_list());
                 self.select_subtitle(next, true)
             }
-            "b" | "B" => {
+            Action::AudioTrackNext => {
                 let audio = self.embedded_tracks(TrackKind::Audio);
                 if audio.len() > 1 {
                     let i = audio
