@@ -1,5 +1,6 @@
 //! Shared shell, Home and component styling.
 
+mod extra;
 mod photo;
 mod player;
 mod settings;
@@ -103,6 +104,7 @@ impl App {
                 .padding(Padding { top: HEADER_H + 8.0, right: 16.0, ..Padding::ZERO }),
             );
         }
+        layers = self.extra_layers(t, layers);
         layers.into()
     }
 
@@ -164,7 +166,7 @@ impl App {
                 .padding([0, 16]).height(t.ctl_h).style(style::primary(t)).on_press(Message::PickFile),
             space().height(8),
             row![
-                action(t, Icon::Url, "Open URL", Message::Toast("Network streams arrive in a later release.".into())),
+                action(t, Icon::Url, "Open URL", Message::Extra(crate::app::ExtraMsg::ShowUrl)),
                 action(t, Icon::Together, "Join a room", Message::ToggleTogether),
             ].spacing(8),
         ].align_x(Alignment::Center);

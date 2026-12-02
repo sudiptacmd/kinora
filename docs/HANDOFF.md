@@ -85,3 +85,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - 2026-12-02 (Linux setup) — Enabled development on CachyOS: installed rustup/stable, made
   `rust-toolchain.toml` host-agnostic and target-scoped `.cargo/config.toml` env, documented Arch deps.
   `cargo build --workspace` OK; `cargo test --workspace` 72 passed / 0 failed / 2 ignored.
+- 2026-12-02 (Wave 2B) — Queue/folder playback + m3u, per-file resume, poster generation, seek thumbnails (worker thread),
+  chapter keys, frame step via pipeline, A-B loop, screenshots, open-URL dialog, buffering badge. New modules: `playlist.rs`,
+  `resume.rs`, `thumbs.rs`, `abloop.rs`, `capture.rs`, `urls.rs`, `bg.rs`, `app/extra.rs`, `ui/extra.rs`.
+  Shortcuts: N/P or PgDn/PgUp item; Ctrl+Left/Right or Shift+PgUp/PgDn chapter; `,`/`.` frame step; L A-B loop; S screenshot; Ctrl+U open URL.

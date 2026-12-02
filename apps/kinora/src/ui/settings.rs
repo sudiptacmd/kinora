@@ -134,10 +134,15 @@ impl App {
             ("Esc", "Close the open panel or exit full screen"),
             ("M", "Mute"),
             (", / .", "Step one frame back or forward"),
+            ("N / P, PgDn / PgUp", "Next or previous item in the playlist"),
+            ("Ctrl+Left / Right, Shift+PgUp / PgDn", "Previous or next chapter"),
+            ("L", "Set loop start, then loop end, then clear"),
+            ("S", "Save a screenshot to Pictures/Kinora"),
+            (if cfg!(target_os = "macos") { "Cmd+U" } else { "Ctrl+U" }, "Open a network URL"),
             (if cfg!(target_os = "macos") { "Cmd+T" } else { "Ctrl+T" }, "Always on top"),
             ("Double-click", "Full screen, or back to full player in Mini"),
         ] {
-            keys = keys.push(row![txt(key, t.md, t.text).width(144), txt(description, t.md, t.muted)].spacing(12));
+            keys = keys.push(row![txt(key, t.md, t.text).width(Length::Fixed(260.0)), txt(description, t.md, t.muted)].spacing(12));
         }
         keys.into()
     }

@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use iced::widget::{button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, text_input, tooltip};
-use iced::{Alignment, Length, Padding};
+use iced::{Alignment, Color, Length, Padding};
 use kinora_core::{Micros, TrackKind};
 use kinora_render::{Scaling, widget::{VideoPrimitive, VideoProgram}};
 use kinora_theme::{Side, TitleBar};
 
 use super::{El, PANEL_W, action, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
-use crate::app::{App, Menu, Message, Tab, fmt_time};
+use crate::app::{App, ExtraMsg, Menu, Message, Tab, fmt_time};
 use crate::engine::FrameFeed;
 use crate::icons::{self, Icon};
 use crate::seek::Seek;
@@ -124,6 +124,7 @@ impl App {
         Seek {
             t, pos: position, buffered: (self.buffered as f64 / duration) as f32,
             chapters: &self.chapter_starts, duration: self.duration(), mini, keyboard: self.menu == Menu::None,
+            markers: self.ex.ab.fractions(self.duration()),
         }.into()
     }
 
@@ -135,12 +136,17 @@ impl App {
         let hover = self.hover_seek.or_else(|| self.seek_focus.then_some(self.position as f32 / duration as f32))?;
         let at = (hover as f64 * duration as f64) as Micros;
         let x = inset + (width - 2.0 * inset) * hover;
-        let max_width = 160.0_f32.min(width - 16.0);
+        let max_width = if self.ex.thumbs.shown().is_some() && self.ex.thumbs.enabled() { 192.0_f32 } else { 160.0_f32 }.min(width - 16.0);
         let left = (x - max_width / 2.0).clamp(8.0, width - max_width - 8.0);
-        let mut label = row![txt(fmt_time(at), t.xs, t.text).font(BOLD)].spacing(8);
+        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(BOLD)].spacing(2).align_x(Alignment::Center);
         if let Some(chapter) = self.chapter(at) {
-            label = label.push(txt(chapter, t.xs, t.muted));
+            label = label.push(txt(chapter, t.xs, t.muted).wrapping(text::Wrapping::None));
         }
+        let mut body = column![].spacing(6).align_x(Alignment::Center).width(Length::Fill);
+        if let Some(thumb) = self.ex.thumbs.shown().filter(|_| self.ex.thumbs.enabled()) {
+            body = body.push(iced::widget::image(thumb.clone()).width(max_width - 16.0).border_radius(t.r_sm));
+        }
+        let label = body.push(label);
         let tip = container(label).width(max_width).padding([6, 8]).clip(true).style(style::fill(t.surface, t.r_sm));
         Some(container(tip).height(Length::Fill).align_y(Alignment::End)
             .padding(Padding { left, bottom, ..Padding::ZERO }).into())
@@ -217,7 +223,10 @@ impl App {
                     .push(main(Icon::Subtitles, "Subtitles", "Off", Menu::Subtitles))
                     .push(main(Icon::AudioTrack, "Audio track", audio, Menu::Audio))
                     .push(main(Icon::Chapters, "Chapters", self.chapter(self.position).unwrap_or(""), Menu::Chapters))
-                    .push(main(Icon::VolumeHigh, "Volume", "", Menu::Volume));
+                    .push(main(Icon::VolumeHigh, "Volume", "", Menu::Volume))
+                    .push(menu_row(t, Some(Icon::Camera), "Screenshot (S)", "", false, false, Message::Extra(ExtraMsg::Screenshot)))
+                    .push(menu_row(t, Some(Icon::Loop), "A-B loop (L)", ab_label(&self.ex.ab), false, self.ex.ab.a.is_some(), Message::Extra(ExtraMsg::AbLoop)))
+                    .push(menu_row(t, Some(Icon::Url), "Open URL (Ctrl+U)", "", false, false, Message::Extra(ExtraMsg::ShowUrl)));
                 if width < 720.0 {
                     items = items
                         .push(menu_row(t, Some(Icon::Playlist), "Playlist", "", false, self.sidebar_open, Message::ToggleSidebar))
@@ -343,12 +352,17 @@ impl App {
             if current {
                 label = label.push(txt("Now playing", t.xs, t.muted));
             }
-            list = list.push(button(row![
+            let item = button(row![
                 media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
                 container(label).width(Length::Fill).clip(true),
                 txt(if duration > 0 { fmt_time(duration) } else { String::new() }, t.sm, t.muted),
             ].spacing(12).align_y(Alignment::Center)).padding(0).height(62).width(Length::Fill)
-                .style(style::ghost(t)).on_press(Message::QueuePlay(index)));
+                .style(style::ghost(t)).on_press(Message::QueuePlay(index));
+            let row_style = if current { style::fill(style::alpha(t.accent, 0.14), t.r_sm) } else { style::fill(Color::TRANSPARENT, t.r_sm) };
+            list = list.push(container(row![
+                item,
+                ibtn(t, Icon::Close, "Remove from playlist", Message::Extra(ExtraMsg::QueueRemove(index)), false),
+            ].align_y(Alignment::Center)).style(row_style));
         }
         let count = self.queue.len();
         container(column![
@@ -456,6 +470,14 @@ fn avatar_row<'a>(t: Tokens, initials: &'a str, name: &'a str, role: &'a str) ->
         space().width(Length::Fill),
         txt(role, t.xs, t.muted),
     ].align_y(Alignment::Center).spacing(8).into()
+}
+
+fn ab_label(ab: &crate::abloop::AbLoop) -> String {
+    match (ab.a, ab.b) {
+        (Some(a), Some(b)) => format!("{} - {}", fmt_time(a), fmt_time(b)),
+        (Some(a), None) => format!("A {}", fmt_time(a)),
+        _ => "Off".into(),
+    }
 }
 
 fn rate_label(rate: f64) -> &'static str {
