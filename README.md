@@ -57,9 +57,12 @@ take over your machine.
   Mini player (Picture-in-Picture) that snaps to screen corners.
 - Always-on-top toggle in every layout.
 
-**Watch Together** (engine complete, user interface still being wired in)
-- Share a movie from your disk with a friend; they stream only the parts they watch over an end-to-end
-  encrypted peer-to-peer connection (iroh) and playback stays in sync. See [docs/PRD.md](docs/PRD.md) section 5.
+**Watch Together**
+- Start a room from the people icon, copy the invite and send it to a friend; they paste it (Home → Join a room)
+  and stream only the parts they watch over an end-to-end encrypted peer-to-peer connection (iroh). If they already
+  have the same file, only playback is synced.
+- You approve every join. The host controls playback; guests stay in sync automatically (drift correction by small
+  rate nudges, re-seek on large drift). Chat, emoji reactions and a connection-quality indicator.
 
 ## Install
 

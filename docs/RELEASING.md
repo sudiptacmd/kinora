@@ -37,10 +37,3 @@ BtbN release in the workflow.
   3. `xcrun stapler staple target/dist/Kinora-*.dmg`
   Without this the app is ad-hoc signed and users must right-click, Open on first launch.
 - **Linux:** AppImages are unsigned; the release checksums and attestations are the verification path.
-
-## Known issue to resolve before tagging
-The Linux decoder worker's seccomp profile for local files (`crates/kinora-media/src/remote/policy.rs`) does not allow
-`access(2)`. When the loader search path is non-empty (an RPATH/RUNPATH such as the `$ORIGIN/../lib` the AppImage and
-tar.gz use, or any user-set `LD_LIBRARY_PATH`) something in the worker calls `access`, the kernel kills it (audit
-`syscall=21`, thread `decoder-control`) and playback fails with "The decoder stopped unexpectedly". Until the policy
-returns an errno for `access` (as it does for the CPU-probe `openat`), the AppImage only plays with `KINORA_NO_SANDBOX=1`.
