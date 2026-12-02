@@ -78,9 +78,6 @@ impl App {
                 layers = layers.push(menu);
             }
         }
-        if let Some(layer) = self.together_layer(width) {
-            layers = layers.push(layer);
-        }
         if let Some(panel) = self.subtitle_search_panel(t) {
             layers = layers.push(panel);
         }

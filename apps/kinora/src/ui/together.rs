@@ -1,7 +1,5 @@
 //! Watch Together side panel and the reactions that float over the video.
 
-use std::time::Instant;
-
 use iced::widget::{button, column, container, row, scrollable, text_input, tooltip};
 use iced::{Alignment, Length, Padding};
 
@@ -217,25 +215,18 @@ impl App {
         chat.into()
     }
 
-    /// Reactions drifting up over the video.
-    pub(super) fn together_layer(&self, video_width: f32) -> Option<El<'_>> {
-        let room = &self.tg.room;
-        if room.reactions.is_empty() {
-            return None;
-        }
-        let now: Instant = self.now;
+    /// Reactions drifting up over the video. Positions are whole pixels: text at a fractional
+    /// vertical offset is not drawn by the renderer.
+    pub(super) fn together_layers(&self, video_width: f32) -> Vec<El<'_>> {
         let span = (video_width - 120.0).max(0.0);
-        let mut layers = iced::widget::stack![];
-        for reaction in &room.reactions {
-            let age = now.saturating_duration_since(reaction.born).as_secs_f32() / room::REACTION_LIFE.as_secs_f32();
+        let height = self.win_size.height;
+        self.tg.room.reactions.iter().map(|reaction| {
+            let age = self.now.saturating_duration_since(reaction.born).as_secs_f32() / room::REACTION_LIFE.as_secs_f32();
             let p = age.clamp(0.0, 1.0);
             let color = style::alpha(self.tokens.text, 1.0 - p.powi(3));
-            layers = layers.push(
-                container(txt(reaction.emoji.as_str(), 38.0, color))
-                    .width(Length::Fill).height(Length::Fill).align_bottom(Length::Fill)
-                    .padding(Padding { left: 40.0 + reaction.lane * span, bottom: 110.0 + p * 240.0, ..Padding::ZERO }),
-            );
-        }
-        Some(layers.width(Length::Fill).height(Length::Fill).into())
+            let left = (40.0 + reaction.lane * span).round();
+            let top = (height - 150.0 - p * 240.0).max(0.0).round();
+            container(txt(reaction.emoji.as_str(), 34.0, color)).padding(Padding { left, top, ..Padding::ZERO }).into()
+        }).collect()
     }
 }

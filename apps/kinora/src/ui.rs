@@ -108,6 +108,11 @@ impl App {
                 .padding(Padding { top: HEADER_H + 8.0, right: 16.0, ..Padding::ZERO }),
             );
         }
+        if self.view == View::Player && !self.settings_open {
+            for layer in self.together_layers(self.win_size.width - PANEL_W) {
+                layers = layers.push(layer);
+            }
+        }
         layers = self.extra_layers(t, layers);
         layers = self.photo_layers(t, layers);
         layers.into()

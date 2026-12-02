@@ -70,6 +70,9 @@ struct DebugPlan {
     join: Option<String>,
     chat: Option<String>,
     chat_sent: bool,
+    /// Send a reaction once playback reaches this position (seconds), so a screenshot catches it floating.
+    react_at: Option<f64>,
+    picker: bool,
 }
 
 pub struct State {
@@ -151,7 +154,12 @@ impl State {
 
 #[cfg(debug_assertions)]
 fn debug_plan() -> DebugPlan {
-    let mut plan = DebugPlan { chat: std::env::var("KINORA_DEBUG_CHAT").ok(), ..DebugPlan::default() };
+    let mut plan = DebugPlan {
+        chat: std::env::var("KINORA_DEBUG_CHAT").ok(),
+        react_at: std::env::var("KINORA_DEBUG_REACT_AT").ok().and_then(|v| v.parse().ok()),
+        picker: std::env::var_os("KINORA_DEBUG_PICKER").is_some(),
+        ..DebugPlan::default()
+    };
     match std::env::var("KINORA_DEBUG_TOGETHER").ok().as_deref() {
         Some("host") => plan.host = true,
         Some(other) => plan.join = other.strip_prefix("join:").map(|t| t.trim().to_owned()),
@@ -322,6 +330,7 @@ impl App {
             return Task::none();
         }
         self.tg.room.prune(self.now);
+        self.debug_chat();
         if self.tg.room.hosting() {
             self.host_publish(false);
         }
@@ -754,7 +763,14 @@ impl App {
                 self.tg.debug.chat_sent = true;
                 self.chat_input = text;
                 self.send_chat();
+            }
+            if let Some(at) = self.tg.debug.react_at
+                && connected
+                && self.position as f64 >= at * 1e6
+            {
+                self.tg.debug.react_at = None;
                 self.send_reaction(5);
+                self.tg.picker = self.tg.debug.picker;
             }
         }
     }
