@@ -46,13 +46,15 @@ fn guest_decodes_video_frames_from_the_remote_reader() {
     let pipeline = Pipeline::start(source, AudioTarget::default()).unwrap();
     assert_eq!(pipeline.info().width, 320);
     let mut frames = 0;
-    while pipeline
-        .recv_video_timeout(Duration::from_secs(10))
-        .is_some()
-    {
-        frames += 1;
-        if frames >= 50 {
-            break;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while frames < 50 && std::time::Instant::now() < deadline {
+        // Audio must be drained too, or the demuxer backs up behind it.
+        while pipeline.recv_audio_timeout(Duration::ZERO).is_some() {}
+        if pipeline
+            .recv_video_timeout(Duration::from_millis(100))
+            .is_some()
+        {
+            frames += 1;
         }
     }
     assert!(frames >= 50, "decoded only {frames} frames");
