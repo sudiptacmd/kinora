@@ -42,6 +42,7 @@ pub fn file_name(title: &str, at: Micros) -> String {
 }
 
 /// `XDG_PICTURES_DIR` from the text of `user-dirs.dirs`.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub fn parse_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
     text.lines().find_map(|line| {
         let value = line
