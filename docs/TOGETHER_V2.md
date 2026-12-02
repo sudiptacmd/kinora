@@ -380,6 +380,44 @@ HDR is tone-mapped by the host. Guests lose local seeking/tracks while capped (U
 ~1-2 s. Host load: 1 extra decode + 1 encode (est. 15-35% of one core with HW assist at 1080p->720p; to be measured in W5). Fallback: on any error the room
 reverts to Original with a toast. Sync-only guests (own the file) ignore the cap. The chunks use the QoS class "movie". This item can slip to 0.2.1 without blocking W1-W4/W6 (D8).
 
+### 8.2 Owner revision 2026-12-03: per-viewer quality is a MUST for 0.2.0-beta
+
+Owner: *"quality change is important as the viewer may have a slower internet in which case I'd like the viewer to
+enjoy in lower quality."* This overrides D8 ("Experimental, may slip"): the movie quality ladder ships in 0.2.0-beta.
+
+* **Who chooses:** each **viewer** picks their own quality from the player's quality chip: **Auto** (default) /
+  Original / 1080p / 720p / 480p / 360p (tiers above the source resolution are hidden). The host can additionally set
+  a room-wide **maximum** (e.g. cap everyone at 720p to protect the host's upload) and sees each viewer's tier in the roster.
+* **Auto:** guest-side ABR from measured goodput + buffer level (start at the highest tier whose bitrate is < 70 % of
+  measured goodput; step down after 2 s of buffer < 3 s; step up after 20 s of healthy buffer, at most one tier per
+  step, never above the host cap). Original is used when goodput comfortably exceeds the file's bitrate, so fast
+  links keep today's zero-transcode path with full local seek/tracks.
+* **How (extends TL):** the host runs **one transcode session per tier in use** (not per viewer), shared by all
+  viewers on that tier, following host playback; at most **2 concurrent transcoded tiers** (configurable), further
+  requests snap to the nearest active tier. Bitrate ladder (H.264 / VP9): 1080p 5 / 3.5 Mbps, 720p 2.8 / 1.8,
+  480p 1.2 / 0.8, 360p 0.7 / 0.45 Mbps; audio Opus 128 kbps stereo.
+* **Encoders:** HW first (as TL). **Software fallback is required** so it works on every host: libvpx **VP9 realtime**
+  (`-deadline realtime -cpu-used 8 -row-mt 1`, LGPL-safe, BSD) for 360p/480p always, 720p only when a 3 s trial
+  encode runs >= 1.3x realtime on the host; otherwise that tier is greyed with the reason. Probe once per session.
+* **Switching:** tier switches happen at the next keyframe (2 s GOP) without a visible stall: the guest keeps playing
+  the old tier's buffer while the new tier's first segment arrives; sync anchor unchanged.
+* **UX:** quality chip shows the active tier ("Auto · 480p"); a toast when Auto steps down ("Lower quality to keep
+  playing smoothly"); the host roster shows a small tier badge per viewer; room settings have "Max quality for guests".
+* **Tests:** ABR state machine unit tests with synthetic throughput traces; loopback test with a token-bucket
+  throttled link (e.g. 1 Mbps) proving playback continues at 360p/480p with no stall > 500 ms after the first switch;
+  CPU budget measured for 2 concurrent tiers (HW and SW) on the dev laptop.
+* **Wave:** W5 is promoted from optional to required for the beta; it starts as soon as W1 (protocol) merges.
+
+### 8.3 Owner revision 2026-12-03: device selection
+
+Owner: *"User should be able to select mic and audio source."* Required in 0.2.0-beta, app-wide (not only in rooms):
+* Settings → Audio: **Output device** (default "System default", follows OS default changes) and **Microphone**
+  (input device) with a live level meter and "Test mic" loopback (hear yourself for 5 s, AEC off).
+* In a room, the mic button's caret opens the same two pickers plus camera; hot-swap without leaving the room;
+  device unplug falls back to system default with a toast. Choices persist in config by device name (+ stable id where
+  the platform provides one).
+* Owned by W2 (`kinora-audio` output device selection + input enumeration) with UI hooks in W4.
+
 ## 9. UI/UX spec
 
 Design language (docs/design/DESIGN.md): few boxes, gradient scrims instead of cards, Manrope, Kinora Line icons (20 px in 36 px targets),
@@ -534,6 +572,8 @@ latency; (S2) BBR3 via `noq-proto` under a saturating movie transfer; (S3) libvp
 | D9 | Protocol numbering: ALPN `kinora/together/2` (current is 1; not "4") | **2** |
 | D10 | Legacy mode for v1 guests vs hard "update required" | **Legacy mode** + badge |
 | D11 | Global (system-wide) push-to-talk hotkey | **No** in beta (window-focused only; OS permissions, Wayland) |
+| D8r | **Revised by owner:** per-viewer quality ladder (Auto/Original/1080/720/480/360) ships in 0.2.0-beta, SW VP9 fallback required (§8.2) | **Must** |
+| D13 | Mic + output device selection app-wide (§8.3) | **Must** |
 | D12 | Default mic mode: first-run prompt (headphones -> open mic, speakers -> PTT); AEC on | **Yes** |
 | D13 | Exe size increase (<= +2.5 MiB) and CPU budget in §10 | **Accept** |
 | D14 | Kick included (ephemeral ids make it a courtesy) | **Yes** |
