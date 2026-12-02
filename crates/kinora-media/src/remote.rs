@@ -2,6 +2,7 @@
 
 mod policy;
 mod process;
+mod reader;
 mod shared;
 mod wire;
 mod worker;
@@ -20,8 +21,8 @@ use kinora_core::{
 
 use crate::{
     AudioDecoder, AudioTarget, InterruptHandle, MediaError, MediaSource, Packet, PacketPayload,
-    PipelineEvent, Result, StreamKind, SubtitleDecoder, TrackSwitch, UriKind, VideoDecoder,
-    classify_uri,
+    PipelineEvent, ReadSeek, Result, StreamKind, SubtitleDecoder, TrackSwitch, UriKind,
+    VideoDecoder, classify_uri,
 };
 use wire::{Blob, Command, Input, Mode, Reply, SubtitleData};
 
@@ -135,12 +136,46 @@ impl std::fmt::Debug for SandboxedSource {
 impl SandboxedSource {
     /// The interrupt handle can abort a stalled open as well as subsequent playback.
     pub fn open(uri: &str, interrupt: InterruptHandle) -> Result<Self> {
-        Self::open_input(input(uri)?, interrupt, &std::env::current_exe()?)
+        Self::open_with(input(uri)?, interrupt, &std::env::current_exe()?, None)
     }
 
     /// Open a native local path without converting it to a URL.
     pub fn open_file(path: &Path, interrupt: InterruptHandle) -> Result<Self> {
-        Self::open_input(Input::file(path), interrupt, &std::env::current_exe()?)
+        Self::open_with(
+            Input::file(path),
+            interrupt,
+            &std::env::current_exe()?,
+            None,
+        )
+    }
+
+    /// Decode bytes served by `reader` (Watch Together guest streams, in-memory data). The parent
+    /// keeps the reader and answers the sandboxed child's bounded read/seek requests from its own
+    /// thread; the child never touches files or the network. `Pipeline::stop`, the interrupt
+    /// handle or closing the source tear the child down without waiting for a blocked read.
+    /// With `size == None` the length is probed by seeking to the end once, on this thread.
+    pub fn open_reader(
+        mut reader: Box<dyn ReadSeek + Send>,
+        name_hint: Option<&str>,
+        size: Option<u64>,
+        interrupt: InterruptHandle,
+    ) -> Result<Self> {
+        let size = match size {
+            Some(size) => Some(size),
+            None => {
+                let start = reader.stream_position()?;
+                let end = reader.seek(io::SeekFrom::End(0))?;
+                reader.seek(io::SeekFrom::Start(start))?;
+                Some(end)
+            }
+        };
+        let name = name_hint.filter(|n| wire::text(n, 4096)).map(str::to_owned);
+        Self::open_with(
+            Input::Reader { name, size },
+            interrupt,
+            &std::env::current_exe()?,
+            Some((reader, size)),
+        )
     }
 
     /// Worker process ID for diagnostics.
@@ -148,8 +183,15 @@ impl SandboxedSource {
         self.connection.pid
     }
 
-    fn open_input(input: Input, interrupt: InterruptHandle, executable: &Path) -> Result<Self> {
+    fn open_with(
+        input: Input,
+        interrupt: InterruptHandle,
+        executable: &Path,
+        reader: Option<(Box<dyn ReadSeek + Send>, Option<u64>)>,
+    ) -> Result<Self> {
         let network = matches!(input, Input::Network(_));
+        // Remote bytes can stall like a network read: show buffering.
+        let slow = network || reader.is_some();
         if interrupt.is_interrupted() {
             return Err(MediaError::DecoderStopped);
         }
@@ -167,7 +209,7 @@ impl SandboxedSource {
         } else {
             WorkerProcess::start(executable)?
         };
-        let mut connection = Connection::attach(worker, interrupt, network)?;
+        let mut connection = Connection::attach(worker, interrupt, slow, reader)?;
         match connection.request(Command::Open(input, Mode::Playback))? {
             Reply::Opened(opened) => {
                 connection.check(opened.validate())?;
@@ -558,6 +600,8 @@ struct Connection {
     interrupt: InterruptHandle,
     ring: shared::Ring,
     monitor: Option<JoinHandle<()>>,
+    /// Byte service for `Input::Reader` sources.
+    serve: Option<reader::ReaderServer>,
     #[cfg(target_os = "linux")]
     notify_monitor: std::os::unix::net::UnixStream,
     pid: u32,
@@ -617,10 +661,15 @@ impl Connection {
         if interrupt.is_interrupted() {
             return Err(MediaError::DecoderStopped);
         }
-        Self::attach(WorkerProcess::start(exe)?, interrupt, network)
+        Self::attach(WorkerProcess::start(exe)?, interrupt, network, None)
     }
 
-    fn attach(process: WorkerProcess, interrupt: InterruptHandle, network: bool) -> Result<Self> {
+    fn attach(
+        process: WorkerProcess,
+        interrupt: InterruptHandle,
+        network: bool,
+        source: Option<(Box<dyn ReadSeek + Send>, Option<u64>)>,
+    ) -> Result<Self> {
         let WorkerProcess {
             child,
             reader,
@@ -633,6 +682,11 @@ impl Connection {
         let pid = child.id();
         let state = Arc::new(Mutex::new(Progress::default()));
         let writer = Arc::new(Mutex::new(writer));
+        let serve = source
+            .map(|(reader, size)| {
+                reader::ReaderServer::start(reader, size, Arc::clone(&writer), interrupt.clone())
+            })
+            .transpose()?;
         let shared = Arc::clone(&state);
         let commands = Arc::clone(&writer);
         let stop = interrupt.clone();
@@ -657,6 +711,7 @@ impl Connection {
             state,
             interrupt,
             monitor: Some(monitor),
+            serve,
             #[cfg(target_os = "linux")]
             notify_monitor,
             pid,
@@ -685,7 +740,7 @@ impl Connection {
                 &mut *self.writer.lock().unwrap_or_else(|e| e.into_inner()),
                 &command,
             );
-            write.and_then(|()| wire::read::<Reply>(&mut self.reader))
+            write.and_then(|()| self.reply())
         };
         // Keep the watchdog armed until the bulk data has been received and checked.
         if !matches!(
@@ -709,6 +764,21 @@ impl Connection {
             }
             Reply::Error(_) => Err(self.fail()),
             response => Ok(response),
+        }
+    }
+
+    /// Next reply, answering the child's byte requests on the way. Those are served from the
+    /// reader thread, so this never blocks on the reader itself.
+    fn reply(&mut self) -> io::Result<Reply> {
+        loop {
+            match wire::read::<Reply>(&mut self.reader)? {
+                Reply::ReadAt(request) => self
+                    .serve
+                    .as_mut()
+                    .ok_or_else(wire::invalid)?
+                    .submit(request)?,
+                reply => return Ok(reply),
+            }
         }
     }
 

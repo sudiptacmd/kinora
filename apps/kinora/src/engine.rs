@@ -730,20 +730,31 @@ impl Session {
         };
         let mut target = AudioTarget::default();
         #[cfg(feature = "ffmpeg")]
-        let isolated = reader.is_none()
-            && kinora_media::remote::enabled()
-            && matches!(
-                kinora_media::classify_uri(&uri),
-                kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. }
-            );
+        let isolated = kinora_media::remote::enabled()
+            && (reader.is_some()
+                || matches!(
+                    kinora_media::classify_uri(&uri),
+                    kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. }
+                ));
         #[cfg(not(feature = "ffmpeg"))]
         let isolated = false;
         let probe = || {
-            // Together streams come from an in-memory reader and are decoded in-process.
+            // Together streams come from a reader. The sandboxed worker decodes them too,
+            // with this process serving its byte requests.
             if let Some((reader, size)) = reader {
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned());
+                #[cfg(feature = "ffmpeg")]
+                if isolated {
+                    return kinora_media::remote::SandboxedSource::open_reader(
+                        reader,
+                        name.as_deref(),
+                        size,
+                        interrupt,
+                    )
+                    .map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
+                }
                 return open_source_reader(reader, name.as_deref(), size);
             }
             #[cfg(feature = "ffmpeg")]

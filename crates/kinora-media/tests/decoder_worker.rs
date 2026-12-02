@@ -2,8 +2,11 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kinora_core::{SubtitlePayload, TrackKind};
@@ -52,6 +55,7 @@ fn main() {
     let dir = Fixture::new();
     let path = dir.0.join("sample.mkv");
     play_and_seek(&path);
+    reader_sources(&path);
     #[cfg(target_os = "linux")]
     {
         crash(&path);
@@ -421,4 +425,131 @@ fn benchmark(hd: &Path, uhd: &Path) {
             frames as f64 / elapsed.as_secs_f64()
         );
     }
+}
+
+/// A reader that serves `data` until `blocked` is set, then never returns.
+struct Stalling {
+    data: std::io::Cursor<Vec<u8>>,
+    blocked: Arc<AtomicBool>,
+}
+
+impl Read for Stalling {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.blocked.load(Ordering::SeqCst) {
+            std::thread::park_timeout(Duration::from_secs(3600));
+        }
+        self.data.read(buf)
+    }
+}
+
+impl Seek for Stalling {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.data.seek(from)
+    }
+}
+
+fn first_frame(pipeline: &Pipeline) -> kinora_core::VideoFrame {
+    let start = Instant::now();
+    loop {
+        if let Some(frame) = pipeline.recv_video_timeout(Duration::from_millis(5)) {
+            return frame;
+        }
+        assert!(start.elapsed() < WAIT, "no frame");
+        for event in pipeline.events().try_iter() {
+            assert!(!matches!(event, PipelineEvent::Error(_)), "{event:?}");
+        }
+    }
+}
+
+/// Plays through the sandbox from a parent-held reader: in memory, from a file, with random seeks.
+fn reader_sources(path: &Path) {
+    let data = fs::read(path).unwrap();
+    let len = data.len() as u64;
+    let readers: [(&str, Box<dyn kinora_media::ReadSeek + Send>, Option<u64>); 3] = [
+        (
+            "cursor",
+            Box::new(std::io::Cursor::new(data.clone())),
+            Some(len),
+        ),
+        ("file", Box::new(fs::File::open(path).unwrap()), Some(len)),
+        (
+            "unsized",
+            Box::new(std::io::Cursor::new(data.clone())),
+            None,
+        ),
+    ];
+    for (label, reader, size) in readers {
+        let source =
+            SandboxedSource::open_reader(reader, Some("sample.mkv"), size, InterruptHandle::new())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(
+            (source.info().width, source.info().height),
+            (320, 180),
+            "{label}"
+        );
+        let pipeline = Pipeline::start(Box::new(source), AudioTarget::default()).unwrap();
+        assert_eq!(first_frame(&pipeline).width, 320);
+        let mut random = 0x2545_f491u32;
+        for _ in 0..6 {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            let to = i64::from(random % 3_500) * 1_000;
+            let serial = pipeline.seek(to, true);
+            let frame = first_frame(&pipeline);
+            assert!(frame.pts >= to, "{label}: seek to {to} gave {}", frame.pts);
+            assert_eq!(pipeline.serial(), serial);
+        }
+    }
+
+    // A reader that blocks before the open completes: interrupt must not wait for it.
+    let blocked = Arc::new(AtomicBool::new(true));
+    let stalled = Stalling {
+        data: std::io::Cursor::new(data.clone()),
+        blocked: Arc::clone(&blocked),
+    };
+    let interrupt = InterruptHandle::new();
+    let pending = interrupt.clone();
+    let open = std::thread::spawn(move || {
+        SandboxedSource::open_reader(Box::new(stalled), None, Some(len), pending)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let before = Instant::now();
+    interrupt.interrupt();
+    assert!(matches!(
+        open.join().unwrap(),
+        Err(kinora_media::MediaError::DecoderStopped)
+    ));
+    assert!(
+        before.elapsed() < Duration::from_secs(2),
+        "interrupt waited for the reader"
+    );
+
+    // A reader that stalls mid-playback: stop must not wait for it either.
+    let blocked = Arc::new(AtomicBool::new(false));
+    let stalled = Stalling {
+        data: std::io::Cursor::new(data),
+        blocked: Arc::clone(&blocked),
+    };
+    let source =
+        SandboxedSource::open_reader(Box::new(stalled), None, Some(len), InterruptHandle::new())
+            .unwrap();
+    let pid = source.child_pid();
+    let mut pipeline = Pipeline::start(Box::new(source), AudioTarget::default()).unwrap();
+    first_frame(&pipeline);
+    blocked.store(true, Ordering::SeqCst);
+    pipeline.seek(3_000_000, true);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = Instant::now();
+    pipeline.stop();
+    assert!(
+        before.elapsed() < Duration::from_secs(2),
+        "stop waited for the reader"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "decoder was not reaped"
+    );
+    let _ = pid;
 }

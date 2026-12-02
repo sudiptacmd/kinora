@@ -57,6 +57,8 @@ pub(crate) fn init() -> Result<()> {
 
 pub(crate) enum ConfinedInput {
     File(std::fs::File, Option<String>),
+    /// Bytes supplied by the parent process through a custom AVIO reader.
+    Remote(Box<dyn crate::ReadSeek + Send>, Option<String>),
     Network {
         uri: String,
         ca_file: Option<String>,
@@ -70,6 +72,7 @@ impl ConfinedInput {
         let io = IoState::with_handle(opts.stall_threshold, interrupt);
         let input = match self {
             Self::File(file, name) => net::open_reader(file, name.as_deref(), &opts, &io)?,
+            Self::Remote(reader, name) => net::open_reader(reader, name.as_deref(), &opts, &io)?,
             Self::Network { uri, ca_file } => {
                 net::open_url_with_ca(&uri, &classify_uri(&uri), &opts, &io, ca_file.as_deref())?
             }

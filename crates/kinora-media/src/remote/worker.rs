@@ -65,8 +65,19 @@ pub(super) fn run(parent: u32) -> io::Result<()> {
     if matches!(mode, Mode::Thumbnail(_)) {
         super::process::lower_priority();
     }
+    let interrupt = InterruptHandle::new();
+    let (chunks_tx, chunks_rx) = crossbeam_channel::unbounded();
     let input = match input {
         Input::File(path) => open_file(&Input::path(path)),
+        Input::Reader { name, size }
+            if matches!(mode, Mode::Playback)
+                && size.is_none_or(|s| s <= i64::MAX as u64)
+                && name.as_deref().is_none_or(|n| wire::text(n, 4096)) =>
+        {
+            let reader = super::reader::IpcReader::new(chunks_rx, interrupt.clone(), size);
+            Ok(ConfinedInput::Remote(Box::new(reader), name))
+        }
+        Input::Reader { .. } => return Err(wire::invalid()),
         Input::Network(uri)
             if matches!(crate::classify_uri(&uri), crate::UriKind::Network { .. }) =>
         {
@@ -91,7 +102,6 @@ pub(super) fn run(parent: u32) -> io::Result<()> {
         Err(error) => return send_error(&mut tx, error),
     };
 
-    let interrupt = InterruptHandle::new();
     let (commands, rx) = crossbeam_channel::bounded(1);
     let control = interrupt.clone();
     std::thread::Builder::new()
@@ -103,6 +113,13 @@ pub(super) fn run(parent: u32) -> io::Result<()> {
                     control.cancel_current();
                     continue;
                 }
+                let command = match super::reader::Chunk::from_command(command) {
+                    Ok(chunk) => {
+                        let _ = chunks_tx.send(chunk);
+                        continue;
+                    }
+                    Err(command) => command,
+                };
                 if commands.send(command).is_err() {
                     break;
                 }
