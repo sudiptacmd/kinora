@@ -2,11 +2,11 @@
 <html lang="en" class="no-js">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Security: Sandboxed Decoding in Rust | Kinora</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Secure Media Player: Sandboxed Decoding, No Telemetry</title>
 <meta name="description" content="Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.">
 <link rel="canonical" href="https://sudiptacmd.github.io/kinora/security/">
-<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
 <meta name="theme-color" content="#101218">
 <meta name="color-scheme" content="dark">
 <meta name="author" content="Sudipta Goswami">
@@ -16,7 +16,7 @@
 <link rel="manifest" href="../site.webmanifest">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Kinora">
-<meta property="og:title" content="Security: Sandboxed Decoding in Rust | Kinora">
+<meta property="og:title" content="Secure Media Player: Sandboxed Decoding, No Telemetry">
 <meta property="og:description" content="Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.">
 <meta property="og:url" content="https://sudiptacmd.github.io/kinora/security/">
 <meta property="og:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
@@ -25,7 +25,7 @@
 <meta property="og:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Security: Sandboxed Decoding in Rust | Kinora">
+<meta name="twitter:title" content="Secure Media Player: Sandboxed Decoding, No Telemetry">
 <meta name="twitter:description" content="Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.">
 <meta name="twitter:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
 <meta name="twitter:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
@@ -33,7 +33,8 @@
 <link rel="stylesheet" href="../assets/css/site.css">
 <script>document.documentElement.className="js"</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Kinora","item":"https://sudiptacmd.github.io/kinora/"},{"@type":"ListItem","position":2,"name":"Security","item":"https://sudiptacmd.github.io/kinora/security/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is Kinora safe?","acceptedAnswer":{"@type":"Answer","text":"Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained. On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories."}},{"@type":"Question","name":"Does Kinora collect data?","acceptedAnswer":{"@type":"Answer","text":"No. Kinora has no telemetry, no accounts and no update pings, and nothing leaves your computer unless you ask it to. Subtitle search is off until you click Find subtitles; it then sends a file hash and a parsed title (never the file path) to OpenSubtitles or SubDL using your own API keys. Watch Together connects you and your friend peer to peer. Network URLs you open are fetched, of course. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories."}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://sudiptacmd.github.io/kinora/security/#webpage","url":"https://sudiptacmd.github.io/kinora/security/","name":"Secure Media Player: Sandboxed Decoding, No Telemetry","description":"Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.","inLanguage":"en","isPartOf":{"@type":"WebSite","@id":"https://sudiptacmd.github.io/kinora/#website","url":"https://sudiptacmd.github.io/kinora/","name":"Kinora"},"about":{"@type":"SoftwareApplication","@id":"https://sudiptacmd.github.io/kinora/#software","name":"Kinora"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://sudiptacmd.github.io/kinora/og-image.png"},"dateModified":"2026-12-03","speakable":{"@type":"SpeakableSpecification","cssSelector":["h1",".tldr p"]}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is Kinora safe?","acceptedAnswer":{"@type":"Answer","text":"Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained. On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories."}},{"@type":"Question","name":"Does Kinora collect data?","acceptedAnswer":{"@type":"Answer","text":"No. Kinora has no telemetry, no accounts and no update pings, and nothing leaves your computer unless you ask it to. Subtitle search is off until you click Find subtitles; it then sends a file hash and a parsed title (never the file path) to OpenSubtitles or SubDL using your own API keys. Watch Together connects you and your friend peer to peer. Network URLs you open are fetched, of course. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories."}},{"@type":"Question","name":"Is there an open-source media player with no telemetry?","acceptedAnswer":{"@type":"Answer","text":"Yes. Kinora is an open-source media player (MPL-2.0) with no telemetry, no accounts and no update pings. Nothing leaves your computer unless you ask it to: subtitle search is off until you click Find subtitles, and Watch Together connects you and your friend peer to peer."}}]}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -77,12 +78,17 @@
 <p>Please do not open a public issue. Use <a href="https://github.com/sudiptacmd/kinora/security/advisories/new">GitHub's private vulnerability reporting</a>. The project aims to acknowledge reports within 7 days and to ship a fix or mitigation within 90 days, crediting reporters who want to be named. FFmpeg vulnerabilities should also be reported upstream. Read the full <a href="https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md">security policy</a>.</p>
 <p class="muted">Debugging only: <code>KINORA_NO_SANDBOX=1</code> disables the sandbox. Do not use it for untrusted files.</p>
 </div>
+<div class="wrap narrow prose"><h2 id="questions">Common questions</h2>
+<h3>Is Kinora safe?</h3><p>Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained.</p><p>On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories.</p>
+<h3>Does Kinora collect data?</h3><p>No. Kinora has no telemetry, no accounts and no update pings, and nothing leaves your computer unless you ask it to.</p><p>Subtitle search is off until you click Find subtitles; it then sends a file hash and a parsed title (never the file path) to OpenSubtitles or SubDL using your own API keys. Watch Together connects you and your friend peer to peer. Network URLs you open are fetched, of course. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories.</p>
+<h3>Is there an open-source media player with no telemetry?</h3><p>Yes. Kinora is an open-source media player (MPL-2.0) with no telemetry, no accounts and no update pings.</p><p>Nothing leaves your computer unless you ask it to: subtitle search is off until you click Find subtitles, and Watch Together connects you and your friend peer to peer.</p>
+</div>
 <section><div class="wrap"><div class="cta-block"><h2>Read the code.</h2><p class="lede">Kinora is open source. Audit the sandbox yourself.</p><div class="btn-row"><a class="btn btn-primary" href="https://github.com/sudiptacmd/kinora">View on GitHub</a><a class="btn btn-ghost" href="https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md">Architecture notes</a></div></div></div></section>
 </main>
 <footer class="site-footer"><div class="wrap"><div class="foot">
 <div><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a><p style="margin-top:14px;max-width:26em">A free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.</p></div>
 <div><h2>Product</h2><ul><li><a href="../features/">Features</a></li><li><a href="../watch-together/">Watch Together</a></li><li><a href="../security/">Security</a></li><li><a href="../download/">Download</a></li></ul></div>
-<div><h2>Learn</h2><ul><li><a href="../compare/">Compare players</a></li><li><a href="../faq/">FAQ</a></li><li><a href="../llms.txt">llms.txt</a></li></ul></div>
+<div><h2>Learn</h2><ul><li><a href="../compare/">Compare players</a></li><li><a href="../vlc-alternative/">VLC alternative</a></li><li><a href="../watch-movies-with-friends/">Watch movies with friends</a></li><li><a href="../lightweight-video-player/">Lightweight video player</a></li><li><a href="../faq/">FAQ</a></li><li><a href="../llms.txt">llms.txt</a></li></ul></div>
 <div><h2>Project</h2><ul><li><a href="https://github.com/sudiptacmd/kinora">GitHub</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CONTRIBUTING.md">Contributing</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md">Security policy</a></li></ul></div>
 </div><p class="legal">Kinora is licensed under the <a href="https://github.com/sudiptacmd/kinora/blob/main/LICENSE">Mozilla Public License 2.0</a>. It uses FFmpeg under the LGPL as dynamically linked shared libraries and the Manrope typeface under the SIL OFL. Made by Sudipta Goswami. This site sets no cookies and loads nothing from third parties.</p></div></footer>
 <script src="../assets/js/site.js" defer></script>

@@ -18,7 +18,7 @@ take over your machine.
 |---|---|
 | ![Cinema layout](docs/design/comps/cinema.png) | ![Home](docs/design/comps/home.png) |
 
-| Classic | Mini (Picture-in-Picture) |
+| Classic | Mini (frameless, resizable) |
 |---|---|
 | ![Classic layout](docs/design/comps/classic.png) | ![Mini PiP](docs/design/comps/mini-pip.png) |
 
@@ -53,8 +53,8 @@ take over your machine.
   clipboard, delete to trash.
 
 **Look and feel**
-- Four built-in themes (Midnight, Daylight, Ember, OLED) and three layouts: Cinema, Classic and a borderless
-  Mini player (Picture-in-Picture) that snaps to screen corners.
+- Four built-in themes (Midnight, Daylight, Ember, OLED) and three layouts: Cinema, Classic and a frameless
+  Mini layout (no OS title bar, freely resizable, hover controls with its own window buttons). Ctrl/Cmd+L cycles layouts.
 - Always-on-top toggle in every layout.
 - Appearance: pick your own accent colour (presets or any hex colour) and the UI font (Manrope, Inter or the
   system font); both change live.

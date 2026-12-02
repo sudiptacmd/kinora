@@ -54,10 +54,7 @@ icons! {
     Film => "film",
     Appearance => "appearance",
     Privacy => "privacy",
-    Forward10 => "skip-fwd-10",
-    Back10 => "skip-back-10",
     Pip => "pip",
-    ExitPip => "exit-pip",
     AudioTrack => "audio-track",
     Chapters => "chapters",
     Info => "info",
@@ -102,14 +99,6 @@ pub fn layout_preview<'a>() -> Svg<'a> {
     .width(Length::Fill)
     .height(Length::Fill)
     .content_fit(iced::ContentFit::Cover)
-}
-
-pub fn pip_scrim<'a>(color: Color) -> Svg<'a> {
-    static SCRIM: OnceLock<svg::Handle> = OnceLock::new();
-    svg(handle(&SCRIM, include_bytes!("../assets/pip-scrim.svg")))
-        .width(Length::Fixed(304.0))
-        .height(Length::Fixed(120.0))
-        .style(move |_, _| svg::Style { color: Some(color) })
 }
 
 fn tinted<'a>(h: svg::Handle, size: f32, color: Color) -> Svg<'a> {

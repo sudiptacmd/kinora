@@ -13,10 +13,10 @@ use kinora_render::{
 };
 use kinora_theme::{Side, TitleBar};
 
-use super::{El, PANEL_W, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
+use super::{El, PANEL_W, ibtn, icon_button, media_thumb, space, txt};
 use crate::app::{App, ExtraMsg, Menu, Message, fmt_time};
 use crate::engine::FrameFeed;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::seek::Seek;
 use crate::style::{self, Tokens};
 
@@ -27,7 +27,7 @@ impl App {
         } else {
             Scaling::Linear
         };
-        let radius = if self.pip() && !self.fullscreen {
+        let radius = if self.frameless() && !self.fullscreen && !self.maximized {
             self.tokens.r_lg
         } else {
             0.0
@@ -52,20 +52,25 @@ impl App {
     }
 
     pub(super) fn player_view(&self, t: Tokens) -> El<'_> {
-        if self.pip() && !self.fullscreen {
-            return self.pip_view(t);
-        }
         let fade = self.chrome_alpha();
         let visible = fade > 0.0;
         let controls = t.faded(fade);
-        let video = mouse_area(self.video())
-            .on_press(Message::TogglePause)
-            .on_double_click(Message::ToggleFullscreen)
-            .interaction(if visible {
-                iced::mouse::Interaction::None
-            } else {
-                iced::mouse::Interaction::Hidden
-            });
+        // A frameless window has no title bar to grab, so the video doubles as a drag handle:
+        // a click toggles playback, a press-and-drag moves the window.
+        let video = mouse_area(self.video());
+        let video = if self.frameless() && !self.fullscreen {
+            video
+                .on_press(Message::VideoDown)
+                .on_release(Message::VideoUp)
+        } else {
+            video.on_press(Message::TogglePause)
+        }
+        .on_double_click(Message::ToggleFullscreen)
+        .interaction(if visible {
+            iced::mouse::Interaction::None
+        } else {
+            iced::mouse::Interaction::Hidden
+        });
         let overlay = self.overlay_controls();
         let playlist = self.sidebar_open && !self.fullscreen && !self.together_open;
         let side_width = if self.together_open {
@@ -200,7 +205,7 @@ impl App {
         }
     }
 
-    fn seek(&self, t: Tokens, mini: bool) -> El<'_> {
+    fn seek(&self, t: Tokens) -> El<'_> {
         if !self.seekable() {
             return space().height(16).into();
         }
@@ -217,7 +222,6 @@ impl App {
             buffered: (self.buffered as f64 / duration) as f32,
             chapters: &self.chapter_starts,
             duration: self.duration(),
-            mini,
             keyboard: self.menu == Menu::None,
             markers: self.ex.ab.fractions(self.duration()),
         }
@@ -426,7 +430,7 @@ impl App {
         });
 
         let bar = column![
-            self.seek(t, false),
+            self.seek(t),
             row![left, space().width(Length::Fill), right].align_y(Alignment::Center),
         ]
         .spacing(4);
@@ -650,180 +654,6 @@ impl App {
             ]
             .into(),
         )
-    }
-
-    fn pip_view(&self, t: Tokens) -> El<'_> {
-        use iced::{mouse::Interaction as I, window::Direction as D};
-        let video = mouse_area(self.video())
-            .on_press(Message::WinDrag)
-            .on_double_click(Message::BackToFull);
-        let mut layers = stack![video].clip(true);
-        if let Some(subtitles) = self.subtitle_layer(0.0) {
-            layers = layers.push(subtitles);
-        }
-        let fade = self.chrome_alpha();
-        if fade > 0.0 {
-            let t = t.faded(fade);
-            let pinned = self.is_pinned();
-            let (play, tip) = if self.playing() {
-                (Icon::Pause, "Pause (Space)")
-            } else {
-                (Icon::Play, "Play (Space)")
-            };
-            let top = row![
-                space().width(Length::Fill),
-                ibtn(
-                    t,
-                    Icon::ExitPip,
-                    "Back to full player",
-                    Message::BackToFull,
-                    false
-                ),
-                ibtn(
-                    t,
-                    pin_icon(pinned),
-                    pin_tip(pinned),
-                    Message::TogglePin,
-                    pinned
-                ),
-                ibtn(
-                    t,
-                    Icon::Close,
-                    "Close Picture in Picture",
-                    Message::WinClose,
-                    false
-                ),
-            ]
-            .spacing(4)
-            .padding(8);
-            let center = row![
-                ibtn(
-                    t,
-                    Icon::Back10,
-                    "Back 10 seconds",
-                    Message::SeekBy(-10),
-                    false
-                ),
-                ibtn(t, play, tip, Message::TogglePause, false),
-                ibtn(
-                    t,
-                    Icon::Forward10,
-                    "Forward 10 seconds",
-                    Message::SeekBy(10),
-                    false
-                ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center);
-            layers =
-                layers
-                    .push(
-                        container(space().width(Length::Fill).height(64)).style(style::gradient(
-                            t.overlay,
-                            44.0 / 64.0,
-                            false,
-                        )),
-                    )
-                    .push(top)
-                    .push(container(icons::pip_scrim(t.overlay)).center(Length::Fill))
-                    .push(container(center).center(Length::Fill))
-                    .push(
-                        container(
-                            container(space().width(Length::Fill).height(30))
-                                .style(style::gradient(t.overlay, 18.0 / 30.0, true)),
-                        )
-                        .align_bottom(Length::Fill),
-                    )
-                    .push(
-                        container(self.seek(t, true))
-                            .align_bottom(Length::Fill)
-                            .width(Length::Fill),
-                    );
-        }
-        let grip = |width, height, x, y, direction, interaction| {
-            container(
-                mouse_area(space().width(width).height(height))
-                    .on_press(Message::WinResize(direction))
-                    .interaction(interaction),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(x)
-            .align_y(y)
-        };
-        use Alignment::{Center, End, Start};
-        let edge = Length::Fixed(5.0);
-        let corner = Length::Fixed(14.0);
-        let full = Length::Fill;
-        layers = layers
-            .push(grip(
-                full,
-                edge,
-                Center,
-                Start,
-                D::North,
-                I::ResizingVertically,
-            ))
-            .push(grip(
-                full,
-                edge,
-                Center,
-                End,
-                D::South,
-                I::ResizingVertically,
-            ))
-            .push(grip(
-                edge,
-                full,
-                Start,
-                Center,
-                D::West,
-                I::ResizingHorizontally,
-            ))
-            .push(grip(
-                edge,
-                full,
-                End,
-                Center,
-                D::East,
-                I::ResizingHorizontally,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                Start,
-                Start,
-                D::NorthWest,
-                I::ResizingDiagonallyDown,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                End,
-                Start,
-                D::NorthEast,
-                I::ResizingDiagonallyUp,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                Start,
-                End,
-                D::SouthWest,
-                I::ResizingDiagonallyUp,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                End,
-                End,
-                D::SouthEast,
-                I::ResizingDiagonallyDown,
-            ));
-        mouse_area(layers)
-            .on_enter(Message::MiniHover(true))
-            .on_exit(Message::MiniHover(false))
-            .into()
     }
 
     fn playlist_panel(&self, t: Tokens) -> El<'_> {

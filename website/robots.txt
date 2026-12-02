@@ -1,3 +1,7 @@
+# Kinora website: all crawlers, including AI search and answer-engine bots, are welcome.
+# Note: on a GitHub Pages project site this file is served at /kinora/robots.txt, which crawlers do not read
+# (they only read the host root). It documents intent; the sitemap is also referenced from the pages' metadata.
+
 User-agent: *
 Allow: /
 

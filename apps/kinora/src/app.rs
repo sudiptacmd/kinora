@@ -60,7 +60,7 @@ pub enum Message {
     FontLoaded(bool),
     Tick(Instant),
     Key(Key, Modifiers),
-    Poke,
+    CursorMoved(Point),
     WinResized(Size),
     WinMoved(Point),
     WinMaximized(bool),
@@ -99,7 +99,7 @@ pub enum Message {
     CloseMenus,
     SetTheme(String),
     SetLayout(String),
-    BackToFull,
+    CycleLayout,
     ToggleTogether,
     ToggleSidebar,
     OpenSettings(bool),
@@ -114,9 +114,9 @@ pub enum Message {
     WinDrag,
     WinResize(window::Direction),
     OverChrome(bool),
-    MiniHover(bool),
+    VideoDown,
+    VideoUp,
     Toast(String),
-    MonitorSize(Option<Size>),
     Noop,
     Sub(crate::subs::SubMsg),
     Appearance(appearance::Msg),
@@ -139,7 +139,10 @@ pub struct App {
     pub decorated: bool,
     pub fullscreen: bool,
     pub maximized: bool,
-    pub prev_layout: String,
+    /// Last known cursor position inside the window (logical px).
+    cursor: Point,
+    /// Where a press on the video started; becomes a window drag once the cursor moves.
+    video_press: Option<Point>,
 
     pub engine: Box<dyn Engine>,
     pub info: Option<MediaInfo>,
@@ -184,10 +187,8 @@ pub struct App {
     pub tab: Tab,
     pub file_hover: bool,
     pub toast: Option<(String, Instant)>,
-    pub mini_hover: bool,
     pub chat_input: String,
     window_focused: bool,
-    mini_keyboard: bool,
     chrome: Chrome,
     system_reduced_motion: bool,
     fonts_pending: usize,
@@ -201,7 +202,6 @@ pub struct App {
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
     screenshot_view: Option<String>,
-    snap_deadline: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -228,21 +228,25 @@ impl Chrome {
     }
 }
 
-pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
-    let pip = layout.window.borderless;
-    let geo = if pip {
-        cfg.mini.filter(|_| remembers_pip(layout))
+/// Size and position of the window for a layout: Mini remembers its own geometry (falling back to
+/// the normal window's), everything else uses the saved player window.
+fn saved_geometry(cfg: &Config, layout: &Layout) -> Option<Geometry> {
+    if layout.window.borderless {
+        cfg.mini_window
+            .filter(|_| layout.window.remember_geometry)
+            .or(cfg.window)
     } else {
         cfg.window
-    };
-    let (dw, dh) = if pip {
-        (
-            layout.window.default_width.unwrap_or(400),
-            layout.window.default_height.unwrap_or(225),
-        )
-    } else {
-        (1100, 650)
-    };
+    }
+}
+
+pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
+    let frameless = layout.window.borderless;
+    let geo = saved_geometry(cfg, layout);
+    let (dw, dh) = (
+        layout.window.default_width.unwrap_or(1100),
+        layout.window.default_height.unwrap_or(650),
+    );
     let size = geo.map_or(Size::new(dw as f32, dh as f32), |g| Size::new(g.w, g.h));
     let position = match geo {
         Some(Geometry {
@@ -259,7 +263,8 @@ pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
             layout.window.min_width as f32,
             layout.window.min_height as f32,
         )),
-        decorations: layout.window.title_bar == TitleBar::System && !pip,
+        decorations: layout.window.title_bar == TitleBar::System && !frameless,
+        resizable: true,
         transparent: true,
         icon: window::icon::from_rgba(
             include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec(),
@@ -267,21 +272,9 @@ pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
             64,
         )
         .ok(),
-        level: level_for(pinned(cfg, layout)),
+        level: level_for(cfg.always_on_top),
         exit_on_close_request: false,
         ..Default::default()
-    }
-}
-
-fn remembers_pip(layout: &Layout) -> bool {
-    layout.window.remember_geometry || layout.window.hover_controls
-}
-
-fn pinned(cfg: &Config, layout: &Layout) -> bool {
-    if layout.window.borderless {
-        cfg.mini_always_on_top
-    } else {
-        cfg.always_on_top
     }
 }
 
@@ -324,11 +317,8 @@ impl App {
             win_pos: None,
             fullscreen: false,
             maximized: false,
-            prev_layout: if layout.window.borderless {
-                kinora_theme::DEFAULT_LAYOUT.into()
-            } else {
-                layout.meta.id.clone()
-            },
+            cursor: Point::ORIGIN,
+            video_press: None,
             cfg,
             catalog,
             tokens,
@@ -378,10 +368,8 @@ impl App {
             tab: Tab::Appearance,
             file_hover: false,
             toast: None,
-            mini_hover: false,
             chat_input: String::new(),
             window_focused: true,
-            mini_keyboard: false,
             chrome: Chrome {
                 from: 1.0,
                 to: 1.0,
@@ -397,7 +385,6 @@ impl App {
             screenshot: std::env::var_os("KINORA_SCREENSHOT").map(PathBuf::from),
             #[cfg(debug_assertions)]
             screenshot_view: None,
-            snap_deadline: None,
         };
         #[cfg(debug_assertions)]
         if app.screenshot.is_some() {
@@ -454,12 +441,13 @@ impl App {
             .unwrap_or(&self.catalog.layouts[0])
     }
 
-    pub fn pip(&self) -> bool {
+    /// Frameless layout (Mini): no OS decorations, so Kinora draws the window buttons and resize grips.
+    pub fn frameless(&self) -> bool {
         self.layout().window.borderless
     }
 
     pub fn is_pinned(&self) -> bool {
-        pinned(&self.cfg, self.layout())
+        self.cfg.always_on_top
     }
 
     pub fn duration(&self) -> Micros {
@@ -495,27 +483,13 @@ impl App {
             || self.subs.search.open)
     }
 
-    /// Auto-hide by inactivity applies (full layouts and fullscreen; PiP uses hover instead).
-    fn autohide_applies(&self) -> bool {
-        self.autohide() && !(self.pip() && !self.fullscreen)
-    }
-
     fn refresh_chrome(&mut self) {
         let hold = !self.chrome_hold_free();
-        let show = if self.pip() && !self.fullscreen {
-            let layout = self.layout();
-            !layout.controls.auto_hide
-                || !(layout.controls.hover_controls || layout.window.hover_controls)
-                || self.mini_hover
-                || hold
-                || (self.window_focused && self.mini_keyboard)
-        } else {
-            !self.autohide()
-                || !self.playing()
-                || hold
-                || self.now.saturating_duration_since(self.last_activity)
-                    < Duration::from_millis(self.tokens.autohide_ms.into())
-        };
+        let show = !self.autohide()
+            || !self.playing()
+            || hold
+            || self.now.saturating_duration_since(self.last_activity)
+                < Duration::from_millis(self.tokens.autohide_ms.into());
         let target = f32::from(show);
         let duration = if self
             .cfg
@@ -744,8 +718,8 @@ impl App {
             return;
         }
         if pip {
-            if remembers_pip(self.layout()) {
-                self.cfg.mini = Some(g);
+            if self.layout().window.remember_geometry {
+                self.cfg.mini_window = Some(g);
             }
         } else {
             self.cfg.window = Some(g);
@@ -759,14 +733,14 @@ impl App {
         }
     }
 
-    fn apply_layout(&mut self, was_pip: bool) -> Task<Message> {
+    fn apply_layout(&mut self, was_frameless: bool) -> Task<Message> {
         let Some(id) = self.win else {
             return Task::none();
         };
         let l = self.layout().clone();
-        let pip = l.window.borderless;
+        let frameless = l.window.borderless;
         let mut tasks = Vec::new();
-        let want_dec = l.window.title_bar == TitleBar::System && !pip;
+        let want_dec = l.window.title_bar == TitleBar::System && !frameless;
         if want_dec != self.decorated {
             tasks.push(window::toggle_decorations(id));
             self.decorated = want_dec;
@@ -778,33 +752,23 @@ impl App {
                 l.window.min_height as f32,
             )),
         ));
-        tasks.push(window::set_level(id, level_for(pinned(&self.cfg, &l))));
-        if pip != was_pip {
-            let geo = if pip {
-                self.cfg.mini.filter(|_| remembers_pip(&l))
+        tasks.push(window::set_level(id, level_for(self.cfg.always_on_top)));
+        if frameless != was_frameless {
+            // Entering Mini keeps the current window unless Mini has its own remembered geometry;
+            // leaving it restores the full player's.
+            let geo = if frameless {
+                self.cfg.mini_window.filter(|_| l.window.remember_geometry)
             } else {
                 self.cfg.window
             };
-            let (dw, dh) = if pip {
-                (
-                    l.window.default_width.unwrap_or(400) as f32,
-                    l.window.default_height.unwrap_or(225) as f32,
-                )
-            } else {
-                (1100.0, 650.0)
-            };
-            let size = geo.map_or(Size::new(dw, dh), |g| Size::new(g.w, g.h));
-            self.win_size = size;
-            tasks.push(window::resize(id, size));
-            if let Some(Geometry {
-                x: Some(x),
-                y: Some(y),
-                ..
-            }) = geo
-            {
-                tasks.push(window::move_to(id, Point::new(x, y)));
+            if let Some(g) = geo {
+                let size = Size::new(g.w, g.h);
+                self.win_size = size;
+                tasks.push(window::resize(id, size));
+                if let (Some(x), Some(y)) = (g.x, g.y) {
+                    tasks.push(window::move_to(id, Point::new(x, y)));
+                }
             }
-            self.mini_hover = false;
             self.menu = Menu::None;
         }
         Task::batch(tasks)
@@ -886,7 +850,6 @@ impl App {
         #[cfg(debug_assertions)]
         match self.screenshot_view.as_deref() {
             Some("cinema") => self.menu = Menu::Quick,
-            Some("mini") => self.mini_hover = true,
             Some("together") => self.together_open = true,
             Some("playlist") => self.sidebar_open = true,
             _ => {}
@@ -937,7 +900,7 @@ impl App {
             return Task::none();
         };
         if !self.fullscreen {
-            self.store_geometry(self.pip());
+            self.store_geometry(self.frameless());
         }
         self.fullscreen = !self.fullscreen;
         self.poke();
@@ -953,9 +916,6 @@ impl App {
 
     fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
         self.poke();
-        if self.pip() && !self.fullscreen {
-            self.mini_keyboard = true;
-        }
         if key == Key::Named(Named::Tab) {
             self.seek_focus = !mods.shift()
                 && self.view == View::Player
@@ -966,6 +926,13 @@ impl App {
             } else {
                 iced::widget::operation::focus_next()
             };
+        }
+        // Escape hatch for the frameless Mini layout: works in every layout and view.
+        if mods.command()
+            && let Key::Character(c) = key.as_ref()
+            && c.eq_ignore_ascii_case("l")
+        {
+            return self.update(Message::CycleLayout);
         }
         if let Some(task) = self.subs_key(&key, mods) {
             return task;
@@ -1041,34 +1008,6 @@ impl App {
         Task::none()
     }
 
-    fn snap(&mut self, monitor: Size) -> Task<Message> {
-        let (Some(id), Some(pos)) = (self.win, self.win_pos) else {
-            return Task::none();
-        };
-        if !self.pip() || self.fullscreen {
-            return Task::none();
-        }
-        let margin = self.layout().window.snap_margin as f32;
-        let taskbar = if cfg!(windows) { 48.0 } else { 0.0 };
-        let s = self.win_size;
-        let xs = [margin, monitor.width - s.width - margin];
-        let ys = [margin, monitor.height - s.height - margin - taskbar];
-        let nearest = |v: f32, c: [f32; 2]| {
-            if (v - c[0]).abs() <= (v - c[1]).abs() {
-                c[0]
-            } else {
-                c[1]
-            }
-        };
-        let (tx, ty) = (nearest(pos.x, xs), nearest(pos.y, ys));
-        let near = (pos.x - tx).abs() <= 24.0 && (pos.y - ty).abs() <= 24.0;
-        if near && ((pos.x - tx).abs() > 0.5 || (pos.y - ty).abs() > 0.5) {
-            self.win_pos = Some(Point::new(tx, ty));
-            return window::move_to(id, Point::new(tx, ty));
-        }
-        Task::none()
-    }
-
     // ---- update ------------------------------------------------------------------------------
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -1138,52 +1077,22 @@ impl App {
                 {
                     self.toast = None;
                 }
-                if let Some(d) = self.snap_deadline
-                    && now >= d
-                {
-                    self.snap_deadline = None;
-                    if let Some(id) = self.win {
-                        return window::monitor_size(id).map(Message::MonitorSize);
-                    }
-                }
-            }
-            Message::MonitorSize(m) => {
-                if let Some(m) = m {
-                    return self.snap(m);
-                }
             }
             Message::Key(k, m) => return self.key(k, m),
-            Message::Poke => self.poke(),
             Message::WinResized(s) => {
                 self.win_size = s;
                 self.photo_resized();
-                let l = self.layout();
-                if l.window.borderless && l.window.lock_aspect && !self.fullscreen {
-                    let target_h = (s.width / self.aspect()).round();
-                    if (s.height - target_h).abs() > 1.5
-                        && let Some(id) = self.win
-                    {
-                        let ns = Size::new(s.width, target_h);
-                        self.win_size = ns;
-                        return window::resize(id, ns);
-                    }
-                }
             }
             Message::WinMaximized(maximized) => self.maximized = maximized,
             Message::WinFocused(focused) => {
                 self.window_focused = focused;
                 if !focused {
-                    self.mini_keyboard = false;
                     self.seek_focus = false;
                     self.scrubbing = false;
                 }
             }
             Message::WinMoved(p) => {
                 self.win_pos = Some(p);
-                let l = self.layout();
-                if l.window.borderless && l.window.snap_to_corners && !self.fullscreen {
-                    self.snap_deadline = Some(Instant::now() + Duration::from_millis(300));
-                }
             }
             Message::FileHover(h) => self.file_hover = h,
             Message::FileDropped(p) => {
@@ -1191,8 +1100,8 @@ impl App {
                 return self.extra_dropped(p);
             }
             Message::CloseRequested => {
-                let pip = self.pip();
-                self.store_geometry(pip);
+                let frameless = self.frameless();
+                self.store_geometry(frameless);
                 self.cfg.save();
                 self.extra_close();
                 self.together_close();
@@ -1358,11 +1267,7 @@ impl App {
             }
             Message::ToggleFullscreen => return self.toggle_fullscreen(),
             Message::TogglePin => {
-                if self.pip() {
-                    self.cfg.mini_always_on_top = !self.cfg.mini_always_on_top;
-                } else {
-                    self.cfg.always_on_top = !self.cfg.always_on_top;
-                }
+                self.cfg.always_on_top = !self.cfg.always_on_top;
                 return Task::batch([self.set_level(), self.save_config()]);
             }
             Message::ToggleRemaining => self.show_remaining = !self.show_remaining,
@@ -1384,34 +1289,29 @@ impl App {
                     self.menu = Menu::None;
                     return Task::none();
                 }
-                let was_pip = self.pip();
-                self.store_geometry(was_pip);
-                if !was_pip {
-                    self.prev_layout.clone_from(&self.cfg.layout);
-                }
+                let was_frameless = self.frameless();
+                self.store_geometry(was_frameless);
                 self.cfg.layout = id;
                 self.menu = Menu::None;
                 self.sidebar_open = self.layout().sidebar.enabled;
                 self.hover_seek = None;
                 self.seek_focus = false;
                 self.over_chrome = false;
-                let t = self.apply_layout(was_pip);
+                let t = self.apply_layout(was_frameless);
                 return Task::batch([t, self.save_config()]);
             }
-            Message::BackToFull => {
-                let id = self.prev_layout.clone();
-                return self.update(Message::SetLayout(id));
+            Message::CycleLayout => {
+                let layouts = &self.catalog.layouts;
+                let at = layouts
+                    .iter()
+                    .position(|l| l.meta.id == self.cfg.layout)
+                    .unwrap_or(0);
+                let next = layouts[(at + 1) % layouts.len()].meta.id.clone();
+                return self.update(Message::SetLayout(next));
             }
             Message::ToggleTogether => {
-                if self.pip() {
-                    self.toast = Some((
-                        "Watch Together opens in the full player.".into(),
-                        Instant::now(),
-                    ));
-                } else {
-                    self.together_open = !self.together_open;
-                    self.menu = Menu::None;
-                }
+                self.together_open = !self.together_open;
+                self.menu = Menu::None;
             }
             Message::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Message::OpenSettings(o) => {
@@ -1465,10 +1365,22 @@ impl App {
                 self.poke();
                 self.over_chrome = over;
             }
-            Message::MiniHover(hover) => {
-                self.mini_hover = hover;
-                if !hover {
-                    self.mini_keyboard = false;
+            Message::VideoDown => self.video_press = Some(self.cursor),
+            Message::VideoUp => {
+                if self.video_press.take().is_some() {
+                    return self.update(Message::TogglePause);
+                }
+            }
+            Message::CursorMoved(p) => {
+                self.cursor = p;
+                self.poke();
+                if let Some(start) = self.video_press
+                    && (p.x - start.x).hypot(p.y - start.y) > 4.0
+                {
+                    self.video_press = None;
+                    if let Some(id) = self.win {
+                        return window::drag(id);
+                    }
                 }
             }
             Message::Toast(s) => self.toast = (!s.is_empty()).then(|| (s, Instant::now())),
@@ -1567,7 +1479,7 @@ impl App {
             && self.playing()
             && self.chrome.to > 0.0
             && self.chrome_hold_free()
-            && self.autohide_applies())
+            && self.autohide())
         .then(|| {
             let deadline =
                 self.last_activity + Duration::from_millis(self.tokens.autohide_ms.into());
@@ -1581,7 +1493,7 @@ impl App {
         if let Some(delay) = self.subs_deadline() {
             subs.push(iced::time::every(delay).map(|_| Message::Sub(crate::subs::SubMsg::Tick)));
         }
-        if animating || self.toast.is_some() || self.snap_deadline.is_some() {
+        if animating || self.toast.is_some() {
             let delay = if animating { 16 } else { 100 };
             subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));
         }
@@ -1600,7 +1512,9 @@ fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Opti
         {
             Some(Message::Key(key, modifiers))
         }
-        Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => Some(Message::Poke),
+        Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::CursorMoved(position))
+        }
         Event::Window(window::Event::Resized(s)) => Some(Message::WinResized(s)),
         Event::Window(window::Event::Focused) => Some(Message::WinFocused(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::WinFocused(false)),
