@@ -84,7 +84,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 0. **Finish the round-3 restyle deviations** listed in §2a (Cinema scrims first), re-screenshot, compare with comps.
 1. **Performance pass** (biggest gap vs PRD): startup < 150 ms to window (lazy wgpu/FFmpeg/font init, defer probing),
    RAM (keep frames on GPU / zero-copy HW surfaces, smaller queues, frame pools, avoid CPU NV12 copies), 4K memory.
-3. M1 features: subtitles (SRT/ASS/WebVTT/PGS + OpenSubtitles/SubDL search), track selection, pitch-corrected speed,
+3. M1 features: ~~subtitles, online search, track selection, pitch-corrected speed~~ (Wave 2A, branch `wave2a`, see session log),
    playlist/folder playback, thumbnails on seek, frame step back, HLS/DASH/RTSP.
 4. Wire Watch Together into the UI (host/guest panel, RemoteFile → FFmpeg AVIO).
 5. CI (GitHub Actions: Win/macOS/Linux build + tests, cargo-deny/audit), then decoder sandbox (M2).
@@ -97,6 +97,26 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - 2026-12-02 (Linux setup) — Enabled development on CachyOS: installed rustup/stable, made
   `rust-toolchain.toml` host-agnostic and target-scoped `.cargo/config.toml` env, documented Arch deps.
   `cargo build --workspace` OK; `cargo test --workspace` 72 passed / 0 failed / 2 ignored.
+- 2026-12-02 (Wave 2A, branch `wave2a`) — Subtitles, tracks and speed wired into the app. New modules only, small hooks in
+  `app.rs`/`engine.rs`: `subs.rs` (+`subs/{render,online,feed}.rs`: state, auto-select, ASS event parsing, online search),
+  `speed.rs`, `ui/{subtitles,tracks,subsearch}.rs`, `engine/tracks.rs`. One `Message::Sub(SubMsg)` carries all new messages.
+  * Speed 0.25-4x with pitch preservation: `AudioFeed` now wraps `StretchFeeder` (resample at 1.0, stretch in the feeder;
+    no flush/seek on rate change). Keys `[` `]` (+-0.1x), `\` reset; menu has 10 steps; toast shows speed.
+  * Delays: `-`/`=` audio +-50 ms (`SharedAudioParams::set_audio_delay_us`), `Z`/`X` subtitle +-100 ms; also in the menus.
+  * Menus: CC menu (embedded tracks, sidecars via `find_sidecar_subtitles`, Load file..., Find online..., delay), audio menu
+    (tracks + delay, video tracks if >1). `V`/`B` cycle subtitle/audio tracks. Auto-select: preferred languages (config, else
+    system locale, else English); sidecar beats embedded; forced tracks skipped; a lone language-less `movie.srt` is used.
+  * Rendering: overlay in `ui/subtitles.rs` (outline + shadow, Manrope, size relative to video height, ASS style/colour/
+    alignment/`\pos` scaled from PlayRes, bitmap subs scaled from canvas). Embedded text events come from `SubFeed`
+    (worker -> UI); the UI only rebuilds cues at boundaries and arms a one-shot timer for the next boundary.
+    Known gap: Manrope has no italic face, so `\i`/`<i>` renders upright.
+  * Online search: opt-in panel, OpenSubtitles + SubDL, keys in `config.toml` (`opensubtitles_key`, `subdl_key`,
+    plaintext; `Secret` type never prints in Debug; errors are redacted). Saves `<video>.<lang>.srt` or to the cache dir.
+  * Debug aids (debug builds): `KINORA_SCREENSHOT_AT=<sec>` waits for playback position; `KINORA_DEBUG_ACTIONS=
+    "speed=2;sub_delay=300;audio_delay=-100;audio=2;sub=ext:0|emb:3|off;menu=subtitles|audio|speed;search;settings"`.
+    `RUST_LOG=kinora=debug` prints an "av sync" line every 2 s (clock vs shown frame).
+  * Not verified: real OpenSubtitles/SubDL responses (no keys; provider crate is fixture-tested), bitmap (PGS) subs on real
+    media, audible pitch at 2x/0.5x (clock/video sync checked in logs).
 - 2026-12-02 (Wave 2B) — Queue/folder playback + m3u, per-file resume, poster generation, seek thumbnails (worker thread),
   chapter keys, frame step via pipeline, A-B loop, screenshots, open-URL dialog, buffering badge. New modules: `playlist.rs`,
   `resume.rs`, `thumbs.rs`, `abloop.rs`, `capture.rs`, `urls.rs`, `bg.rs`, `app/extra.rs`, `ui/extra.rs`.

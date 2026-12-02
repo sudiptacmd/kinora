@@ -215,3 +215,137 @@ async fn approval_is_required_and_matching_identity_enables_sync_only() {
     assert!(guest.take_remote_file().is_none());
     guest.leave().await.unwrap();
 }
+
+#[tokio::test]
+async fn clock_is_refreshed_and_quality_reports_a_direct_route() {
+    let file = TestFile::new(&vec![5; 300_000]);
+    let host = HostSession::bind(&file.0, 1, NetworkMode::Loopback, |_| async { true })
+        .await
+        .unwrap();
+    let ticket = host.ticket().unwrap();
+    let mut guest = timeout(
+        TEST_TIMEOUT,
+        GuestSession::connect(
+            &ticket,
+            GuestOptions {
+                network: NetworkMode::Loopback,
+                clock_refresh: Duration::from_millis(100),
+                ..GuestOptions::default()
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut clock = guest.subscribe_clock();
+    for _ in 0..3 {
+        timeout(TEST_TIMEOUT, clock.changed()).await.unwrap().unwrap();
+        assert!(clock.borrow().offset_us.abs() < 100_000);
+    }
+    let quality = guest.quality();
+    assert_eq!(quality.route, kinora_together::Route::Direct);
+    assert_eq!(quality.read_errors, 0);
+
+    // Reads past the cache budget fail fast once cancelled, even mid-session.
+    let mut remote = guest.take_remote_file().unwrap();
+    let canceller = remote.canceller();
+    tokio::task::spawn_blocking(move || {
+        let mut byte = [0; 1];
+        remote.read_exact(&mut byte).unwrap();
+        canceller.cancel();
+        assert!(canceller.is_cancelled());
+        assert_eq!(
+            remote.read(&mut byte).unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    })
+    .await
+    .unwrap();
+    guest.leave().await.unwrap();
+}
+
+/// Send one hand-built frame on a fresh range stream and report whether the host
+/// answered with data (true) or tore the connection down (false).
+async fn raw_range(guest: &GuestSession, offset: u64, len: u32) -> bool {
+    use kinora_together::protocol::{Message, Range, encode_frame};
+    // Encode a valid request, then patch in the (possibly invalid) values.
+    let mut frame = encode_frame(&Message::Range(Range { offset: 0, len: 1 })).unwrap();
+    frame.truncate(frame.len() - 2); // drop the one-byte offset and length varints
+    let varint = |mut value: u64| {
+        let mut out = Vec::new();
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    };
+    frame.extend(varint(offset));
+    frame.extend(varint(u64::from(len)));
+    let body = (frame.len() - 4) as u32;
+    frame[..4].copy_from_slice(&body.to_be_bytes());
+
+    let connection = guest.connection();
+    let Ok((mut send, mut recv)) = connection.open_bi().await else {
+        return false;
+    };
+    if send.write_all(&frame).await.is_err() || send.finish().is_err() {
+        return false;
+    }
+    let mut first = [0; 1];
+    matches!(
+        timeout(TEST_TIMEOUT, recv.read(&mut first)).await.unwrap(),
+        Ok(Some(1))
+    )
+}
+
+#[tokio::test]
+async fn host_refuses_oversized_and_out_of_file_ranges() {
+    let file = TestFile::new(&vec![9u8; 1_000_000]);
+    let join = |host: &HostSession| {
+        let ticket = host.ticket().unwrap();
+        async move {
+            GuestSession::connect(
+                &ticket,
+                GuestOptions {
+                    network: NetworkMode::Loopback,
+                    ..GuestOptions::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let host = HostSession::bind(&file.0, 1, NetworkMode::Loopback, |_| async { true })
+        .await
+        .unwrap();
+
+    // A well-formed in-file request works.
+    let guest = join(&host).await;
+    assert!(raw_range(&guest, 999_000, 1000).await);
+    // Over 4 MiB, past the end of the file, and overflowing offsets all end the
+    // session; nothing outside the shared file is ever served.
+    for (offset, len) in [(0, 4 * 1024 * 1024 + 1), (999_001, 1000), (u64::MAX, 8)] {
+        let guest = join(&host).await;
+        assert!(!raw_range(&guest, offset, len).await, "{offset} {len}");
+        timeout(TEST_TIMEOUT, guest.disconnected()).await.unwrap();
+    }
+
+    // Sync-only guests may not open range streams at all.
+    let identity = fingerprint(&file.0).unwrap();
+    let mut options = GuestOptions {
+        network: NetworkMode::Loopback,
+        local_file: Some(identity),
+        ..GuestOptions::default()
+    };
+    options.clock_refresh = Duration::from_secs(60);
+    let sync_only = GuestSession::connect(&host.ticket().unwrap(), options)
+        .await
+        .unwrap();
+    assert_eq!(sync_only.mode(), JoinMode::SyncOnly);
+    assert!(!raw_range(&sync_only, 0, 10).await);
+    timeout(TEST_TIMEOUT, sync_only.disconnected()).await.unwrap();
+}

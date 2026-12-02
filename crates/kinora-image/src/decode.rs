@@ -160,7 +160,7 @@ fn decode_raw(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
             // Container EXIF wins; RAF/DNG previews often carry their own.
             let orientation = p
                 .exif
-                .and_then(|t| ExifBlock::from_tiff(t))
+                .and_then(ExifBlock::from_tiff)
                 .or_else(|| ExifBlock::from_file_bytes(ImageFormat::Jpeg, p.jpeg))
                 .map(|b| b.orientation())
                 .unwrap_or_default();

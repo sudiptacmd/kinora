@@ -72,6 +72,8 @@ icons! {
     Emoji => "emoji",
     Slideshow => "slideshow",
     Plus => "plus",
+    Search => "search",
+    Check => "check",
     Camera => "camera",
     Loop => "loop",
 }

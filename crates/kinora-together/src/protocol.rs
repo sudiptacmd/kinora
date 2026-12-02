@@ -6,46 +6,66 @@ use kinora_core::{Micros, PlaybackState};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+/// ALPN identifier negotiated by every Watch Together connection.
 pub const ALPN: &[u8] = b"kinora/together/1";
+/// Protocol version carried by every frame.
 pub const VERSION: u8 = 1;
 /// Maximum encoded payload size, excluding the four-byte prefix.
 pub const MAX_FRAME_SIZE: usize = 64 * 1024;
+/// Largest byte range a guest may request in one stream (4 MiB).
 pub const MAX_RANGE_LEN: u32 = 4 * 1024 * 1024;
+/// Longest accepted shared file name in bytes.
 pub const MAX_FILE_NAME_BYTES: usize = 1024;
 const MAX_CHAT_BYTES: usize = 4096;
 const MAX_REACTION_BYTES: usize = 64;
 
+/// A malformed, oversized, unsupported or unexpected wire message.
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
+    /// The frame length is zero, too small or above 64 KiB.
     #[error("invalid frame length")]
     FrameSize,
+    /// The frame carries a version this build does not speak.
     #[error("unsupported protocol version {0}")]
     Version(u8),
+    /// The payload is not canonical postcard for any message.
     #[error("invalid postcard payload")]
     Encoding,
+    /// A field failed validation.
     #[error("invalid {0}")]
     Invalid(&'static str),
+    /// A valid message arrived at the wrong time.
     #[error("unexpected {0}")]
     Unexpected(&'static str),
+    /// The stream failed.
     #[error(transparent)]
     Io(#[from] io::Error),
 }
 
+/// Size and sampled BLAKE3 digest identifying a file without hashing all of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileIdentity {
+    /// File size in bytes.
     pub size: u64,
+    /// BLAKE3 of the size and first/middle/last 1 MiB.
     pub fingerprint: [u8; 32],
 }
 
+/// What the host tells a guest about the shared file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMeta {
+    /// Bare file name (no directories).
     pub name: String,
+    /// File size in bytes.
     pub size: u64,
+    /// Media duration in microseconds.
     pub duration_us: Micros,
+    /// See [`FileIdentity::fingerprint`].
     pub fingerprint: [u8; 32],
 }
 
 impl FileMeta {
+    /// The size and fingerprint as a comparable identity.
     pub fn identity(&self) -> FileIdentity {
         FileIdentity {
             size: self.size,
@@ -62,9 +82,12 @@ impl FileMeta {
     }
 }
 
+/// How an approved guest gets the media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JoinMode {
+    /// Fetch byte ranges from the host on demand.
     Stream,
+    /// The guest has an identical file; only playback state is exchanged.
     SyncOnly,
 }
 
@@ -82,13 +105,19 @@ enum WirePlaybackState {
     Error,
 }
 
+/// Host-authoritative playback state.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Sync {
+    /// Playing, paused, buffering, ...
     #[serde(with = "WirePlaybackState")]
     pub state: PlaybackState,
+    /// Media position at `host_time_us`.
     pub pos_us: Micros,
+    /// Playback rate, 0.25 to 4.0.
     pub rate: f64,
+    /// Host clock when `pos_us` was sampled ([`crate::local_time_us`] on the host).
     pub host_time_us: Micros,
+    /// Increases with every update from the host.
     pub seq: u64,
 }
 
@@ -103,9 +132,12 @@ impl Sync {
     }
 }
 
+/// Chat and reactions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SocialMessage {
+    /// A chat line (at most 4 KiB, no control characters).
     Chat(String),
+    /// An emoji reaction (at most 64 bytes).
     Reaction(String),
 }
 
@@ -125,13 +157,17 @@ impl SocialMessage {
     }
 }
 
+/// A request for bytes of the one shared file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
+    /// First byte requested.
     pub offset: u64,
+    /// Number of bytes, 1 to [`MAX_RANGE_LEN`].
     pub len: u32,
 }
 
 impl Range {
+    /// Exclusive end offset; errors when the length is zero or too large.
     pub fn end(self) -> Result<u64, ProtocolError> {
         if self.len == 0 || self.len > MAX_RANGE_LEN {
             return Err(ProtocolError::Invalid("range length"));
@@ -145,28 +181,46 @@ impl Range {
 /// A frame body. All bodies, including Hello and Range, carry the version byte.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Message {
+    /// Host to guest: description of the shared file.
     Hello {
+        /// The file being shared.
         file_meta: FileMeta,
     },
+    /// Guest to host: ask to join, optionally offering a local copy.
     JoinRequest {
+        /// Identity of a local file the guest might already own.
         local_file: Option<FileIdentity>,
     },
+    /// Host to guest: the join was approved.
     JoinAccept {
+        /// Chosen delivery mode.
         mode: JoinMode,
     },
+    /// Host to guest: the join was refused.
     JoinReject,
+    /// Host to guest: playback state.
     Sync(Sync),
+    /// Guest to host: clock probe.
     Ping {
+        /// Guest clock when sent.
         guest_send_us: Micros,
     },
+    /// Host to guest: clock probe reply.
     Pong {
+        /// Echo of the ping timestamp.
         guest_send_us: Micros,
+        /// Host clock when the ping arrived.
         host_recv_us: Micros,
+        /// Host clock when this reply was sent.
         host_send_us: Micros,
     },
+    /// Chat line.
     Chat(String),
+    /// Emoji reaction.
     Reaction(String),
+    /// Orderly goodbye.
     Bye,
+    /// Guest to host on a range stream: request bytes.
     Range(Range),
 }
 

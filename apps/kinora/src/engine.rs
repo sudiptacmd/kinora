@@ -7,12 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kinora_audio::{AudioOutput, AudioProducer, PushOutcome, Resampler, remap_channels};
+use kinora_audio::{AudioOutput, AudioProducer, PushOutcome, Resampler, StretchFeeder, remap_channels};
 use kinora_core::{
     AudioChunk, Command, Event, MasterClock, MediaInfo, Micros, PlaybackState, SharedAudioParams,
     TrackKind, VideoFrame,
 };
 use kinora_media::{AudioTarget, Pipeline, PipelineEvent, open_source};
+
+use crate::subs::{SubBatch, SubFeed};
+
+mod tracks;
 
 pub trait Engine: std::fmt::Debug {
     fn open(&mut self, path: &Path);
@@ -29,6 +33,12 @@ pub trait Engine: std::fmt::Debug {
         false
     }
     fn poll_events(&mut self, out: &mut Vec<Event>);
+    /// Audio delay in microseconds (positive: audio is heard later).
+    fn set_audio_delay(&mut self, _us: Micros) {}
+    /// New embedded subtitle events since the last call.
+    fn poll_subtitles(&mut self) -> Option<SubBatch> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +113,7 @@ pub struct RealEngine {
     events: Receiver<(u64, Event)>,
     event_tx: Sender<(u64, Event)>,
     frame: FrameFeed,
+    subs: SubFeed,
     buffering: Arc<AtomicBool>,
     session: u64,
     revision: u64,
@@ -120,6 +131,7 @@ impl RealEngine {
             events,
             event_tx,
             frame: FrameFeed::default(),
+            subs: SubFeed::default(),
             buffering: Arc::new(AtomicBool::new(false)),
             session: 0,
             revision: 0,
@@ -136,6 +148,7 @@ impl RealEngine {
                 wake: self.wake.clone(),
                 events: self.event_tx.clone(),
                 frame: self.frame.clone(),
+                subs: self.subs.clone(),
                 buffering: Arc::clone(&self.buffering),
                 session_id: 0,
                 revision: 0,
@@ -175,6 +188,7 @@ impl Engine for RealEngine {
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
+        self.subs.select(self.session);
         self.send(Request::Open {
             session: self.session,
             revision: self.revision,
@@ -186,6 +200,7 @@ impl Engine for RealEngine {
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
+        self.subs.select(self.session);
         if self.requests.is_some() {
             self.send(Request::Close);
         }
@@ -229,6 +244,14 @@ impl Engine for RealEngine {
         &self.frame
     }
 
+    fn set_audio_delay(&mut self, us: Micros) {
+        self.params.set_audio_delay_us(us);
+    }
+
+    fn poll_subtitles(&mut self) -> Option<SubBatch> {
+        self.subs.take()
+    }
+
     fn buffering(&self) -> bool {
         self.buffering.load(Ordering::Relaxed)
     }
@@ -249,6 +272,7 @@ struct Worker {
     wake: async_channel::Sender<()>,
     events: Sender<(u64, Event)>,
     frame: FrameFeed,
+    subs: SubFeed,
     buffering: Arc<AtomicBool>,
     session_id: u64,
     revision: u64,
@@ -374,6 +398,7 @@ impl Worker {
         };
         let to = to.clamp(0, s.pipeline.info().duration.unwrap_or(Micros::MAX).max(0));
         s.pipeline.seek(to, exact);
+        self.subs.reset(self.session_id);
         if let Some(audio) = &mut s.audio {
             audio.output.flush();
             audio.reset();
@@ -398,11 +423,9 @@ impl Worker {
         self.revision = revision;
         if let Command::SetRate(rate) = command {
             if rate.is_finite() && self.params.rate() != rate.clamp(0.25, 4.0) {
+                // The stretch feeder follows the shared rate live, so no flush or seek is needed.
                 self.params.set_rate(rate);
                 self.clock.set_rate(self.params.rate());
-                if self.session.as_ref().is_some_and(|s| s.audio.is_some()) {
-                    self.seek(self.clock.now(), true);
-                }
             }
             return;
         }
@@ -429,6 +452,7 @@ impl Worker {
                     self.emit(Event::Position(0));
                 }
             }
+            Command::SelectTrack { kind, id } => self.select_track(kind, id),
             Command::Seek { to, exact } => self.seek(to, exact),
             Command::SeekRelative(delta) => self.seek(self.clock.now().saturating_add(delta), true),
             _ => {}
@@ -482,12 +506,14 @@ impl Worker {
     }
 
     fn update(&mut self) {
+        self.pump_subtitles();
+        let playing = self.state == PlaybackState::Playing;
+        let now = self.clock.now();
+        self.log_sync(now, playing);
         let Some(s) = self.session.as_mut() else {
             return;
         };
-        let playing = self.state == PlaybackState::Playing;
-        let now = self.clock.now();
-        let update = s.update(now, playing, self.params.rate());
+        let update = s.update(now, playing);
         let SessionUpdate {
             frame,
             ended,
@@ -591,7 +617,7 @@ impl Session {
                         sample_rate: output.sample_rate(),
                         channels: output.channels(),
                     };
-                    Some(AudioFeed::new(output, producer))
+                    Some(AudioFeed::new(output, producer, Arc::clone(params)))
                 }
                 Err(err) => {
                     warning = Some(format!("Audio output is unavailable. {err}"));
@@ -644,7 +670,7 @@ impl Session {
         ))
     }
 
-    fn update(&mut self, now: Micros, playing: bool, rate: f64) -> Result<SessionUpdate, String> {
+    fn update(&mut self, now: Micros, playing: bool) -> Result<SessionUpdate, String> {
         let serial = self.pipeline.serial();
         let mut buffering = None;
         for event in self.pipeline.events().try_iter() {
@@ -671,7 +697,7 @@ impl Session {
         };
         if playing {
             if let Some(audio) = &mut self.audio {
-                audio.feed(&self.pipeline, self.audio_eof, rate)?;
+                audio.feed(&self.pipeline, self.audio_eof)?;
             } else {
                 // Consume queued audio to keep the demuxer moving when playing silently.
                 for _ in 0..32 {
@@ -776,68 +802,73 @@ impl Session {
 
 struct AudioFeed {
     output: AudioOutput,
-    producer: AudioProducer,
-    pending: VecDeque<(AudioChunk, f64)>,
-    resampler: Option<(Resampler, f64)>,
+    feeder: StretchFeeder,
+    /// Device-format chunks (media speed) waiting for room in the feeder.
+    pending: VecDeque<AudioChunk>,
+    resampler: Option<Resampler>,
     next_pts: Option<Micros>,
+    /// End of stream reached and the stretcher tail flushed.
+    finished: bool,
 }
 
 impl AudioFeed {
-    fn new(output: AudioOutput, producer: AudioProducer) -> Self {
+    fn new(output: AudioOutput, producer: AudioProducer, params: Arc<SharedAudioParams>) -> Self {
         Self {
             output,
-            producer,
+            feeder: StretchFeeder::new(producer, params),
             pending: VecDeque::new(),
             resampler: None,
             next_pts: None,
+            finished: false,
         }
     }
 
     fn reset(&mut self) {
+        self.feeder.flush();
         self.pending.clear();
         self.resampler = None;
         self.next_pts = None;
+        self.finished = false;
     }
 
     fn is_empty(&self) -> bool {
-        self.pending.is_empty() && self.resampler.is_none() && self.producer.queued_frames() == 0
+        self.finished && self.pending.is_empty() && self.resampler.is_none() && self.feeder.is_idle()
     }
 
-    fn feed(&mut self, pipeline: &Pipeline, eof: bool, rate: f64) -> Result<(), String> {
+    fn feed(&mut self, pipeline: &Pipeline, eof: bool) -> Result<(), String> {
         loop {
-            if let Some((chunk, speed)) = self.pending.pop_front() {
-                match self
-                    .producer
-                    .push_at_rate(chunk, speed)
-                    .map_err(|err| err.to_string())?
-                {
+            if let Some(chunk) = self.pending.pop_front() {
+                match self.feeder.push(chunk).map_err(|err| err.to_string())? {
                     PushOutcome::Pushed => continue,
                     PushOutcome::WouldBlock(chunk) => {
-                        self.pending.push_front((chunk, speed));
+                        self.pending.push_front(chunk);
                         return Ok(());
                     }
                 }
             }
             let Some(chunk) = pipeline.recv_audio_timeout(Duration::ZERO) else {
-                if eof && self.resampler.is_some() {
-                    self.finish_resampler()?;
-                    continue;
+                if eof && !self.finished {
+                    if self.resampler.is_some() {
+                        self.finish_resampler()?;
+                        continue;
+                    }
+                    self.feeder.finish().map_err(|err| err.to_string())?;
+                    self.finished = true;
                 }
+                // Move stretched output into the ring as the device frees space.
+                self.feeder.pump().map_err(|err| err.to_string())?;
                 return Ok(());
             };
-            self.convert(chunk, rate)?;
+            self.convert(chunk)?;
         }
     }
 
-    fn convert(&mut self, chunk: AudioChunk, rate: f64) -> Result<(), String> {
-        let channels = self.producer.channels();
-        let device_rate = self.producer.sample_rate();
-        let input_rate = (f64::from(chunk.sample_rate) * rate).round().max(1.0) as u32;
-        if self
-            .resampler
-            .as_ref()
-            .is_some_and(|(resampler, speed)| resampler.in_rate() != input_rate || *speed != rate)
-        {
+    /// Bring a decoded chunk to the device format at media speed; time stretching happens in the
+    /// feeder, so the resampling ratio never depends on the playback rate.
+    fn convert(&mut self, chunk: AudioChunk) -> Result<(), String> {
+        let channels = self.feeder.channels();
+        let device_rate = self.feeder.sample_rate();
+        if self.resampler.as_ref().is_some_and(|resampler| resampler.in_rate() != chunk.sample_rate) {
             self.finish_resampler()?;
         }
         let samples = if chunk.channels == channels {
@@ -847,70 +878,41 @@ impl AudioFeed {
             remap_channels(&chunk.samples, chunk.channels, channels, &mut remapped);
             remapped
         };
-        if input_rate == device_rate {
-            self.queue(chunk.pts, samples, rate);
+        if chunk.sample_rate == device_rate {
+            self.queue(chunk.pts, samples);
         } else {
             if self.resampler.is_none() {
-                let resampler = Resampler::new(input_rate, device_rate, channels)
-                    .map_err(|err| err.to_string())?;
-                self.resampler = Some((resampler, rate));
+                let resampler = Resampler::new(chunk.sample_rate, device_rate, channels).map_err(|err| err.to_string())?;
+                self.resampler = Some(resampler);
                 self.next_pts = Some(chunk.pts);
             }
-            if let Some((resampler, _)) = &mut self.resampler {
+            if let Some(resampler) = &mut self.resampler {
                 let mut converted = Vec::new();
-                resampler
-                    .process(&samples, &mut converted)
-                    .map_err(|err| err.to_string())?;
-                self.queue(self.next_pts.unwrap_or(chunk.pts), converted, rate);
+                resampler.process(&samples, &mut converted).map_err(|err| err.to_string())?;
+                self.queue(self.next_pts.unwrap_or(chunk.pts), converted);
             }
         }
         Ok(())
     }
 
     fn finish_resampler(&mut self) -> Result<(), String> {
-        if let Some((mut resampler, rate)) = self.resampler.take() {
+        if let Some(mut resampler) = self.resampler.take() {
             let mut converted = Vec::new();
-            resampler
-                .finish(&mut converted)
-                .map_err(|err| err.to_string())?;
-            self.queue(self.next_pts.unwrap_or(0), converted, rate);
+            resampler.finish(&mut converted).map_err(|err| err.to_string())?;
+            self.queue(self.next_pts.unwrap_or(0), converted);
             self.next_pts = None;
         }
         Ok(())
     }
 
-    fn queue(&mut self, pts: Micros, samples: Vec<f32>, rate: f64) {
-        let channels = self.producer.channels();
-        let sample_rate = self.producer.sample_rate();
-        let capacity = self.producer.capacity_frames() * usize::from(channels);
-        let time = |count: usize| {
-            (count as f64 * (1_000_000.0 * rate / f64::from(sample_rate) / f64::from(channels)))
-                .round() as Micros
-        };
-        self.next_pts = Some(pts.saturating_add(time(samples.len())));
-        if samples.len() > capacity {
-            self.pending
-                .extend(samples.chunks(capacity).enumerate().map(|(i, samples)| {
-                    (
-                        AudioChunk {
-                            pts: pts.saturating_add(time(i * capacity)),
-                            sample_rate,
-                            channels,
-                            samples: samples.to_vec(),
-                        },
-                        rate,
-                    )
-                }));
-        } else if !samples.is_empty() {
-            self.pending.push_back((
-                AudioChunk {
-                    pts,
-                    sample_rate,
-                    channels,
-                    samples,
-                },
-                rate,
-            ));
+    fn queue(&mut self, pts: Micros, samples: Vec<f32>) {
+        let channels = self.feeder.channels();
+        let sample_rate = self.feeder.sample_rate();
+        let frames = samples.len() / usize::from(channels.max(1));
+        let duration = (frames as f64 * 1_000_000.0 / f64::from(sample_rate)).round() as Micros;
+        self.next_pts = Some(pts.saturating_add(duration));
+        if !samples.is_empty() {
+            self.pending.push_back(AudioChunk { pts, sample_rate, channels, samples });
         }
     }
 }

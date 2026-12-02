@@ -120,6 +120,7 @@ pub enum Message {
     Toast(String),
     MonitorSize(Option<Size>),
     Noop,
+    Sub(crate::subs::SubMsg),
     Extra(extra::Msg),
     #[cfg(debug_assertions)]
     ScreenshotSaved(Result<PathBuf, String>),
@@ -154,6 +155,7 @@ pub struct App {
     pub timecode: [String; 3],
     timecode_secs: [i64; 3],
     pub selected_audio: Option<u32>,
+    pub subs: crate::subs::Subs,
     pub pending_resume: Option<Micros>,
     events: Vec<CoreEvent>,
     wake: Wake,
@@ -276,6 +278,7 @@ impl App {
         let mut engine = Box::new(RealEngine::new(wake_tx.clone()));
         engine.command(Command::SetVolume(cfg.volume));
         engine.command(Command::SetMuted(cfg.muted));
+        let subs = crate::subs::Subs::new(&cfg);
         let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
@@ -302,6 +305,7 @@ impl App {
             timecode: [fmt_time(0), fmt_time(0), fmt_time(0)],
             timecode_secs: [0; 3],
             selected_audio: None,
+            subs,
             pending_resume: None,
             events: Vec::new(),
             wake: Wake(wake_rx),
@@ -411,7 +415,7 @@ impl App {
     }
 
     fn chrome_hold_free(&self) -> bool {
-        !(self.over_chrome || self.scrubbing || self.menu != Menu::None || self.seek_focus)
+        !(self.over_chrome || self.scrubbing || self.menu != Menu::None || self.seek_focus || self.subs.search.open)
     }
 
     /// Auto-hide by inactivity applies (full layouts and fullscreen; PiP uses hover instead).
@@ -544,6 +548,7 @@ impl App {
                     self.chapter_starts.sort_unstable();
                     self.chapter_starts.dedup();
                     self.info = Some(info);
+                    self.subs_on_opened();
                     self.extra_on_opened();
                     if let Some(p) = self.pending_resume.take() {
                         self.apply_resume(p);
@@ -569,6 +574,7 @@ impl App {
             }
         }
         self.events = evs;
+        self.subs_sync();
         self.extra_on_sync();
         self.refresh_timecode();
     }
@@ -696,6 +702,7 @@ impl App {
         let extra = self.extra_begin_media(&path);
         self.state = PlaybackState::Loading;
         self.view = View::Player;
+        let scan = self.subs_on_open(&path);
         self.engine.open(&path);
         self.title = if remote {
             crate::urls::display_title(&path.to_string_lossy())
@@ -711,7 +718,7 @@ impl App {
             Some("playlist") => self.sidebar_open = true,
             _ => {}
         }
-        Task::batch([save, extra])
+        Task::batch([save, scan, extra])
     }
 
     fn queue_index(&self) -> Option<usize> {
@@ -768,6 +775,9 @@ impl App {
                 iced::widget::operation::focus_next()
             };
         }
+        if let Some(task) = self.subs_key(&key, mods) {
+            return task;
+        }
         if let Some(task) = self.extra_key(&key, mods) {
             return task;
         }
@@ -796,6 +806,8 @@ impl App {
             Key::Named(Named::Escape) => {
                 if self.settings_open {
                     self.settings_open = false;
+                } else if self.subs.search.open {
+                    self.subs.search.open = false;
                 } else if self.menu != Menu::None {
                     self.menu = Menu::None;
                 } else if self.together_open {
@@ -850,9 +862,10 @@ impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         self.now = Instant::now();
         let task = self.handle_message(msg);
+        let follow = self.subs_followup();
         let extra = self.extra_post();
         self.refresh_chrome();
-        Task::batch([task, extra])
+        Task::batch([task, follow, extra])
     }
 
     fn handle_message(&mut self, msg: Message) -> Task<Message> {
@@ -1048,11 +1061,8 @@ impl App {
                 self.menu = Menu::None;
                 self.cmd(Command::Seek { to, exact: true });
             }
-            Message::SelectAudio(id) => {
-                self.selected_audio = Some(id);
-                self.menu = Menu::None;
-                self.cmd(Command::SelectTrack { kind: kinora_core::TrackKind::Audio, id: Some(id) });
-            }
+            Message::SelectAudio(id) => self.select_audio_track(id),
+            Message::Sub(m) => return self.sub_update(m),
             Message::SeekBy(s) => {
                 self.poke();
                 self.cmd(Command::SeekRelative(s * 1_000_000));
@@ -1091,9 +1101,7 @@ impl App {
                 self.engine.command(Command::SetMuted(self.cfg.muted));
             }
             Message::SetRate(r) => {
-                self.rate = r;
-                self.menu = Menu::None;
-                self.cmd(Command::SetRate(r));
+                self.set_speed(r);
             }
             Message::ToggleFullscreen => return self.toggle_fullscreen(),
             Message::TogglePin => {
@@ -1227,6 +1235,7 @@ impl App {
     fn screenshot_ready(&self) -> bool {
         self.screenshot.is_some() && self.win.is_some() && self.fonts_pending == 0 && self.recents_ready
             && self.posters_ready
+            && self.debug_shot_ready()
             && match self.view {
                 View::Home => std::env::args_os().nth(1).is_none(),
                 View::Player => self.frame.is_some() || self.home_error.is_some(),
@@ -1292,6 +1301,9 @@ impl App {
             });
         if let Some(delay) = hide_in {
             subs.push(iced::time::every(delay).map(Message::Tick));
+        }
+        if let Some(delay) = self.subs_deadline() {
+            subs.push(iced::time::every(delay).map(|_| Message::Sub(crate::subs::SubMsg::Tick)));
         }
         if animating || self.toast.is_some() || self.snap_deadline.is_some() {
             let delay = if animating { 16 } else { 100 };
