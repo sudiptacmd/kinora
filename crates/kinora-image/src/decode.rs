@@ -93,12 +93,24 @@ fn decode_inner(data: &[u8], opts: &DecodeOptions) -> Result<Image> {
     if !fmt.is_enabled() {
         return Err(Error::FormatDisabled(fmt));
     }
-    probe_dimensions(fmt, data)?;
+    let dimensions = probe_dimensions(fmt, data)?;
     let exif_orientation = if opts.apply_orientation {
         ExifBlock::from_file_bytes(fmt, data).map(|b| b.orientation())
     } else {
         None
     };
+    if let (ImageFormat::Jpeg, Some((w, h)), Some(max)) = (fmt, dimensions, opts.max_size) {
+        let orientation = exif_orientation.unwrap_or_default();
+        let max = if orientation.swaps_axes() { (max.1, max.0) } else { max };
+        let target = fit_within(w, h, max);
+        // A half-size IDCT is the largest reduction that is worthwhile here. The
+        // other supported IDCT sizes (1/4 and 1/8) are selected by `scale` as needed.
+        if target.0 <= w.div_ceil(2) && target.1 <= h.div_ceil(2)
+            && let Some(decoded) = decode_jpeg_scaled(data, target)
+        {
+            return Ok(orientation.apply(resize_to(decoded, target, true)?));
+        }
+    }
     let raw = decode_raw(fmt, data)?;
     let orientation = if opts.apply_orientation {
         raw.orientation_override.or(exif_orientation).unwrap_or_default()
@@ -186,6 +198,37 @@ pub(crate) fn decode_jpeg(data: &[u8]) -> Result<Image> {
     Image::new(w, h, px).ok_or_else(|| Error::Decode("unexpected JPEG output size".into()))
 }
 
+fn decode_jpeg_scaled(data: &[u8], target: (u32, u32)) -> Option<Image> {
+    use jpeg_decoder::{Decoder, PixelFormat};
+
+    let mut decoder = Decoder::new(data);
+    decoder.set_max_decoding_buffer_size(MAX_ALLOC_BYTES as usize);
+    decoder.scale(target.0.try_into().ok()?, target.1.try_into().ok()?).ok()?;
+    let info = decoder.info()?;
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    if w < target.0 || h < target.1 {
+        return None;
+    }
+    // Keep the established zune path for other colour formats and files the scaled
+    // decoder rejects. It also handles all full-resolution and zoom decodes.
+    check_dimensions(w, h).ok()?;
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    match info.pixel_format {
+        PixelFormat::RGB24 => {
+            for rgb in decoder.decode().ok()?.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        PixelFormat::L8 => {
+            for gray in decoder.decode().ok()? {
+                rgba.extend_from_slice(&[gray, gray, gray, 255]);
+            }
+        }
+        _ => return None,
+    }
+    Image::new(w, h, rgba)
+}
+
 fn decode_image_rs(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
     let f = fmt.image_rs().ok_or(Error::FormatDisabled(fmt))?;
     let mut reader = image::ImageReader::with_format(Cursor::new(data), f);
@@ -243,7 +286,11 @@ pub fn fit_within(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
 
 /// SIMD (AVX2/SSE4/NEON via fast_image_resize) downscale of an RGBA image to fit `max`.
 pub(crate) fn resize_fit(img: Image, max: (u32, u32), opaque: bool) -> Result<Image> {
-    let (nw, nh) = fit_within(img.width, img.height, max);
+    let target = fit_within(img.width, img.height, max);
+    resize_to(img, target, opaque)
+}
+
+fn resize_to(img: Image, (nw, nh): (u32, u32), opaque: bool) -> Result<Image> {
     if (nw, nh) == (img.width, img.height) {
         return Ok(img);
     }

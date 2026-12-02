@@ -126,6 +126,7 @@ const MODE_NV12: u32 = 0;
 const MODE_I420: u32 = 1;
 const MODE_RGBA: u32 = 2;
 const MODE_P010: u32 = 3;
+const MODE_I010: u32 = 4;
 
 struct Targets {
     format: PixelFormat,
@@ -312,6 +313,11 @@ impl VideoRenderer {
                 (wgpu::TextureFormat::Rg8Unorm, w, h, 2),
                 (wgpu::TextureFormat::Rgba8Unorm, cw, ch, 4),
             ],
+            PixelFormat::I010 => &[
+                (wgpu::TextureFormat::Rg8Unorm, w, h, 2),
+                (wgpu::TextureFormat::Rg8Unorm, cw, ch, 2),
+                (wgpu::TextureFormat::Rg8Unorm, cw, ch, 2),
+            ],
             PixelFormat::Rgba8 => &[(wgpu::TextureFormat::Rgba8Unorm, w, h, 4)],
         };
         // Validate before touching GPU state.
@@ -350,7 +356,7 @@ impl VideoRenderer {
             self.targets = Some(Targets { format: frame.format, width: w, height: h, tex, bind_group });
         }
         let targets = self.targets.as_ref().expect("targets just created");
-        for (i, &(_, pw, ph, bpp)) in specs.iter().enumerate() {
+        for (i, &(_, pw, ph, _)) in specs.iter().enumerate() {
             let p = &frame.planes[i];
             queue.write_texture(
                 targets.tex[i].as_image_copy(),
@@ -362,12 +368,12 @@ impl VideoRenderer {
                 },
                 wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
             );
-            let _ = bpp;
         }
         self.mode = match frame.format {
             PixelFormat::Nv12 => MODE_NV12,
             PixelFormat::I420 => MODE_I420,
             PixelFormat::P010 => MODE_P010,
+            PixelFormat::I010 => MODE_I010,
             PixelFormat::Rgba8 => MODE_RGBA,
         };
         self.yuv = YuvParams::new(frame.color_space, frame.color_range);

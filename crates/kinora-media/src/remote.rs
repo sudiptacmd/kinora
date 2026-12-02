@@ -8,7 +8,7 @@ mod worker;
 
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,46 @@ pub fn enabled() -> bool {
     std::env::var_os("KINORA_NO_SANDBOX").as_deref() != Some("1".as_ref())
 }
 
+struct WarmWorker {
+    spare: Arc<Mutex<Option<WorkerProcess>>>,
+    replenish: Sender<()>,
+}
+
+static WARM_WORKER: OnceLock<WarmWorker> = OnceLock::new();
+
+/// Keep one process ready for local playback. Call after presenting the first window.
+/// Each process gets one input and installs its usual policy before probing that input.
+pub fn warm_local_decoder() {
+    if !enabled() {
+        return;
+    }
+    WARM_WORKER.get_or_init(|| {
+        let (replenish, demand) = crossbeam_channel::bounded(1);
+        let spare = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&spare);
+        // On Linux the worker's parent-death signal follows its spawning thread.
+        // Keep this thread alive even after the process it started is checked out.
+        let _ = thread::Builder::new()
+            .name("kinora-decoder-spare".into())
+            .spawn(move || {
+                while demand.recv().is_ok() {
+                    if slot.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                        continue;
+                    }
+                    match std::env::current_exe().map_err(MediaError::from).and_then(|exe| WorkerProcess::start(&exe)) {
+                        Ok(worker) => {
+                            tracing::debug!(target: "kinora::decoderd", pid = worker.child.id(), "local decoder pre-spawned");
+                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
+                        }
+                        Err(error) => tracing::debug!(%error, "could not pre-spawn a decoder"),
+                    }
+                }
+            });
+        let _ = replenish.try_send(());
+        WarmWorker { spare, replenish }
+    });
+}
+
 fn input(uri: &str) -> Result<Input> {
     match classify_uri(uri) {
         UriKind::File(path) => Ok(Input::file(&path)),
@@ -109,8 +149,25 @@ impl SandboxedSource {
     }
 
     fn open_input(input: Input, interrupt: InterruptHandle, executable: &Path) -> Result<Self> {
-        let mut connection =
-            Connection::start(executable, interrupt, matches!(input, Input::Network(_)))?;
+        let network = matches!(input, Input::Network(_));
+        if interrupt.is_interrupted() {
+            return Err(MediaError::DecoderStopped);
+        }
+        let warm = if network { None } else { WARM_WORKER.get() };
+        let worker = warm.and_then(|warm| {
+            let worker = warm.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let _ = warm.replenish.try_send(());
+            worker
+        });
+        let worker = if let Some(mut worker) = worker
+            && worker.child.running().unwrap_or(false)
+        {
+            tracing::debug!(target: "kinora::decoderd", pid = worker.child.id(), "using pre-spawned decoder");
+            worker
+        } else {
+            WorkerProcess::start(executable)?
+        };
+        let mut connection = Connection::attach(worker, interrupt, network)?;
         match connection.request(Command::Open(input, Mode::Playback))? {
             Reply::Opened(opened) => {
                 connection.check(opened.validate())?;
@@ -501,7 +558,19 @@ struct Connection {
     interrupt: InterruptHandle,
     ring: shared::Ring,
     monitor: Option<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    notify_monitor: std::os::unix::net::UnixStream,
     pid: u32,
+    #[cfg(windows)]
+    mapping: process::MappingReader,
+    #[cfg(target_os = "macos")]
+    frame_memory: std::fs::File,
+}
+
+struct WorkerProcess {
+    child: process::Decoder,
+    reader: process::Input,
+    writer: process::Output,
     #[cfg(windows)]
     mapping: process::MappingReader,
     #[cfg(target_os = "macos")]
@@ -514,14 +583,10 @@ impl std::fmt::Debug for Connection {
     }
 }
 
-impl Connection {
-    fn start(exe: &Path, interrupt: InterruptHandle, network: bool) -> Result<Self> {
-        if interrupt.is_interrupted() {
-            return Err(MediaError::DecoderStopped);
-        }
+impl WorkerProcess {
+    fn start(exe: &Path) -> Result<Self> {
         let (child, reader, writer, warning) = process::Decoder::start(exe, FLAG)?;
         log_warning(warning.as_deref());
-        let pid = child.id();
         #[cfg(windows)]
         let (mapping, section) = child.mapping_reader()?;
         #[cfg(windows)]
@@ -535,20 +600,63 @@ impl Connection {
             shared::macos::send(&writer, &memory)?;
             memory
         };
+        Ok(Self {
+            child,
+            reader,
+            writer,
+            #[cfg(windows)]
+            mapping,
+            #[cfg(target_os = "macos")]
+            frame_memory,
+        })
+    }
+}
+
+impl Connection {
+    fn start(exe: &Path, interrupt: InterruptHandle, network: bool) -> Result<Self> {
+        if interrupt.is_interrupted() {
+            return Err(MediaError::DecoderStopped);
+        }
+        Self::attach(WorkerProcess::start(exe)?, interrupt, network)
+    }
+
+    fn attach(process: WorkerProcess, interrupt: InterruptHandle, network: bool) -> Result<Self> {
+        let WorkerProcess {
+            child,
+            reader,
+            writer,
+            #[cfg(windows)]
+            mapping,
+            #[cfg(target_os = "macos")]
+            frame_memory,
+        } = process;
+        let pid = child.id();
         let state = Arc::new(Mutex::new(Progress::default()));
         let writer = Arc::new(Mutex::new(writer));
         let shared = Arc::clone(&state);
         let commands = Arc::clone(&writer);
         let stop = interrupt.clone();
+        #[cfg(target_os = "linux")]
+        let (idle_watch, notify_monitor) = process::idle_watch::IdleWatch::new(&reader)?;
         let monitor = thread::Builder::new()
             .name("kinora-decoder-monitor".into())
-            .spawn(move || monitor(child, &stop, &shared, &commands, network))?;
+            .spawn(move || monitor(
+                child,
+                &stop,
+                &shared,
+                &commands,
+                network,
+                #[cfg(target_os = "linux")]
+                idle_watch,
+            ))?;
         Ok(Self {
             reader,
             writer,
             state,
             interrupt,
             monitor: Some(monitor),
+            #[cfg(target_os = "linux")]
+            notify_monitor,
             pid,
             ring: shared::Ring::default(),
             #[cfg(windows)]
@@ -569,6 +677,8 @@ impl Connection {
                 cancel_epoch: self.interrupt.cancel_epoch(),
                 read: matches!(&command, Command::Read),
             });
+            #[cfg(target_os = "linux")]
+            process::idle_watch::wake(&self.notify_monitor);
             let write = wire::write(
                 &mut *self.writer.lock().unwrap_or_else(|e| e.into_inner()),
                 &command,
@@ -645,6 +755,7 @@ fn monitor(
     state: &Mutex<Progress>,
     writer: &Mutex<process::Output>,
     network: bool,
+    #[cfg(target_os = "linux")] mut idle_watch: process::idle_watch::IdleWatch,
 ) {
     let mut cancelled = None;
     loop {
@@ -679,6 +790,14 @@ fn monitor(
             }
             cancelled = Some(op.started);
         }
+        #[cfg(target_os = "linux")]
+        if active.is_none() {
+            if !idle_watch.wait() {
+                state.lock().unwrap_or_else(|e| e.into_inner()).stop();
+                break;
+            }
+            continue;
+        }
         thread::park_timeout(Duration::from_millis(10));
     }
     child.terminate();
@@ -688,6 +807,8 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.interrupt.interrupt();
         if let Some(monitor) = self.monitor.take() {
+            #[cfg(target_os = "linux")]
+            process::idle_watch::wake(&self.notify_monitor);
             monitor.thread().unpark();
             let _ = monitor.join();
         }

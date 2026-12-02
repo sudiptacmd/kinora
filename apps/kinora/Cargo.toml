@@ -18,7 +18,7 @@ kinora-image.workspace = true
 kinora-theme.workspace = true
 kinora-render.workspace = true
 kinora-subtitle.workspace = true
-iced = { workspace = true, features = ["svg", "advanced", "image", "smol"] }
+iced = { workspace = true, features = ["svg", "advanced", "image-without-codecs", "smol", "tiny-skia", "crisp"] }
 image = { workspace = true, features = ["png"] }
 mimalloc = { workspace = true, optional = true }
 serde.workspace = true
@@ -28,8 +28,12 @@ trash.workspace = true
 async-channel = "2"
 bytes = "1"
 blake3.workspace = true
+crossbeam-channel.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { workspace = true, features = ["x11", "wayland"] }
 
 [build-dependencies]
 resvg = { version = "0.45", default-features = false }

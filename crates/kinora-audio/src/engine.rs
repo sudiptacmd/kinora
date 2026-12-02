@@ -282,6 +282,15 @@ impl OutputEngine {
         let epoch = self.shared.epoch.load(Ordering::Acquire);
         let mut flushing = epoch != self.epoch_seen;
         let paused = self.shared.paused.load(Ordering::Relaxed);
+        if paused && self.gate <= 0.0 {
+            if flushing {
+                self.complete_flush(epoch);
+            } else {
+                self.discard_stale();
+            }
+            out.fill(T::from_sample(0.0));
+            return;
+        }
         let gate_target = if paused || flushing { 0.0 } else { 1.0 };
         let vol_target = {
             let v = self.params.volume();

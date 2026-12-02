@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -110,7 +110,7 @@ pub struct RealEngine {
     clock: Arc<MasterClock>,
     params: Arc<SharedAudioParams>,
     wake: async_channel::Sender<()>,
-    requests: Option<Sender<Request>>,
+    requests: Option<crossbeam_channel::Sender<Request>>,
     events: Receiver<(u64, Event)>,
     event_tx: Sender<(u64, Event)>,
     frame: FrameFeed,
@@ -144,7 +144,7 @@ impl RealEngine {
 
     fn send(&mut self, request: Request) {
         if self.requests.is_none() {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = crossbeam_channel::unbounded();
             let worker = Worker {
                 clock: Arc::clone(&self.clock),
                 params: Arc::clone(&self.params),
@@ -289,38 +289,45 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(mut self, requests: Receiver<Request>) {
+    fn run(mut self, requests: crossbeam_channel::Receiver<Request>) {
+        let no_events = crossbeam_channel::never();
         loop {
             let poll = self.state == PlaybackState::Playing
                 || self.session.as_ref().is_some_and(|session| session.preview);
             let request = if poll {
-                requests.recv_timeout(Duration::from_millis(4))
-            } else if self.session.as_ref().is_some_and(|session| session.isolated) {
-                // The child may exit even while paused or after the last frame was delivered.
-                requests.recv_timeout(Duration::from_millis(100))
+                match requests.recv_timeout(Duration::from_millis(4)) {
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        self.update();
+                        continue;
+                    }
+                    result => result.ok(),
+                }
             } else {
-                requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                let events = self.session.as_ref().map_or(&no_events, |s| s.pipeline.events());
+                crossbeam_channel::select_biased! {
+                    recv(requests) -> request => request.ok(),
+                    recv(events) -> event => {
+                        if let (Ok(event), Some(session)) = (event, &mut self.session) {
+                            match session.pipeline_event(event) {
+                                Err(error) => self.fail(error),
+                                Ok(Some(buffering)) => self.set_buffering(buffering),
+                                Ok(None) => {}
+                            }
+                        }
+                        continue;
+                    }
+                }
             };
             match request {
-                Ok(Request::Open {
+                Some(Request::Open {
                     session,
                     revision,
                     path,
                     interrupt,
                 }) => self.open(session, revision, &path, interrupt),
-                Ok(Request::Close) => self.reset(),
-                Ok(Request::Control { revision, command }) => self.control(revision, command),
-                Err(RecvTimeoutError::Timeout) if poll => self.update(),
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(s) = &mut self.session {
-                        match s.poll_pipeline_events() {
-                            Err(error) => self.fail(error),
-                            Ok(Some(buffering)) => self.set_buffering(buffering),
-                            Ok(None) => {}
-                        }
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
+                Some(Request::Close) => self.reset(),
+                Some(Request::Control { revision, command }) => self.control(revision, command),
+                None => break,
             }
         }
     }
@@ -580,7 +587,6 @@ impl Worker {
 
 struct Session {
     pipeline: Pipeline,
-    isolated: bool,
     audio: Option<AudioFeed>,
     early_frame: Option<VideoFrame>,
     preview: bool,
@@ -633,20 +639,32 @@ impl Session {
             && matches!(kinora_media::classify_uri(&uri), kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. });
         #[cfg(not(feature = "ffmpeg"))]
         let isolated = false;
-        #[cfg(feature = "ffmpeg")]
-        let source = if isolated {
-            use kinora_media::remote::SandboxedSource;
-            let source = if uri.contains("://") {
-                SandboxedSource::open(&uri, interrupt)
-            } else {
-                SandboxedSource::open_file(path, interrupt)
-            };
-            source.map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>)
-        } else {
+        let probe = || {
+            #[cfg(feature = "ffmpeg")]
+            if isolated {
+                use kinora_media::remote::SandboxedSource;
+                let source = if uri.contains("://") {
+                    SandboxedSource::open(&uri, interrupt)
+                } else {
+                    SandboxedSource::open_file(path, interrupt)
+                };
+                return source.map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
+            }
             open_source(&uri, target)
         };
-        #[cfg(not(feature = "ffmpeg"))]
-        let source = open_source(&uri, target);
+        let open_audio = || AudioOutput::open_paused(Arc::clone(params), Arc::clone(clock));
+        let (source, opened_audio) = if isolated && !crate::urls::is_url(path) {
+            // The child probes independently while the audio backend opens the device.
+            // Spawn the decoder from this long-lived player thread for parent-death handling.
+            std::thread::scope(|scope| {
+                let audio = std::thread::Builder::new().name("kinora-audio-open".into())
+                    .spawn_scoped(scope, open_audio);
+                let source = probe();
+                (source, audio.ok().and_then(|audio| audio.join().ok()))
+            })
+        } else {
+            (probe(), None)
+        };
         let source = source.map_err(|err| err.to_string())?;
         let mut warning = None;
         let audio = if source
@@ -655,9 +673,8 @@ impl Session {
             .iter()
             .any(|track| track.kind == TrackKind::Audio)
         {
-            match AudioOutput::open(Arc::clone(params), Arc::clone(clock)) {
+            match opened_audio.unwrap_or_else(open_audio) {
                 Ok((output, producer)) => {
-                    output.pause();
                     target = AudioTarget {
                         sample_rate: output.sample_rate(),
                         channels: output.channels(),
@@ -675,7 +692,9 @@ impl Session {
         let mut queues = kinora_media::PipelineConfig::default();
         if isolated {
             // These slots already contain full decoded frames.
-            queues.video_packets = 2;
+            queues.video_packets = 1;
+            let info = source.info();
+            queues.video_frames = if info.width >= 3840 || info.height >= 2160 { 2 } else { 3 };
             queues.audio_packets = 4;
         }
         let pipeline = Pipeline::start_with(source, target, queues).map_err(|err| err.to_string())?;
@@ -703,7 +722,6 @@ impl Session {
         Ok((
             Self {
                 pipeline,
-                isolated,
                 audio,
                 early_frame: None,
                 preview: video,
@@ -723,18 +741,22 @@ impl Session {
     }
 
     fn poll_pipeline_events(&mut self) -> Result<Option<bool>, String> {
-        let serial = self.pipeline.serial();
         let mut buffering = None;
-        for event in self.pipeline.events().try_iter() {
-            match event {
-                PipelineEvent::Error(error) => return Err(error),
-                PipelineEvent::Buffering(percent) => buffering = Some(percent < 100),
-                PipelineEvent::VideoEnded { serial: s } if s == serial => self.video_eof = true,
-                PipelineEvent::AudioEnded { serial: s } if s == serial => self.audio_eof = true,
-                _ => {}
-            }
+        while let Ok(event) = self.pipeline.events().try_recv() {
+            buffering = self.pipeline_event(event)?.or(buffering);
         }
         Ok(buffering)
+    }
+
+    fn pipeline_event(&mut self, event: PipelineEvent) -> Result<Option<bool>, String> {
+        match event {
+            PipelineEvent::Error(error) => return Err(error),
+            PipelineEvent::Buffering(percent) => return Ok(Some(percent < 100)),
+            PipelineEvent::VideoEnded { serial } if serial == self.pipeline.serial() => self.video_eof = true,
+            PipelineEvent::AudioEnded { serial } if serial == self.pipeline.serial() => self.audio_eof = true,
+            _ => {}
+        }
+        Ok(None)
     }
 
     fn update(&mut self, now: Micros, playing: bool) -> Result<SessionUpdate, String> {

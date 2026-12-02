@@ -7,6 +7,7 @@
 //! 3. the display-size decode runs on the pool; zooming past that resolution requests
 //! 4. the full-resolution decode (capped), swapped in without changing the on-screen scale.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -89,7 +90,7 @@ pub struct PhotoState {
     pub view: ViewState,
     pub info_open: bool,
     pub gps_shown: bool,
-    pub thumbs: Vec<Option<Handle>>,
+    pub thumbs: HashMap<usize, Handle>,
     /// Filmstrip window as last reported by the scrollable: first visible index, visible count.
     pub strip: (usize, usize),
     /// Slideshow deadline for the next photo; `None` = not running (and no timer exists).
@@ -123,7 +124,7 @@ impl Default for PhotoState {
             view: ViewState::default(),
             info_open: false,
             gps_shown: false,
-            thumbs: Vec::new(),
+            thumbs: HashMap::new(),
             strip: (0, 10),
             slideshow: None,
             trash_confirm: None,
@@ -192,10 +193,11 @@ impl PhotoState {
                 && self.visible_thumbs_ready())
     }
 
+    #[cfg(debug_assertions)]
     fn visible_thumbs_ready(&self) -> bool {
         let (first, count) = self.strip;
         (first..(first + count).min(self.paths.len()))
-            .all(|i| self.thumbs[i].is_some() || self.is_video(i))
+            .all(|i| self.thumbs.contains_key(&i) || self.is_video(i))
     }
 }
 
@@ -211,7 +213,7 @@ impl App {
         }
         if self.ph.thumb_cache.is_none() {
             let cache = PhotoCache::with_decoder(
-                CacheConfig { max_bytes: 96 << 20, threads: 1 },
+                CacheConfig { max_bytes: 8 << 20, threads: 1 },
                 Arc::new(|path: &Path, opts: &DecodeOptions| thumbnail(path, opts.max_size.unwrap_or(THUMB))),
             );
             let wake = self.wake_tx.clone();
@@ -225,7 +227,7 @@ impl App {
     /// Entry point from `open_media` for a photo path: show it now, list its folder in the background.
     pub(crate) fn photo_open(&mut self, path: PathBuf) -> Task<Message> {
         self.ph.paths = vec![path.clone()];
-        self.ph.thumbs = vec![None];
+        self.ph.thumbs.clear();
         self.ph.index = 0;
         self.ph.strip = (0, ((self.win_size.width / STRIDE).ceil() as usize).max(1));
         self.ph.handle = None;
@@ -243,15 +245,16 @@ impl App {
     }
 
     pub(crate) fn close_photo(&mut self) {
-        if let Some(cache) = &self.ph.cache {
-            cache.advance_generation();
-        }
-        if let Some(cache) = &self.ph.thumb_cache {
-            cache.advance_generation();
-        }
+        let cache = self.ph.cache.take();
+        let thumbs = self.ph.thumb_cache.take();
         let keep_info = self.ph.info_open;
-        let (cache, thumb_cache) = (self.ph.cache.take(), self.ph.thumb_cache.take());
-        self.ph = PhotoState { cache, thumb_cache, info_open: keep_info, ..Default::default() };
+        self.ph = PhotoState { info_open: keep_info, ..Default::default() };
+        if cache.is_some() || thumbs.is_some() {
+            // A non-cancellable codec may be finishing a decode. Release the session's
+            // caches without joining their workers on the UI thread.
+            let _ = std::thread::Builder::new().name("kinora-photo-close".into())
+                .spawn(move || drop((cache, thumbs)));
+        }
     }
 
     /// Display `paths[index]`: reset per-photo state, then request pixels, info and neighbours.
@@ -280,7 +283,10 @@ impl App {
         cache.prefetch_neighbours(&ph.paths, ph.index, 2, boxed, generation);
         let mut tasks = Vec::new();
         match hit {
-            Some(img) => ph.set_image(&path, &img, Tier::Display),
+            Some(img) => {
+                tracing::debug!(path = %path.display(), "prefetched photo ready");
+                ph.set_image(&path, &img, Tier::Display);
+            }
             None => {
                 // First pixels: the embedded EXIF thumbnail, while the real decode runs.
                 let p = path.clone();
@@ -307,14 +313,15 @@ impl App {
         let (first, count) = ph.strip;
         let start = first.saturating_sub(3);
         let end = (first + count + 3).min(ph.paths.len());
+        ph.thumbs.retain(|i, _| (start..end).contains(i));
         let generation = cache.advance_generation();
         // Farthest first: the pool serves the most recent (nearest the cursor) request first.
-        let mut want: Vec<usize> = (start..end).filter(|&i| ph.thumbs[i].is_none() && !ph.is_video(i)).collect();
+        let mut want: Vec<usize> = (start..end).filter(|i| !ph.thumbs.contains_key(i) && !ph.is_video(*i)).collect();
         let centre = first + count / 2;
         want.sort_by_key(|&i| std::cmp::Reverse(i.abs_diff(centre)));
         for i in want {
             if let Some(img) = cache.request(&ph.paths[i], Some(THUMB), generation) {
-                ph.thumbs[i] = Some(handle_of(&img));
+                ph.thumbs.insert(i, handle_of(&img));
             }
         }
     }
@@ -351,7 +358,7 @@ impl App {
                 if let Ok(img) = done.result
                     && let Some(i) = self.ph.paths.iter().position(|p| *p == done.key.path)
                 {
-                    self.ph.thumbs[i] = Some(handle_of(&img));
+                    self.ph.thumbs.insert(i, handle_of(&img));
                 }
             }
         }
@@ -454,7 +461,7 @@ impl App {
                         list.sort_by(|a, b| kinora_image::natural_cmp_path(a, b));
                     }
                     self.ph.index = list.iter().position(|e| *e == path).unwrap_or_default();
-                    self.ph.thumbs = vec![None; list.len()];
+                    self.ph.thumbs.clear();
                     self.ph.paths = list;
                     let count = self.ph.strip.1;
                     let new_first = self.ph.index.saturating_sub(count / 2);
@@ -630,7 +637,7 @@ impl App {
                     cache.invalidate(&path);
                 }
                 self.ph.paths.remove(pos);
-                self.ph.thumbs.remove(pos);
+                self.ph.thumbs.clear();
                 self.toast = Some(("Moved to Trash".into(), Instant::now()));
                 if self.ph.paths.is_empty() {
                     self.close_photo();
@@ -725,6 +732,7 @@ impl App {
         subs
     }
 
+    #[cfg(debug_assertions)]
     pub(crate) fn photo_screenshot_ready(&self) -> bool {
         #[cfg(debug_assertions)]
         let wait_for_info = true;

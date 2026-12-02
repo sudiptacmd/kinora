@@ -23,7 +23,7 @@ pub use error::{MediaError, Result};
 pub use kind::{MediaKind, UriKind, classify_uri, media_kind_from_path};
 pub use pipeline::{Pipeline, PipelineConfig, PipelineEvent, Stamped};
 pub use reader::ReadSeek;
-pub use screenshot::{encode_png, frame_to_rgba, save_frame_png, save_png};
+pub use screenshot::{encode_png, frame_to_rgba, frame_to_rgba_width, save_frame_png, save_png};
 pub use source::{
     AudioDecoder, AudioTarget, InterruptHandle, MediaSource, Packet, PacketPayload, StreamKind,
     SubtitleDecoder, TrackSwitch, VideoDecoder,

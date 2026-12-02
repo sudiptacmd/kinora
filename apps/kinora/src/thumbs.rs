@@ -10,13 +10,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 
 use iced::widget::image::Handle;
-use kinora_core::{Micros, RgbaImage};
+use kinora_core::{Micros, RgbaImage, VideoFrame};
 use kinora_media::InterruptHandle;
 
 /// Thumbnail granularity: one image per 10 s of media.
 pub const BUCKET_US: Micros = 10_000_000;
-/// Cached thumbnails (240 px wide RGBA: about 8 MB at the cap).
-pub const CACHE_CAP: usize = 64;
+/// Cached thumbnails (240 px wide RGBA: about 2 MiB at the cap for 16:9 video).
+pub const CACHE_CAP: usize = 16;
 /// Thumbnail width in pixels.
 pub const THUMB_WIDTH: u32 = 240;
 
@@ -329,16 +329,20 @@ pub const MAX_POSTERS: usize = 300;
 /// Makes a poster for `media` if none exists (blocking: decodes video; run on a background thread).
 /// Returns the media path and a handle to the PNG.
 #[cfg(feature = "ffmpeg")]
-pub fn generate_poster(media: &Path, interrupt: InterruptHandle) -> Option<(PathBuf, Handle)> {
+pub fn generate_poster(media: &Path, frame: Arc<VideoFrame>, interrupt: InterruptHandle) -> Option<(PathBuf, Handle)> {
     let cache = crate::poster::cache_dir()?;
     let target = crate::poster::poster_path(&cache, media);
     if !target.is_file() {
-        let uri = media.to_string_lossy();
-        let image = if kinora_media::remote::enabled() {
+        let image = kinora_media::frame_to_rgba_width(&frame, 320);
+        drop(frame);
+        let image = if !kinora_media::ffmpeg::is_mostly_black(&image) {
+            image
+        } else if kinora_media::remote::enabled() {
             kinora_media::remote::SandboxedThumbnail::open_file(media, 320, interrupt).and_then(|mut ex| ex.poster())
+                .ok()?
         } else {
-            kinora_media::ffmpeg::poster_frame(&uri, 320)
-        }.ok()?;
+            kinora_media::ffmpeg::poster_frame(&media.to_string_lossy(), 320).ok()?
+        };
         let dir = target.parent()?;
         std::fs::create_dir_all(dir).ok()?;
         let tmp = dir.join(format!(".poster.{}.tmp", std::process::id()));
@@ -353,7 +357,7 @@ pub fn generate_poster(media: &Path, interrupt: InterruptHandle) -> Option<(Path
 }
 
 #[cfg(not(feature = "ffmpeg"))]
-pub fn generate_poster(_: &Path, _: InterruptHandle) -> Option<(PathBuf, Handle)> {
+pub fn generate_poster(_: &Path, _: Arc<VideoFrame>, _: InterruptHandle) -> Option<(PathBuf, Handle)> {
     None
 }
 

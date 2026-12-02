@@ -115,8 +115,17 @@ pub(super) mod linux {
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?;
         let mut file = File::from(fd);
-        let mut slices: Vec<_> = parts.iter().map(|part| io::IoSlice::new(part)).collect();
-        let mut remaining = slices.as_mut_slice();
+        let mut video_planes = [io::IoSlice::new(&[]); 3];
+        let mut bitmap_rects;
+        let mut remaining = if parts.len() <= video_planes.len() {
+            for (slice, part) in video_planes.iter_mut().zip(parts) {
+                *slice = io::IoSlice::new(part);
+            }
+            &mut video_planes[..parts.len()]
+        } else {
+            bitmap_rects = parts.iter().copied().map(io::IoSlice::new).collect::<Vec<_>>();
+            bitmap_rects.as_mut_slice()
+        };
         while !remaining.is_empty() {
             match file.write_vectored(remaining) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),

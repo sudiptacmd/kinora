@@ -3,7 +3,7 @@
 //! * [`FfmpegSource::open`] opens a path/URL; [`FfmpegSource::from_reader`] opens any
 //!   `Read + Seek + Send` reader through ffmpeg-next's safe custom-AVIO wrapper (`StreamIo`) so
 //!   Watch Together can stream from a sparse block cache.
-//! * Video decoding uses frame threading with automatic thread count and tries hardware
+//! * Video decoding uses bounded frame threading and tries hardware
 //!   decode first (see [`hw`]); frames are delivered as NV12 / I420 / P010 and anything else is
 //!   converted with swscale.
 //! * Audio is resampled with swresample to interleaved f32 in the caller's target format.
@@ -45,7 +45,7 @@ fn ff(e: ffmpeg::Error) -> MediaError {
     MediaError::Ffmpeg(e.to_string())
 }
 
-fn init() -> Result<()> {
+pub(crate) fn init() -> Result<()> {
     static INIT: OnceLock<std::result::Result<(), ffmpeg::Error>> = OnceLock::new();
     INIT.get_or_init(|| {
         ffmpeg::init()?;
@@ -465,7 +465,10 @@ fn open_video(
     try_hw: bool,
 ) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
     let mut ctx = codec::Context::from_parameters(params.clone()).map_err(ff)?;
-    ctx.set_threading(codec::threading::Config::kind(codec::threading::Type::Frame));
+    // Frame threads each hold their own reference surfaces and delay the first output.
+    let mut threading = codec::threading::Config::kind(codec::threading::Type::Frame);
+    threading.count = video_threads();
+    ctx.set_threading(threading);
     let hw_fmt = if try_hw {
         hw::attach(&mut ctx, params.id())
     } else {
@@ -481,6 +484,11 @@ fn open_video(
         }
         Err(e) => Err(MediaError::Open(format!("video decoder: {e}"))),
     }
+}
+
+pub(crate) fn video_threads() -> usize {
+    static THREADS: OnceLock<usize> = OnceLock::new();
+    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
 }
 
 /// swscale contexts are not marked `Send` by ffmpeg-next. The wrapper is only ever used by the
@@ -578,6 +586,7 @@ impl FfmpegVideoDecoder {
             format::Pixel::NV12 => (PixelFormat::Nv12, cur),
             format::Pixel::P010LE => (PixelFormat::P010, cur),
             format::Pixel::YUV420P => (PixelFormat::I420, cur),
+            format::Pixel::YUV420P10LE => (PixelFormat::I010, cur),
             format::Pixel::YUVJ420P => {
                 range_full = true;
                 (PixelFormat::I420, cur)
@@ -617,8 +626,11 @@ impl FfmpegVideoDecoder {
 
         let mut planes = Vec::with_capacity(out.planes());
         if let Some(write) = writer {
-            let data: Vec<_> = (0..out.planes()).map(|i| out.data(i)).collect();
-            write(&data)?;
+            let mut data = [&[][..]; 3];
+            for (i, part) in data.iter_mut().take(out.planes()).enumerate() {
+                *part = out.data(i);
+            }
+            write(&data[..out.planes()])?;
             // The child keeps just the layout here. Bytes are held in the sealed frame slot.
             planes.extend((0..out.planes()).map(|i| Plane {
                 data: Bytes::new(),

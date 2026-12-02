@@ -46,6 +46,9 @@ fn open_file(path: &Path) -> Result<ConfinedInput> {
 
 pub(super) fn run(parent: u32) -> io::Result<()> {
     super::policy::prepare(parent)?;
+    // Cache CPU availability while OS queries are still allowed.
+    crate::ffmpeg::video_threads();
+    crate::ffmpeg::init().map_err(io::Error::other)?;
     let mut tx = std::io::stdout().lock();
     #[cfg(target_os = "macos")]
     let frame_memory = shared::macos::receive(std::io::stdin())?;
@@ -59,6 +62,11 @@ pub(super) fn run(parent: u32) -> io::Result<()> {
     let Command::Open(input, mode) = wire::read(&mut std::io::stdin().lock())? else {
         return Err(wire::invalid());
     };
+    #[cfg(unix)]
+    if matches!(mode, Mode::Thumbnail(_)) {
+        // SAFETY: increasing the nice value only lowers this process's scheduling priority.
+        unsafe { libc::nice(10) };
+    }
     let input = match input {
         Input::File(path) => open_file(&Input::path(path)),
         Input::Network(uri)
@@ -217,6 +225,9 @@ struct Playback {
     audio: Option<Box<dyn AudioDecoder>>,
     subtitle: Option<Box<dyn SubtitleDecoder>>,
     pending: VecDeque<Decoded>,
+    video_out: Vec<VideoFrame>,
+    audio_out: Vec<AudioChunk>,
+    subtitle_out: Vec<SubtitleEvent>,
     ended: bool,
     #[cfg(target_os = "linux")]
     captured: Arc<Mutex<VecDeque<(File, u32)>>>,
@@ -259,6 +270,9 @@ impl Playback {
             audio: None,
             subtitle: None,
             pending: VecDeque::new(),
+            video_out: Vec::new(),
+            audio_out: Vec::new(),
+            subtitle_out: Vec::new(),
             ended: false,
             #[cfg(target_os = "linux")]
             captured,
@@ -271,39 +285,37 @@ impl Playback {
                 Some(packet) => match packet.stream {
                     StreamKind::Video => {
                         if let Some(decoder) = &mut self.video {
-                            let mut out = Vec::new();
-                            let result = decoder.decode(packet, &mut out);
-                            self.queue_video(out)?;
+                            let result = decoder.decode(packet, &mut self.video_out);
+                            self.queue_video()?;
                             result?;
                         }
                     }
                     StreamKind::Audio => {
                         if let Some(decoder) = &mut self.audio {
-                            let mut out = Vec::new();
-                            decoder.decode(packet, &mut out)?;
-                            self.pending.extend(out.into_iter().map(Decoded::Audio));
+                            let result = decoder.decode(packet, &mut self.audio_out);
+                            self.pending.extend(self.audio_out.drain(..).map(Decoded::Audio));
+                            result?;
                         }
                     }
                     StreamKind::Subtitle => {
                         if let Some(decoder) = &mut self.subtitle {
-                            let mut out = Vec::new();
-                            decoder.decode(packet, &mut out)?;
-                            self.pending.extend(out.into_iter().map(Decoded::Subtitle));
+                            let result = decoder.decode(packet, &mut self.subtitle_out);
+                            self.pending.extend(self.subtitle_out.drain(..).map(Decoded::Subtitle));
+                            result?;
                         }
                     }
                 },
                 None => {
                     self.ended = true;
                     if let Some(decoder) = &mut self.video {
-                        let mut out = Vec::new();
-                        let result = decoder.drain(&mut out);
-                        self.queue_video(out)?;
+                        let result = decoder.drain(&mut self.video_out);
+                        self.queue_video()?;
                         result?;
                     }
                     if let Some(decoder) = &mut self.audio {
-                        let mut out = Vec::new();
-                        decoder.drain(&mut out)?;
-                        self.pending.extend(out.into_iter().map(Decoded::Audio));
+                        let result = decoder.drain(&mut self.audio_out);
+                        self.pending.extend(self.audio_out.drain(..).map(Decoded::Audio));
+                        result?;
                     }
                 }
             }
@@ -311,10 +323,10 @@ impl Playback {
         Ok(self.pending.pop_front())
     }
 
-    fn queue_video(&mut self, out: Vec<VideoFrame>) -> Result<()> {
+    fn queue_video(&mut self) -> Result<()> {
         #[cfg(target_os = "linux")]
         let mut captured = self.captured.lock().map_err(|_| wire::invalid())?;
-        for frame in out {
+        for frame in self.video_out.drain(..) {
             #[cfg(target_os = "linux")]
             let (file, len) = captured.pop_front().ok_or_else(wire::invalid)?;
             self.pending.push_back(Decoded::Video {

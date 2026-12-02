@@ -6,8 +6,8 @@
 //!         \-------(Item queue)--> subtitle thread ------(SubtitleEvent, bounded)------> consumer
 //! ```
 //!
-//! * Every bounded `send` is a loop with a short timeout that re-checks the stop flag and the
-//!   current serial, so a blocked thread notices `seek`/`stop` within ~10 ms.
+//! * Queue waits block until data, a control message, or shutdown. A seek also frees space in
+//!   the output queues so a blocked decoder can drop its stale output.
 //! * `seek` bumps the shared *serial*, drains the output queues, and sends the command to the
 //!   demuxer, which repositions the source and injects an in-band `Flush` item into every packet
 //!   queue. Decoders skip packets of an older serial and tag every output with their serial, so
@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, select_biased};
 use kinora_core::{AudioChunk, MediaInfo, Micros, SubtitleEvent, TrackKind, VideoFrame};
 
 use crate::error::{MediaError, Result};
@@ -33,7 +33,6 @@ use crate::source::{
     TrackSwitch, VideoDecoder,
 };
 
-const POLL: Duration = Duration::from_millis(10);
 /// Generation of the first packets; fixed so late-starting threads cannot adopt a newer one.
 const INITIAL_SERIAL: u64 = 1;
 /// Frame duration assumed when the container does not report a frame rate.
@@ -137,7 +136,6 @@ enum Cmd {
         seek: Option<(u64, Micros)>,
         sub_gen: u64,
     },
-    Stop,
 }
 
 /// A cue stamped with both generations that can invalidate it.
@@ -153,6 +151,7 @@ struct Shared {
     /// Bumped when the subtitle track changes without a seek.
     sub_gen: AtomicU64,
     stop: AtomicBool,
+    shutdown: Receiver<()>,
     events: Sender<PipelineEvent>,
     /// Selected track ids (`-1` = none), indexed by [`kind_slot`].
     selected: [AtomicI64; 3],
@@ -182,20 +181,11 @@ impl Shared {
     fn set_selected(&self, kind: &TrackKind, id: Option<u32>) {
         self.selected[kind_slot(kind)].store(id.map_or(-1, i64::from), Ordering::Release);
     }
-}
 
-/// Send, retrying until `abort()` says to give up. Returns whether the message was delivered.
-fn send_until<T>(tx: &Sender<T>, mut msg: T, abort: impl Fn() -> bool) -> bool {
-    loop {
-        match tx.send_timeout(msg, POLL) {
-            Ok(()) => return true,
-            Err(SendTimeoutError::Timeout(m)) => {
-                if abort() {
-                    return false;
-                }
-                msg = m;
-            }
-            Err(SendTimeoutError::Disconnected(_)) => return false,
+    fn send<T>(&self, tx: &Sender<T>, msg: T) -> bool {
+        select_biased! {
+            recv(self.shutdown) -> _ => false,
+            send(tx, msg) -> result => result.is_ok(),
         }
     }
 }
@@ -206,6 +196,7 @@ pub struct Pipeline {
     info: MediaInfo,
     shared: Arc<Shared>,
     cmd_tx: Sender<Cmd>,
+    shutdown: Option<Sender<()>>,
     video_rx: Receiver<Stamped<VideoFrame>>,
     audio_rx: Receiver<Stamped<AudioChunk>>,
     sub_rx: Receiver<SubStamped>,
@@ -253,10 +244,12 @@ impl Pipeline {
         let audio_dec = source.audio_decoder(target)?;
         let sub_dec = source.subtitle_decoder()?;
 
+        let (shutdown, stopped) = crossbeam_channel::bounded(0);
         let shared = Arc::new(Shared {
             serial: AtomicU64::new(INITIAL_SERIAL),
             sub_gen: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            shutdown: stopped,
             events: events_tx,
             selected: [
                 AtomicI64::new(source.selected_track(TrackKind::Video).map_or(-1, i64::from)),
@@ -284,8 +277,9 @@ impl Pipeline {
         };
 
         // Any failure below must stop the threads spawned so far.
-        let fail = |shared: &Shared, threads: Vec<JoinHandle<()>>, e: MediaError| {
+        let fail = |shutdown: Sender<()>, shared: &Shared, threads: Vec<JoinHandle<()>>, e: MediaError| {
             shared.stop.store(true, Ordering::Release);
+            drop(shutdown);
             for t in threads {
                 let _ = t.join();
             }
@@ -302,7 +296,7 @@ impl Pipeline {
                 Box::new(move || video_loop(video_dec, rx, video_tx, sh)),
             ) {
                 Ok(h) => threads.push(h),
-                Err(e) => return Err(fail(&shared, threads, e)),
+                Err(e) => return Err(fail(shutdown, &shared, threads, e)),
             }
         }
         let mut aq_tx = None;
@@ -315,7 +309,7 @@ impl Pipeline {
                 Box::new(move || audio_loop(audio_dec, rx, audio_tx, sh)),
             ) {
                 Ok(h) => threads.push(h),
-                Err(e) => return Err(fail(&shared, threads, e)),
+                Err(e) => return Err(fail(shutdown, &shared, threads, e)),
             }
         }
         let mut sq_tx = None;
@@ -329,7 +323,7 @@ impl Pipeline {
                 Box::new(move || subtitle_loop(sub_dec, rx, sub_tx, evict, sh)),
             ) {
                 Ok(h) => threads.push(h),
-                Err(e) => return Err(fail(&shared, threads, e)),
+                Err(e) => return Err(fail(shutdown, &shared, threads, e)),
             }
         }
         let sh = Arc::clone(&shared);
@@ -343,13 +337,14 @@ impl Pipeline {
             Box::new(move || demux_loop(source, cmd_rx, queues, sh)),
         ) {
             Ok(h) => threads.push(h),
-            Err(e) => return Err(fail(&shared, threads, e)),
+            Err(e) => return Err(fail(shutdown, &shared, threads, e)),
         }
 
         Ok(Self {
             info,
             shared,
             cmd_tx,
+            shutdown: Some(shutdown),
             video_rx,
             audio_rx,
             sub_rx,
@@ -589,7 +584,7 @@ impl Pipeline {
         if let Some(h) = &self.interrupt {
             h.interrupt();
         }
-        let _ = self.cmd_tx.send(Cmd::Stop);
+        drop(self.shutdown.take());
         for t in self.threads.drain(..) {
             if t.join().is_err() {
                 tracing::error!("pipeline thread panicked");
@@ -634,7 +629,6 @@ impl Queues {
 struct DemuxState {
     seek: Option<SeekReq>,
     selects: Vec<(TrackKind, Option<u32>, u64)>,
-    stopping: bool,
 }
 
 impl DemuxState {
@@ -658,7 +652,6 @@ impl DemuxState {
                     });
                 }
             }
-            Cmd::Stop => self.stopping = true,
         }
     }
 }
@@ -676,7 +669,7 @@ fn demux_loop(
 
     let broadcast = |make: &dyn Fn() -> Item| {
         for q in queues.all() {
-            send_until(q, make(), || sh.stopped());
+            sh.send(q, make());
         }
     };
 
@@ -684,7 +677,7 @@ fn demux_loop(
         while let Ok(c) = cmd_rx.try_recv() {
             st.apply(c);
         }
-        if st.stopping || sh.stopped() {
+        if sh.stopped() {
             break;
         }
         for (kind, index, sub_gen) in std::mem::take(&mut st.selects) {
@@ -699,7 +692,7 @@ fn demux_loop(
                         }
                     };
                     if let Some(q) = q {
-                        send_until(q, item, || sh.stopped());
+                        sh.send(q, item);
                     }
                 }
                 Err(e) => sh.emit(PipelineEvent::Error(e.to_string())),
@@ -727,8 +720,12 @@ fn demux_loop(
             continue;
         }
         if eof {
-            if let Ok(c) = cmd_rx.recv_timeout(Duration::from_millis(20)) {
-                st.apply(c);
+            select_biased! {
+                recv(sh.shutdown) -> _ => break,
+                recv(cmd_rx) -> command => match command {
+                    Ok(command) => st.apply(command),
+                    Err(_) => break,
+                }
             }
             continue;
         }
@@ -740,8 +737,14 @@ fn demux_loop(
                     StreamKind::Subtitle => &queues.subtitle,
                 };
                 if let Some(q) = q {
-                    // Abort the blocked send when a command arrives; a seek makes the packet moot.
-                    send_until(q, Item::Packet(p), || sh.stopped() || !cmd_rx.is_empty());
+                    select_biased! {
+                        recv(sh.shutdown) -> _ => break,
+                        recv(cmd_rx) -> command => match command {
+                            Ok(command) => st.apply(command),
+                            Err(_) => break,
+                        },
+                        send(q, Item::Packet(p)) -> _ => {},
+                    }
                 }
             }
             Ok(None) => {
@@ -761,16 +764,9 @@ fn demux_loop(
 }
 
 fn next_item(rx: &Receiver<Item>, sh: &Shared) -> Option<Item> {
-    loop {
-        match rx.recv_timeout(POLL) {
-            Ok(i) => return Some(i),
-            Err(RecvTimeoutError::Timeout) => {
-                if sh.stopped() {
-                    return None;
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => return None,
-        }
+    select_biased! {
+        recv(sh.shutdown) -> _ => None,
+        recv(rx) -> item => item.ok(),
     }
 }
 
@@ -829,7 +825,7 @@ fn video_loop(
                 }
             }
         }
-        let abort = || sh.stopped() || sh.serial() != serial;
+        let send = |item| sh.serial() == serial && sh.send(&tx, Stamped { serial, item });
         let mut alive = true;
         for f in out.drain(..) {
             if let Some(h) = hold {
@@ -839,12 +835,12 @@ fn video_loop(
                 }
                 hold = None;
                 if let Some(prev) = held.take() {
-                    alive = send_until(&tx, Stamped { serial, item: prev }, abort);
+                    alive = send(prev);
                 }
             } else if discard.is_some_and(|d| f.pts < d) {
                 continue;
             }
-            if !alive || !send_until(&tx, Stamped { serial, item: f }, abort) {
+            if !alive || !send(f) {
                 alive = false;
                 break;
             }
@@ -855,7 +851,7 @@ fn video_loop(
                 && hold.take().is_some()
                 && let Some(prev) = held.take()
             {
-                send_until(&tx, Stamped { serial, item: prev }, abort);
+                send(prev);
             }
             if sh.serial() == serial {
                 sh.emit(PipelineEvent::VideoEnded { serial });
@@ -921,9 +917,7 @@ fn audio_loop(
             {
                 continue;
             }
-            if !send_until(&tx, Stamped { serial, item: c }, || {
-                sh.stopped() || sh.serial() != serial
-            }) {
+            if sh.serial() != serial || !sh.send(&tx, Stamped { serial, item: c }) {
                 break;
             }
         }

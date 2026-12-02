@@ -20,7 +20,7 @@ impl App {
         let scaling = if self.cfg.bicubic { Scaling::Bicubic } else { Scaling::Linear };
         let radius = if self.pip() && !self.fullscreen { self.tokens.r_lg } else { 0.0 };
         let hz = self.info.as_ref().and_then(|info| info.frame_rate).unwrap_or(30.0) * self.rate;
-        let interval = (self.playing() && self.frame.is_some())
+        let interval = (self.playing() && self.frame_size.is_some())
             .then(|| Duration::from_secs_f64(1.0 / hz.clamp(15.0, 144.0)));
         shader(VideoStream { frames: self.engine.frames().clone(), interval, scaling, radius })
             .width(Length::Fill).height(Length::Fill).into()

@@ -38,11 +38,11 @@ pub struct CacheConfig {
 }
 
 impl CacheConfig {
-    /// Budget for decoded pixels: an eighth of the RAM currently available, clamped to
-    /// 96..=512 MiB (256 MiB when the amount of free memory cannot be determined).
+    /// Budget for decoded pixels: a sixteenth of available RAM, clamped to 64–256 MiB
+    /// (128 MiB when available RAM cannot be determined).
     pub fn auto() -> Self {
         let max_bytes = available_memory_bytes()
-            .map_or(256 << 20, |avail| usize::try_from(avail / 8).unwrap_or(usize::MAX).clamp(96 << 20, 512 << 20));
+            .map_or(128 << 20, |avail| usize::try_from(avail / 16).unwrap_or(usize::MAX).clamp(64 << 20, 256 << 20));
         Self { max_bytes, ..Self::default() }
     }
 }

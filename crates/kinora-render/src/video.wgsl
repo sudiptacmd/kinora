@@ -1,4 +1,4 @@
-// Kinora video shader: NV12 / I420 / P010 / RGBA8 -> RGB with letterboxing and optional
+// Kinora video shader: NV12 / I420 / P010 / I010 / RGBA8 -> RGB with letterboxing and optional
 // Catmull-Rom (bicubic) luma/RGB scaling. Draws a single quad (triangle strip, 4 vertices)
 // covering only the aspect-correct video rectangle inside the viewport.
 
@@ -8,7 +8,7 @@ struct Params {
     yuv: vec4<f32>,    // y_offset, y_scale, chroma_offset, chroma_scale
     coef: vec4<f32>,   // Cr->R, Cb->G, Cr->G, Cb->B
     view: vec4<f32>,   // viewport width, height in pixels, corner radius in pixels, _
-    flags: vec4<u32>,  // mode (0 NV12, 1 I420, 2 RGBA, 3 P010), scaler (0 linear, 1 cubic), srgb_target, _
+    flags: vec4<u32>,  // mode (0 NV12, 1 I420, 2 RGBA, 3 P010, 4 I010), scaler (0 linear, 1 cubic), srgb_target, _
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -115,6 +115,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         y = s.r;
         cb = c.r;
         cr = textureSampleLevel(t2, samp, in.uv, 0.0).r;
+    } else if mode == 4u {
+        // I010 stores each sample in the low bits and has separate chroma planes.
+        let v = textureSampleLevel(t2, samp, in.uv, 0.0);
+        y = s.g * 4.0 + s.r / 64.0;
+        cb = c.g * 4.0 + c.r / 64.0;
+        cr = v.g * 4.0 + v.r / 64.0;
     } else {
         // P010: little-endian 16-bit words with 10 significant high bits.
         // Plane 0 is sampled as Rg8 (r = low byte, g = high byte); chroma as Rgba8 (U lo, U hi, V lo, V hi).

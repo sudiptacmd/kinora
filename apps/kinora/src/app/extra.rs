@@ -138,7 +138,7 @@ impl App {
         save.unwrap_or_else(Task::none)
     }
 
-    /// Per-video setup after the engine was told to open `path`: queue, resume key, thumbnails, poster.
+    /// Start queue and resume lookups while the engine opens the file.
     pub(super) fn extra_begin_media(&mut self, path: &Path) -> Task<Message> {
         let mut tasks = vec![self.prepare_queue(path)];
         let local = !urls::is_url(path) && !path.to_string_lossy().starts_with("synthetic://");
@@ -148,16 +148,6 @@ impl App {
                 move || (p.clone(), resume::compute_key(&p)),
                 |r| r.map_or(Message::Noop, |(p, key)| Message::Extra(Msg::ResumeKey(p, key))),
             ));
-            if kinora_media::media_kind_from_path(path) == kinora_media::MediaKind::Video {
-                let p = path.to_owned();
-                self.ex.thumbs.set_source(Some(p.clone()));
-                self.ex.poster_interrupt = kinora_media::InterruptHandle::new();
-                let interrupt = self.ex.poster_interrupt.clone();
-                tasks.push(blocking(
-                    move || thumbs::generate_poster(&p, interrupt),
-                    |r| r.flatten().map_or(Message::Noop, |found| Message::PostersLoaded(vec![found])),
-                ));
-            }
         } else {
             self.ex.resume_armed = false;
         }
@@ -176,12 +166,22 @@ impl App {
         }
     }
 
-    pub(super) fn extra_on_opened(&mut self) {
-        let duration = self.duration();
-        self.ex.thumbs.set_duration(duration);
-        if self.info.as_ref().is_some_and(|i| !i.seekable) {
-            self.ex.thumbs.set_source(None);
+    pub(super) fn extra_after_first_frame(&mut self) -> Task<Message> {
+        let Some(path) = self.current.as_ref().filter(|p| !urls::is_url(p) && p.is_file()).cloned() else {
+            return Task::none();
+        };
+        if self.seekable() {
+            self.ex.thumbs.set_source(Some(path.clone()));
+            self.ex.thumbs.set_duration(self.duration());
+            self.extra_seek_hover();
         }
+        let (_, Some(frame)) = self.engine.frames().snapshot() else { return Task::none() };
+        self.ex.poster_interrupt = kinora_media::InterruptHandle::new();
+        let interrupt = self.ex.poster_interrupt.clone();
+        blocking(
+            move || thumbs::generate_poster(&path, frame, interrupt),
+            |r| r.flatten().map_or(Message::Noop, |found| Message::PostersLoaded(vec![found])),
+        )
     }
 
     pub(super) fn extra_on_end(&mut self) {

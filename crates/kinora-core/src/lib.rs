@@ -28,6 +28,8 @@ pub enum PixelFormat {
     P010,
     /// Packed 8-bit RGBA.
     Rgba8,
+    /// Y, U, V planes, 4:2:0, with 10 bits in the low bits of little-endian words.
+    I010,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

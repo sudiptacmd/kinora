@@ -99,6 +99,11 @@ impl AudioOutput {
         Self::open_with(params, clock, OutputOptions::default())
     }
 
+    /// Open the device while playback is being prepared, with the callback gated to silence.
+    pub fn open_paused(params: Arc<SharedAudioParams>, clock: Arc<MasterClock>) -> Result<(Self, AudioProducer)> {
+        Self::open_stream(params, clock, OutputOptions::default(), true)
+    }
+
     /// Open the default output device. Returns the output handle and the producer to feed.
     ///
     /// f32 is preferred; i16/u16/i32 devices are converted in the callback. Playback starts
@@ -108,6 +113,15 @@ impl AudioOutput {
         params: Arc<SharedAudioParams>,
         clock: Arc<MasterClock>,
         options: OutputOptions,
+    ) -> Result<(Self, AudioProducer)> {
+        Self::open_stream(params, clock, options, false)
+    }
+
+    fn open_stream(
+        params: Arc<SharedAudioParams>,
+        clock: Arc<MasterClock>,
+        options: OutputOptions,
+        paused: bool,
     ) -> Result<(Self, AudioProducer)> {
         let host = cpal::default_host();
         let device = host.default_output_device().ok_or(AudioError::NoDevice)?;
@@ -129,12 +143,14 @@ impl AudioOutput {
             SampleFormat::I32 => build_stream::<i32>(&device, &config, engine, Arc::clone(&shared))?,
             _ => return Err(AudioError::NoUsableConfig),
         };
+        let handle = EngineHandle::new(shared);
+        handle.set_paused(paused);
         stream.play()?;
         tracing::info!(device = %device_name, rate = config.sample_rate, channels = config.channels, ?format, "audio output opened");
         Ok((
             Self {
                 _stream: stream,
-                handle: EngineHandle::new(shared),
+                handle,
                 controls,
                 sample_rate: config.sample_rate,
                 channels: config.channels,
