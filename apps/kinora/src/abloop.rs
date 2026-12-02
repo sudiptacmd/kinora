@@ -60,7 +60,10 @@ impl AbLoop {
 
     /// Marker positions as fractions of `duration`, for the seek bar.
     pub fn fractions(&self, duration: Micros) -> [Option<f32>; 2] {
-        let frac = |t: Option<Micros>| t.filter(|_| duration > 0).map(|t| (t as f64 / duration as f64).clamp(0.0, 1.0) as f32);
+        let frac = |t: Option<Micros>| {
+            t.filter(|_| duration > 0)
+                .map(|t| (t as f64 / duration as f64).clamp(0.0, 1.0) as f32)
+        };
         [frac(self.a), frac(self.b)]
     }
 }

@@ -2,7 +2,9 @@
 
 use iced::widget::image::Handle;
 use kinora_core::{Micros, SubtitleEvent, SubtitlePayload};
-use kinora_subtitle::{AssEvent, AssStyle, Cue, CueContent, DEFAULT_CUE_DURATION, Span, TextStyle, Track, ass};
+use kinora_subtitle::{
+    AssEvent, AssStyle, Cue, CueContent, DEFAULT_CUE_DURATION, Span, TextStyle, Track, ass,
+};
 
 /// Script resolution libass assumes when a script declares none.
 pub const DEFAULT_PLAY_RES: (f32, f32) = (384.0, 288.0);
@@ -47,7 +49,10 @@ pub enum RenderCue {
 
 fn plain_text(text: &str, style: TextStyle) -> StyledText {
     StyledText {
-        spans: vec![Span { text: text.to_owned(), style }],
+        spans: vec![Span {
+            text: text.to_owned(),
+            style,
+        }],
         style: None,
         align: 2,
         pos: None,
@@ -58,22 +63,37 @@ fn plain_text(text: &str, style: TextStyle) -> StyledText {
     }
 }
 
-fn from_ass_event(event: &AssEvent, styles: &[AssStyle], play_res: Option<(u32, u32)>, styled: bool) -> StyledText {
+fn from_ass_event(
+    event: &AssEvent,
+    styles: &[AssStyle],
+    play_res: Option<(u32, u32)>,
+    styled: bool,
+) -> StyledText {
     let style = styled.then(|| {
         styles
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(&event.style))
-            .or_else(|| styles.iter().find(|s| s.name.eq_ignore_ascii_case("Default")))
+            .or_else(|| {
+                styles
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case("Default"))
+            })
             .cloned()
             .unwrap_or_default()
     });
     let over = |value: i32| (value > 0).then_some(value as f32);
     StyledText {
         spans: event.spans.clone(),
-        align: event.alignment.or(style.as_ref().map(|s| s.alignment)).unwrap_or(2).clamp(1, 9),
+        align: event
+            .alignment
+            .or(style.as_ref().map(|s| s.alignment))
+            .unwrap_or(2)
+            .clamp(1, 9),
         style,
         pos: event.pos,
-        play_res: play_res.map_or(DEFAULT_PLAY_RES, |(w, h)| (w.max(1) as f32, h.max(1) as f32)),
+        play_res: play_res.map_or(DEFAULT_PLAY_RES, |(w, h)| {
+            (w.max(1) as f32, h.max(1) as f32)
+        }),
         margin_l: over(event.margin_l),
         margin_r: over(event.margin_r),
         margin_v: over(event.margin_v),
@@ -92,7 +112,8 @@ pub fn cue_to_render(cue: &Cue, track: &Track) -> RenderCue {
     })
 }
 
-const EVENT_HEAD: &str = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+const EVENT_HEAD: &str =
+    "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
 
 /// Styles of an embedded track's codec header, used to interpret its event lines.
 #[derive(Debug, Clone, Default)]
@@ -106,13 +127,21 @@ pub struct AssContext {
 
 impl AssContext {
     pub fn new(header: &str, styled: bool) -> Self {
-        let cut = header.to_ascii_lowercase().find("[events]").unwrap_or(header.len());
+        let cut = header
+            .to_ascii_lowercase()
+            .find("[events]")
+            .unwrap_or(header.len());
         let mut prefix = header[..cut].to_owned();
         if !prefix.is_empty() && !prefix.ends_with('\n') {
             prefix.push('\n');
         }
         let probe = ass::parse_str(&format!("{prefix}{EVENT_HEAD}"));
-        Self { styles: probe.styles().to_vec(), play_res: probe.play_res(), prefix, styled }
+        Self {
+            styles: probe.styles().to_vec(),
+            play_res: probe.play_res(),
+            prefix,
+            styled,
+        }
     }
 
     /// Parse the `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text` payload FFmpeg
@@ -125,11 +154,18 @@ impl AssContext {
         let [_, layer, style, name, ml, mr, mv, effect, text] = fields[..] else {
             return self.parse_plain(line);
         };
-        let dialogue = format!("Dialogue: {layer},0:00:00.00,9:59:59.99,{style},{name},{ml},{mr},{mv},{effect},{text}\n");
+        let dialogue = format!(
+            "Dialogue: {layer},0:00:00.00,9:59:59.99,{style},{name},{ml},{mr},{mv},{effect},{text}\n"
+        );
         let doc = format!("{}{EVENT_HEAD}{dialogue}", self.prefix);
         let track = ass::parse_str(&doc);
         match &track.cues().first()?.content {
-            CueContent::Ass(event) => Some(from_ass_event(event, &self.styles, self.play_res, self.styled)),
+            CueContent::Ass(event) => Some(from_ass_event(
+                event,
+                &self.styles,
+                self.play_res,
+                self.styled,
+            )),
             CueContent::Text(_) => None,
         }
     }
@@ -153,26 +189,52 @@ pub struct Decoded {
 pub fn decode_event(event: SubtitleEvent, ctx: &AssContext) -> Option<Decoded> {
     match event.payload {
         SubtitlePayload::Text(text, is_ass) => {
-            let styled = if is_ass { ctx.parse_line(&text)? } else { ctx.parse_plain(&text)? };
+            let styled = if is_ass {
+                ctx.parse_line(&text)?
+            } else {
+                ctx.parse_plain(&text)?
+            };
             let end = if event.end <= event.start || event.end == Micros::MAX {
                 event.start.saturating_add(DEFAULT_CUE_DURATION * 2)
             } else {
                 event.end
             };
-            Some(Decoded { start: event.start, end, cue: Some(RenderCue::Text(styled)), bitmap: false })
+            Some(Decoded {
+                start: event.start,
+                end,
+                cue: Some(RenderCue::Text(styled)),
+                bitmap: false,
+            })
         }
-        SubtitlePayload::Bitmap { rects, canvas_w, canvas_h } => {
+        SubtitlePayload::Bitmap {
+            rects,
+            canvas_w,
+            canvas_h,
+        } => {
             let cue = (!rects.is_empty() && canvas_w > 0 && canvas_h > 0).then(|| {
                 RenderCue::Bitmap(BitmapCue {
                     canvas: (canvas_w, canvas_h),
                     rects: rects
                         .into_iter()
-                        .filter(|r| r.w > 0 && r.h > 0 && r.rgba.len() == r.w as usize * r.h as usize * 4)
-                        .map(|r| BitmapRect { x: r.x, y: r.y, w: r.w, h: r.h, handle: Handle::from_rgba(r.w, r.h, r.rgba) })
+                        .filter(|r| {
+                            r.w > 0 && r.h > 0 && r.rgba.len() == r.w as usize * r.h as usize * 4
+                        })
+                        .map(|r| BitmapRect {
+                            x: r.x,
+                            y: r.y,
+                            w: r.w,
+                            h: r.h,
+                            handle: Handle::from_rgba(r.w, r.h, r.rgba),
+                        })
                         .collect(),
                 })
             });
-            Some(Decoded { start: event.start, end: event.end, cue, bitmap: true })
+            Some(Decoded {
+                start: event.start,
+                end: event.end,
+                cue,
+                bitmap: true,
+            })
         }
     }
 }
@@ -235,7 +297,11 @@ pub fn sides(align: u8) -> (Side, Side) {
 /// `\pos` anchor, and `bottom_limit` is a y coordinate bottom-aligned cues must stay above
 /// (the transport controls while they are visible).
 pub fn placement(
-    align: u8, pos: Option<(f32, f32)>, margins: (f32, f32, f32), rect: Rect, bottom_limit: Option<f32>,
+    align: u8,
+    pos: Option<(f32, f32)>,
+    margins: (f32, f32, f32),
+    rect: Rect,
+    bottom_limit: Option<f32>,
 ) -> Placement {
     let (h_side, v_side) = sides(align);
     let (ml, mr, mv) = margins;
@@ -262,7 +328,11 @@ pub fn placement(
         Side::Start => (ax, rect.right() - ax),
         Side::End => (rect.x, ax - rect.x),
         Side::Center => {
-            let half = if pos.is_some() { (ax - rect.x).min(rect.right() - ax) } else { (rect.w - ml - mr) / 2.0 };
+            let half = if pos.is_some() {
+                (ax - rect.x).min(rect.right() - ax)
+            } else {
+                (rect.w - ml - mr) / 2.0
+            };
             (ax - half, half * 2.0)
         }
     };
@@ -274,17 +344,38 @@ pub fn placement(
             (ay - half, half * 2.0)
         }
     };
-    Placement { x, y, w: w.max(1.0), h: h.max(1.0), h_side, v_side }
+    Placement {
+        x,
+        y,
+        w: w.max(1.0),
+        h: h.max(1.0),
+        h_side,
+        v_side,
+    }
 }
 
 /// The picture area (letterboxed) inside an `area` that is filled by a video of `aspect`.
 pub fn video_rect(area: (f32, f32), aspect: f32) -> Rect {
     let (aw, ah) = area;
     if !(aspect.is_finite() && aspect > 0.0) || aw <= 0.0 || ah <= 0.0 {
-        return Rect { x: 0.0, y: 0.0, w: aw.max(0.0), h: ah.max(0.0) };
+        return Rect {
+            x: 0.0,
+            y: 0.0,
+            w: aw.max(0.0),
+            h: ah.max(0.0),
+        };
     }
-    let (w, h) = if aw / ah > aspect { (ah * aspect, ah) } else { (aw, aw / aspect) };
-    Rect { x: (aw - w) / 2.0, y: (ah - h) / 2.0, w, h }
+    let (w, h) = if aw / ah > aspect {
+        (ah * aspect, ah)
+    } else {
+        (aw, aw / aspect)
+    };
+    Rect {
+        x: (aw - w) / 2.0,
+        y: (ah - h) / 2.0,
+        w,
+        h,
+    }
 }
 
 #[cfg(test)]
@@ -296,7 +387,9 @@ mod tests {
     #[test]
     fn parses_ffmpeg_event_lines_with_styles() {
         let ctx = AssContext::new(HEADER, true);
-        let cue = ctx.parse_line("3,0,Sign,,0,0,0,,{\\i1}Top, sign{\\c&H0000FF&} red").expect("cue");
+        let cue = ctx
+            .parse_line("3,0,Sign,,0,0,0,,{\\i1}Top, sign{\\c&H0000FF&} red")
+            .expect("cue");
         assert_eq!(cue.align, 8);
         assert_eq!(cue.play_res, (640.0, 360.0));
         let style = cue.style.as_ref().expect("styled");
@@ -304,26 +397,42 @@ mod tests {
         assert!(style.bold);
         assert_eq!(cue.spans[0].text, "Top, sign");
         assert!(cue.spans[0].style.italic);
-        assert_eq!(cue.spans[1].style.color.map(|c| (c.r, c.g, c.b)), Some((255, 0, 0)));
+        assert_eq!(
+            cue.spans[1].style.color.map(|c| (c.r, c.g, c.b)),
+            Some((255, 0, 0))
+        );
         assert_eq!(cue.margin_v, None);
     }
 
     #[test]
     fn line_overrides_alignment_position_and_margin() {
         let ctx = AssContext::new(HEADER, true);
-        let cue = ctx.parse_line("0,0,Default,,5,6,40,,{\\an9\\pos(100,50)}Hi").expect("cue");
+        let cue = ctx
+            .parse_line("0,0,Default,,5,6,40,,{\\an9\\pos(100,50)}Hi")
+            .expect("cue");
         assert_eq!(cue.align, 9);
         assert_eq!(cue.pos, Some((100.0, 50.0)));
-        assert_eq!((cue.margin_l, cue.margin_r, cue.margin_v), (Some(5.0), Some(6.0), Some(40.0)));
+        assert_eq!(
+            (cue.margin_l, cue.margin_r, cue.margin_v),
+            (Some(5.0), Some(6.0), Some(40.0))
+        );
     }
 
     #[test]
     fn converted_text_tracks_ignore_the_header_style() {
         let ctx = AssContext::new(HEADER, false);
-        let cue = ctx.parse_line("0,0,Default,,0,0,0,,Line one\\NLine two").expect("cue");
+        let cue = ctx
+            .parse_line("0,0,Default,,0,0,0,,Line one\\NLine two")
+            .expect("cue");
         assert!(cue.style.is_none());
         assert_eq!(cue.align, 2);
-        assert_eq!(cue.spans.iter().map(|s| s.text.as_str()).collect::<String>(), "Line one\nLine two");
+        assert_eq!(
+            cue.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>(),
+            "Line one\nLine two"
+        );
     }
 
     #[test]
@@ -338,22 +447,43 @@ mod tests {
     #[test]
     fn decodes_events_and_bitmap_clears() {
         let ctx = AssContext::new(HEADER, true);
-        let text = SubtitleEvent { start: 1, end: Micros::MAX, payload: SubtitlePayload::Text("0,0,Default,,0,0,0,,x".into(), true) };
+        let text = SubtitleEvent {
+            start: 1,
+            end: Micros::MAX,
+            payload: SubtitlePayload::Text("0,0,Default,,0,0,0,,x".into(), true),
+        };
         let decoded = decode_event(text, &ctx).expect("text");
         assert!(decoded.end > decoded.start && decoded.end < Micros::MAX);
-        let clear = SubtitleEvent { start: 5, end: Micros::MAX, payload: SubtitlePayload::Bitmap { rects: vec![], canvas_w: 1920, canvas_h: 1080 } };
+        let clear = SubtitleEvent {
+            start: 5,
+            end: Micros::MAX,
+            payload: SubtitlePayload::Bitmap {
+                rects: vec![],
+                canvas_w: 1920,
+                canvas_h: 1080,
+            },
+        };
         let decoded = decode_event(clear, &ctx).expect("bitmap");
         assert!(decoded.bitmap && decoded.cue.is_none());
         let shown = SubtitleEvent {
             start: 6,
             end: Micros::MAX,
             payload: SubtitlePayload::Bitmap {
-                rects: vec![kinora_core::SubtitleRect { x: 1, y: 2, w: 2, h: 1, rgba: vec![0; 8] }],
+                rects: vec![kinora_core::SubtitleRect {
+                    x: 1,
+                    y: 2,
+                    w: 2,
+                    h: 1,
+                    rgba: vec![0; 8],
+                }],
                 canvas_w: 1920,
                 canvas_h: 1080,
             },
         };
-        assert!(matches!(decode_event(shown, &ctx).and_then(|d| d.cue), Some(RenderCue::Bitmap(_))));
+        assert!(matches!(
+            decode_event(shown, &ctx).and_then(|d| d.cue),
+            Some(RenderCue::Bitmap(_))
+        ));
     }
 
     #[test]
@@ -366,7 +496,12 @@ mod tests {
 
     #[test]
     fn bottom_centre_placement_respects_the_controls() {
-        let rect = Rect { x: 0.0, y: 0.0, w: 1000.0, h: 600.0 };
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 600.0,
+        };
         let p = placement(2, None, (20.0, 20.0, 30.0), rect, None);
         assert_eq!((p.h_side, p.v_side), (Side::Center, Side::End));
         assert_eq!((p.x, p.w, p.y, p.h), (20.0, 960.0, 0.0, 570.0));
@@ -378,7 +513,12 @@ mod tests {
 
     #[test]
     fn positioned_cues_anchor_on_the_point() {
-        let rect = Rect { x: 100.0, y: 50.0, w: 800.0, h: 400.0 };
+        let rect = Rect {
+            x: 100.0,
+            y: 50.0,
+            w: 800.0,
+            h: 400.0,
+        };
         let p = placement(5, Some((200.0, 100.0)), (0.0, 0.0, 0.0), rect, None);
         assert_eq!((p.h_side, p.v_side), (Side::Center, Side::Center));
         assert_eq!((p.x, p.w), (100.0 + 200.0 - 200.0, 400.0));

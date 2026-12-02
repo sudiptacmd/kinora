@@ -83,7 +83,9 @@ impl Worker {
             return;
         }
         let due = LAST_SYNC_LOG.with(|last| {
-            let due = last.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
+            let due = last
+                .get()
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(2));
             if due {
                 last.set(Some(Instant::now()));
             }
@@ -98,7 +100,10 @@ impl Worker {
             video_pts_ms = video.map(|v| v / 1000),
             video_minus_clock_ms = video.map(|v| (v - now) / 1000),
             rate = self.params.rate(),
-            audio_queued_ms = s.audio.as_ref().map(|a| a.feeder.queued_duration().as_millis() as u64),
+            audio_queued_ms = s
+                .audio
+                .as_ref()
+                .map(|a| a.feeder.queued_duration().as_millis() as u64),
             underruns = s.audio.as_ref().map(|a| a.output.underruns()),
             "av sync"
         );

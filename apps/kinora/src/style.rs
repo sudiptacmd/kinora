@@ -8,8 +8,14 @@ pub const FONT: iced::Font = iced::Font {
     weight: iced::font::Weight::Medium,
     ..iced::Font::with_name("Manrope")
 };
-pub const SEMIBOLD: iced::Font = iced::Font { weight: iced::font::Weight::Semibold, ..FONT };
-pub const BOLD: iced::Font = iced::Font { weight: iced::font::Weight::Bold, ..FONT };
+pub const SEMIBOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Semibold,
+    ..FONT
+};
+pub const BOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Bold,
+    ..FONT
+};
 
 fn c(r: Rgba) -> Color {
     let [r, g, b, a] = r.to_f32();
@@ -85,10 +91,23 @@ impl Tokens {
 
     pub fn faded(mut self, k: f32) -> Self {
         for col in [
-            &mut self.bg, &mut self.surface, &mut self.surface_alt, &mut self.overlay,
-            &mut self.scrim_top, &mut self.scrim_bottom, &mut self.text, &mut self.muted,
-            &mut self.accent, &mut self.accent_text, &mut self.border, &mut self.focus,
-            &mut self.danger, &mut self.success, &mut self.track, &mut self.buffer, &mut self.fill,
+            &mut self.bg,
+            &mut self.surface,
+            &mut self.surface_alt,
+            &mut self.overlay,
+            &mut self.scrim_top,
+            &mut self.scrim_bottom,
+            &mut self.text,
+            &mut self.muted,
+            &mut self.accent,
+            &mut self.accent_text,
+            &mut self.border,
+            &mut self.focus,
+            &mut self.danger,
+            &mut self.success,
+            &mut self.track,
+            &mut self.buffer,
+            &mut self.fill,
         ] {
             col.a *= k;
         }
@@ -111,19 +130,33 @@ impl Tokens {
 }
 
 pub fn alpha(col: Color, factor: f32) -> Color {
-    Color { a: col.a * factor, ..col }
+    Color {
+        a: col.a * factor,
+        ..col
+    }
 }
 
 pub fn fill(col: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style::default().background(col).border(Border::default().rounded(radius))
+    move |_| {
+        container::Style::default()
+            .background(col)
+            .border(Border::default().rounded(radius))
+    }
 }
 
 pub fn outline(col: Color, width: f32, radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style::default().border(Border::default().color(col).width(width).rounded(radius))
+    move |_| {
+        container::Style::default()
+            .border(Border::default().color(col).width(width).rounded(radius))
+    }
 }
 
 pub fn gradient(col: Color, strong: f32, from_bottom: bool) -> impl Fn(&Theme) -> container::Style {
-    let angle = if from_bottom { 0.0 } else { std::f32::consts::PI };
+    let angle = if from_bottom {
+        0.0
+    } else {
+        std::f32::consts::PI
+    };
     let bg = iced::gradient::Linear::new(angle)
         .add_stop(0.0, col)
         .add_stop(strong.clamp(0.0, 1.0), col)
@@ -132,10 +165,16 @@ pub fn gradient(col: Color, strong: f32, from_bottom: bool) -> impl Fn(&Theme) -
 }
 
 pub fn popover(t: Tokens) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style::default()
-        .background(t.overlay)
-        .border(Border::default().rounded(t.r_lg))
-        .shadow(Shadow { color: alpha(Color::BLACK, 0.24), offset: Vector::new(0.0, 12.0), blur_radius: 32.0 })
+    move |_| {
+        container::Style::default()
+            .background(t.overlay)
+            .border(Border::default().rounded(t.r_lg))
+            .shadow(Shadow {
+                color: alpha(Color::BLACK, 0.24),
+                offset: Vector::new(0.0, 12.0),
+                blur_radius: 32.0,
+            })
+    }
 }
 
 pub fn ghost(t: Tokens) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -205,7 +244,13 @@ pub fn volume(t: Tokens) -> impl Fn(&Theme, slider::Status) -> slider::Style {
             border: Border::default().rounded(1.5),
         },
         handle: slider::Handle {
-            shape: slider::HandleShape::Circle { radius: if status == slider::Status::Active { 4.0 } else { 6.0 } },
+            shape: slider::HandleShape::Circle {
+                radius: if status == slider::Status::Active {
+                    4.0
+                } else {
+                    6.0
+                },
+            },
             background: t.text.into(),
             border_width: 0.0,
             border_color: Color::TRANSPARENT,

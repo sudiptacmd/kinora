@@ -26,8 +26,14 @@ fn png_for(path: &Path) -> Result<Vec<u8>, String> {
         image::codecs::png::CompressionType::Fast,
         image::codecs::png::FilterType::Adaptive,
     );
-    image::ImageEncoder::write_image(encoder, &img.rgba, img.width, img.height, image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
+    image::ImageEncoder::write_image(
+        encoder,
+        &img.rgba,
+        img.width,
+        img.height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -44,8 +50,13 @@ pub fn copy_image(path: &Path) -> Result<(), String> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn copy_png(png: &[u8]) -> Result<(), String> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let tools: [(&str, &[&str]); 2] =
-        [("wl-copy", &["--type", "image/png"]), ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"])];
+    let tools: [(&str, &[&str]); 2] = [
+        ("wl-copy", &["--type", "image/png"]),
+        (
+            "xclip",
+            &["-selection", "clipboard", "-t", "image/png", "-i"],
+        ),
+    ];
     let order = if wayland { [0, 1] } else { [1, 0] };
     let mut last = "no clipboard tool found (install wl-clipboard or xclip)".to_owned();
     for i in order {
@@ -67,9 +78,17 @@ fn pipe_to(tool: &str, args: &[&str], data: &[u8]) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("{tool}: {e}"))?;
-    child.stdin.take().ok_or("no stdin")?.write_all(data).map_err(|e| format!("{tool}: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(data)
+        .map_err(|e| format!("{tool}: {e}"))?;
     let status = child.wait().map_err(|e| format!("{tool}: {e}"))?;
-    status.success().then_some(()).ok_or_else(|| format!("{tool} failed"))
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("{tool} failed"))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -102,7 +121,11 @@ fn copy_png(png: &[u8]) -> Result<(), String> {
         .stderr(Stdio::null())
         .status()
         .map_err(|e| e.to_string())
-        .and_then(|s| s.success().then_some(()).ok_or_else(|| "clipboard command failed".to_owned()));
+        .and_then(|s| {
+            s.success()
+                .then_some(())
+                .ok_or_else(|| "clipboard command failed".to_owned())
+        });
     let _ = std::fs::remove_file(&file);
     result
 }

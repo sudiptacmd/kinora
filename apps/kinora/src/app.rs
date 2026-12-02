@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::futures::StreamExt;
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Point, Size, Subscription, Task, event, window};
 use kinora_core::{Command, Event as CoreEvent, MediaInfo, Micros, PlaybackState, VideoFrame};
 use kinora_image::{MediaKind, media_kind};
@@ -17,7 +17,9 @@ use crate::photo::PhotoState;
 use crate::style::Tokens;
 
 mod extra;
+mod together;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
+pub use together::Msg as TogetherMsg;
 
 const FONT_FACES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Manrope-Medium.ttf"),
@@ -123,6 +125,7 @@ pub enum Message {
     Noop,
     Sub(crate::subs::SubMsg),
     Extra(extra::Msg),
+    Together(together::Msg),
     #[cfg(debug_assertions)]
     ScreenshotSaved(Result<PathBuf, String>),
 }
@@ -194,6 +197,7 @@ pub struct App {
     posters_ready: bool,
     pub posters: crate::poster::PosterCache,
     pub ex: extra::State,
+    pub tg: together::State,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
@@ -214,7 +218,9 @@ impl Chrome {
         if self.duration.is_zero() {
             return self.to;
         }
-        let ratio = (now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32()).min(1.0);
+        let ratio = (now.saturating_duration_since(self.start).as_secs_f32()
+            / self.duration.as_secs_f32())
+        .min(1.0);
         self.from + (self.to - self.from) * ratio
     }
 
@@ -225,24 +231,43 @@ impl Chrome {
 
 pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
     let pip = layout.window.borderless;
-    let geo = if pip { cfg.mini.filter(|_| remembers_pip(layout)) } else { cfg.window };
+    let geo = if pip {
+        cfg.mini.filter(|_| remembers_pip(layout))
+    } else {
+        cfg.window
+    };
     let (dw, dh) = if pip {
-        (layout.window.default_width.unwrap_or(400), layout.window.default_height.unwrap_or(225))
+        (
+            layout.window.default_width.unwrap_or(400),
+            layout.window.default_height.unwrap_or(225),
+        )
     } else {
         (1100, 650)
     };
     let size = geo.map_or(Size::new(dw as f32, dh as f32), |g| Size::new(g.w, g.h));
     let position = match geo {
-        Some(Geometry { x: Some(x), y: Some(y), .. }) => window::Position::Specific(Point::new(x, y)),
+        Some(Geometry {
+            x: Some(x),
+            y: Some(y),
+            ..
+        }) => window::Position::Specific(Point::new(x, y)),
         _ => window::Position::Centered,
     };
     window::Settings {
         size,
         position,
-        min_size: Some(Size::new(layout.window.min_width as f32, layout.window.min_height as f32)),
+        min_size: Some(Size::new(
+            layout.window.min_width as f32,
+            layout.window.min_height as f32,
+        )),
         decorations: layout.window.title_bar == TitleBar::System && !pip,
         transparent: true,
-        icon: window::icon::from_rgba(include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec(), 64, 64).ok(),
+        icon: window::icon::from_rgba(
+            include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec(),
+            64,
+            64,
+        )
+        .ok(),
         level: level_for(pinned(cfg, layout)),
         exit_on_close_request: false,
         ..Default::default()
@@ -254,17 +279,29 @@ fn remembers_pip(layout: &Layout) -> bool {
 }
 
 fn pinned(cfg: &Config, layout: &Layout) -> bool {
-    if layout.window.borderless { cfg.mini_always_on_top } else { cfg.always_on_top }
+    if layout.window.borderless {
+        cfg.mini_always_on_top
+    } else {
+        cfg.always_on_top
+    }
 }
 
 fn level_for(pinned: bool) -> window::Level {
-    if pinned { window::Level::AlwaysOnTop } else { window::Level::Normal }
+    if pinned {
+        window::Level::AlwaysOnTop
+    } else {
+        window::Level::Normal
+    }
 }
 
 pub fn fmt_time(us: Micros) -> String {
     let s = (us.max(0) / 1_000_000) as u64;
     let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60);
-    if h > 0 { format!("{h}:{m:02}:{sec:02}") } else { format!("{m:02}:{sec:02}") }
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
 }
 
 impl App {
@@ -272,7 +309,10 @@ impl App {
         let catalog = Catalog::builtin();
         let theme = catalog.theme(&cfg.theme).unwrap_or(&catalog.themes[0]);
         let tokens = Tokens::new(theme);
-        let layout = catalog.layout(&cfg.layout).unwrap_or(&catalog.layouts[0]).clone();
+        let layout = catalog
+            .layout(&cfg.layout)
+            .unwrap_or(&catalog.layouts[0])
+            .clone();
         let ws = window_settings(&cfg, &layout);
         let now = Instant::now();
         let (wake_tx, wake_rx) = async_channel::bounded(1);
@@ -286,7 +326,11 @@ impl App {
             win_pos: None,
             fullscreen: false,
             maximized: false,
-            prev_layout: if layout.window.borderless { kinora_theme::DEFAULT_LAYOUT.into() } else { layout.meta.id.clone() },
+            prev_layout: if layout.window.borderless {
+                kinora_theme::DEFAULT_LAYOUT.into()
+            } else {
+                layout.meta.id.clone()
+            },
             cfg,
             catalog,
             tokens,
@@ -311,6 +355,7 @@ impl App {
             events: Vec::new(),
             wake: Wake(wake_rx),
             ex: extra::State::new(wake_tx.clone()),
+            tg: together::State::new(),
             wake_tx,
             started,
             first_window_frame: true,
@@ -336,7 +381,12 @@ impl App {
             chat_input: String::new(),
             window_focused: true,
             mini_keyboard: false,
-            chrome: Chrome { from: 1.0, to: 1.0, start: now, duration: Duration::ZERO },
+            chrome: Chrome {
+                from: 1.0,
+                to: 1.0,
+                start: now,
+                duration: Duration::ZERO,
+            },
             system_reduced_motion: false,
             fonts_pending: FONT_FACES.len(),
             recents_ready: false,
@@ -354,10 +404,15 @@ impl App {
             app.settings_open = app.screenshot_view.as_deref() == Some("settings");
         }
         app.refresh_chrome();
+        let together_boot = app.together_boot_task();
         let mut tasks = vec![
+            together_boot,
             window::oldest().map(Message::WindowId),
             Task::perform(async { config::load_recent() }, Message::RecentsLoaded),
-            Task::perform(async { config::system_reduced_motion() }, Message::SystemReducedMotion),
+            Task::perform(
+                async { config::system_reduced_motion() },
+                Message::SystemReducedMotion,
+            ),
             app.extra_boot_task(),
             Task::perform(
                 async {
@@ -369,7 +424,9 @@ impl App {
                 |r| Message::CatalogLoaded(Box::new(r)),
             ),
         ];
-        tasks.extend(FONT_FACES.iter().map(|&bytes| iced::font::load(bytes).map(|result| Message::FontLoaded(result.is_ok()))));
+        tasks.extend(FONT_FACES.iter().map(|&bytes| {
+            iced::font::load(bytes).map(|result| Message::FontLoaded(result.is_ok()))
+        }));
         if let Some(p) = std::env::args_os().nth(1) {
             tasks.push(Task::done(Message::Open(PathBuf::from(p))));
         }
@@ -379,7 +436,9 @@ impl App {
     // ---- derived state -------------------------------------------------------------------
 
     pub fn layout(&self) -> &Layout {
-        self.catalog.layout(&self.cfg.layout).unwrap_or(&self.catalog.layouts[0])
+        self.catalog
+            .layout(&self.cfg.layout)
+            .unwrap_or(&self.catalog.layouts[0])
     }
 
     pub fn pip(&self) -> bool {
@@ -416,7 +475,11 @@ impl App {
     }
 
     fn chrome_hold_free(&self) -> bool {
-        !(self.over_chrome || self.scrubbing || self.menu != Menu::None || self.seek_focus || self.subs.search.open)
+        !(self.over_chrome
+            || self.scrubbing
+            || self.menu != Menu::None
+            || self.seek_focus
+            || self.subs.search.open)
     }
 
     /// Auto-hide by inactivity applies (full layouts and fullscreen; PiP uses hover instead).
@@ -430,13 +493,24 @@ impl App {
             let layout = self.layout();
             !layout.controls.auto_hide
                 || !(layout.controls.hover_controls || layout.window.hover_controls)
-                || self.mini_hover || hold || (self.window_focused && self.mini_keyboard)
+                || self.mini_hover
+                || hold
+                || (self.window_focused && self.mini_keyboard)
         } else {
-            !self.autohide() || !self.playing() || hold
-                || self.now.saturating_duration_since(self.last_activity) < Duration::from_millis(self.tokens.autohide_ms.into())
+            !self.autohide()
+                || !self.playing()
+                || hold
+                || self.now.saturating_duration_since(self.last_activity)
+                    < Duration::from_millis(self.tokens.autohide_ms.into())
         };
         let target = f32::from(show);
-        let duration = if self.cfg.reduced_motion.unwrap_or(self.system_reduced_motion) || self.view != View::Player || self.settings_open {
+        let duration = if self
+            .cfg
+            .reduced_motion
+            .unwrap_or(self.system_reduced_motion)
+            || self.view != View::Player
+            || self.settings_open
+        {
             0
         } else if show {
             self.tokens.fast_ms
@@ -454,7 +528,13 @@ impl App {
     }
 
     pub fn chapter(&self, at: Micros) -> Option<&str> {
-        self.info.as_ref()?.chapters.iter().rev().find(|c| c.start <= at).map(|c| c.title.as_str())
+        self.info
+            .as_ref()?
+            .chapters
+            .iter()
+            .rev()
+            .find(|c| c.start <= at)
+            .map(|c| c.title.as_str())
     }
 
     pub fn motion_label(&self) -> &'static str {
@@ -466,13 +546,24 @@ impl App {
     }
 
     pub fn seekable(&self) -> bool {
-        self.info.as_ref().is_some_and(|i| i.seekable && self.duration() > 0)
+        self.info
+            .as_ref()
+            .is_some_and(|i| i.seekable && self.duration() > 0)
     }
 
     fn refresh_timecode(&mut self) {
         let duration = self.duration();
-        let times = [self.position, duration, duration.saturating_sub(self.position)];
-        for ((label, second), us) in self.timecode.iter_mut().zip(&mut self.timecode_secs).zip(times) {
+        let times = [
+            self.position,
+            duration,
+            duration.saturating_sub(self.position),
+        ];
+        for ((label, second), us) in self
+            .timecode
+            .iter_mut()
+            .zip(&mut self.timecode_secs)
+            .zip(times)
+        {
             let next = us.max(0) / 1_000_000;
             if next != *second {
                 *second = next;
@@ -493,7 +584,11 @@ impl App {
     }
 
     pub fn title_text(&self) -> &str {
-        if self.view != View::Home && !self.title.is_empty() { &self.title } else { "Kinora" }
+        if self.view != View::Home && !self.title.is_empty() {
+            &self.title
+        } else {
+            "Kinora"
+        }
     }
 
     pub fn window_title(&self) -> String {
@@ -530,7 +625,10 @@ impl App {
             self.frame = Some(f);
         }
         if let Some(info) = &self.info {
-            self.position = self.engine.position().min(info.duration.unwrap_or(Micros::MAX));
+            self.position = self
+                .engine
+                .position()
+                .min(info.duration.unwrap_or(Micros::MAX));
         }
         if let Some(buffered) = self.engine.buffered() {
             self.buffered = buffered;
@@ -543,14 +641,24 @@ impl App {
                     if let Some(title) = &info.title {
                         self.title.clone_from(title);
                     }
-                    self.selected_audio = info.tracks.iter().find(|track| track.kind == kinora_core::TrackKind::Audio).map(|track| track.id);
+                    self.selected_audio = info
+                        .tracks
+                        .iter()
+                        .find(|track| track.kind == kinora_core::TrackKind::Audio)
+                        .map(|track| track.id);
                     let d = info.duration.unwrap_or(0);
-                    self.chapter_starts = info.chapters.iter().map(|c| c.start).filter(|&s| s > 0 && s < d).collect();
+                    self.chapter_starts = info
+                        .chapters
+                        .iter()
+                        .map(|c| c.start)
+                        .filter(|&s| s > 0 && s < d)
+                        .collect();
                     self.chapter_starts.sort_unstable();
                     self.chapter_starts.dedup();
                     self.info = Some(info);
                     self.subs_on_opened();
                     self.extra_on_opened();
+                    self.together_on_opened();
                     if let Some(p) = self.pending_resume.take() {
                         self.apply_resume(p);
                     }
@@ -586,11 +694,26 @@ impl App {
     }
 
     fn save_recents(&mut self) -> Task<Message> {
-        let Some(cur) = &self.current else { return Task::none() };
+        let Some(cur) = &self.current else {
+            return Task::none();
+        };
+        if self.together_is_remote() {
+            // A friend's stream is never remembered on this computer.
+            return Task::none();
+        }
         let (pos, dur) = (self.position, self.duration());
         // Do not resume at the very start or the very end.
-        let pos = if pos < 5_000_000 || pos > dur - 10_000_000 { 0 } else { pos };
-        let entry = Recent { path: cur.clone(), title: self.title.clone(), pos, duration: dur };
+        let pos = if pos < 5_000_000 || pos > dur - 10_000_000 {
+            0
+        } else {
+            pos
+        };
+        let entry = Recent {
+            path: cur.clone(),
+            title: self.title.clone(),
+            pos,
+            duration: dur,
+        };
         self.recents.retain(|r| r.path != *cur);
         self.recents.insert(0, entry);
         self.recents.truncate(config::MAX_RECENT);
@@ -625,7 +748,9 @@ impl App {
     }
 
     fn apply_layout(&mut self, was_pip: bool) -> Task<Message> {
-        let Some(id) = self.win else { return Task::none() };
+        let Some(id) = self.win else {
+            return Task::none();
+        };
         let l = self.layout().clone();
         let pip = l.window.borderless;
         let mut tasks = Vec::new();
@@ -634,19 +759,37 @@ impl App {
             tasks.push(window::toggle_decorations(id));
             self.decorated = want_dec;
         }
-        tasks.push(window::set_min_size(id, Some(Size::new(l.window.min_width as f32, l.window.min_height as f32))));
+        tasks.push(window::set_min_size(
+            id,
+            Some(Size::new(
+                l.window.min_width as f32,
+                l.window.min_height as f32,
+            )),
+        ));
         tasks.push(window::set_level(id, level_for(pinned(&self.cfg, &l))));
         if pip != was_pip {
-            let geo = if pip { self.cfg.mini.filter(|_| remembers_pip(&l)) } else { self.cfg.window };
+            let geo = if pip {
+                self.cfg.mini.filter(|_| remembers_pip(&l))
+            } else {
+                self.cfg.window
+            };
             let (dw, dh) = if pip {
-                (l.window.default_width.unwrap_or(400) as f32, l.window.default_height.unwrap_or(225) as f32)
+                (
+                    l.window.default_width.unwrap_or(400) as f32,
+                    l.window.default_height.unwrap_or(225) as f32,
+                )
             } else {
                 (1100.0, 650.0)
             };
             let size = geo.map_or(Size::new(dw, dh), |g| Size::new(g.w, g.h));
             self.win_size = size;
             tasks.push(window::resize(id, size));
-            if let Some(Geometry { x: Some(x), y: Some(y), .. }) = geo {
+            if let Some(Geometry {
+                x: Some(x),
+                y: Some(y),
+                ..
+            }) = geo
+            {
                 tasks.push(window::move_to(id, Point::new(x, y)));
             }
             self.mini_hover = false;
@@ -667,13 +810,17 @@ impl App {
         let synthetic = path.to_string_lossy().starts_with("synthetic://");
         let remote = crate::urls::is_url(&path);
         if !synthetic && !remote && crate::urls::looks_like_uri(&path) {
-            let msg = "That kind of link isn't supported. Use http, https, rtsp, rtmp or srt.".to_string();
+            let msg = "That kind of link isn't supported. Use http, https, rtsp, rtmp or srt."
+                .to_string();
             self.home_error = Some(msg.clone());
             self.toast = Some((msg, Instant::now()));
             return Task::none();
         }
         if !synthetic && !remote && !path.is_file() {
-            let msg = format!("Can't find {}. Check the path and try again.", path.display());
+            let msg = format!(
+                "Can't find {}. Check the path and try again.",
+                path.display()
+            );
             self.home_error = Some(msg.clone());
             self.toast = Some((msg, Instant::now()));
             return Task::none();
@@ -713,11 +860,13 @@ impl App {
         self.state = PlaybackState::Loading;
         self.view = View::Player;
         let scan = self.subs_on_open(&path);
-        self.engine.open(&path);
+        self.together_engine_open(&path);
         self.title = if remote {
             crate::urls::display_title(&path.to_string_lossy())
         } else {
-            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            path.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
         };
         self.sync_engine();
         #[cfg(debug_assertions)]
@@ -740,9 +889,16 @@ impl App {
         let Some(info) = &self.info else { return };
         let pos = self.position;
         let target = if forward {
-            info.chapters.iter().map(|c| c.start).find(|s| *s > pos + 1_000_000)
+            info.chapters
+                .iter()
+                .map(|c| c.start)
+                .find(|s| *s > pos + 1_000_000)
         } else {
-            info.chapters.iter().map(|c| c.start).rev().find(|s| *s < pos - 3_000_000)
+            info.chapters
+                .iter()
+                .map(|c| c.start)
+                .rev()
+                .find(|s| *s < pos - 3_000_000)
         };
         let to = target.unwrap_or(if forward { self.duration() } else { 0 });
         self.cmd(Command::Seek { to, exact: true });
@@ -763,13 +919,22 @@ impl App {
     }
 
     fn toggle_fullscreen(&mut self) -> Task<Message> {
-        let Some(id) = self.win else { return Task::none() };
+        let Some(id) = self.win else {
+            return Task::none();
+        };
         if !self.fullscreen {
             self.store_geometry(self.pip());
         }
         self.fullscreen = !self.fullscreen;
         self.poke();
-        window::set_mode(id, if self.fullscreen { window::Mode::Fullscreen } else { window::Mode::Windowed })
+        window::set_mode(
+            id,
+            if self.fullscreen {
+                window::Mode::Fullscreen
+            } else {
+                window::Mode::Windowed
+            },
+        )
     }
 
     fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
@@ -778,7 +943,10 @@ impl App {
             self.mini_keyboard = true;
         }
         if key == Key::Named(Named::Tab) {
-            self.seek_focus = !mods.shift() && self.view == View::Player && !self.settings_open && self.seekable();
+            self.seek_focus = !mods.shift()
+                && self.view == View::Player
+                && !self.settings_open
+                && self.seekable();
             return if mods.shift() {
                 iced::widget::operation::focus_previous()
             } else {
@@ -800,10 +968,18 @@ impl App {
                 self.cmd(Command::TogglePause);
             }
             Key::Named(Named::ArrowLeft) if self.view == View::Player => {
-                self.cmd(Command::SeekRelative(if big { -60_000_000 } else { -5_000_000 }));
+                self.cmd(Command::SeekRelative(if big {
+                    -60_000_000
+                } else {
+                    -5_000_000
+                }));
             }
             Key::Named(Named::ArrowRight) if self.view == View::Player => {
-                self.cmd(Command::SeekRelative(if big { 60_000_000 } else { 5_000_000 }));
+                self.cmd(Command::SeekRelative(if big {
+                    60_000_000
+                } else {
+                    5_000_000
+                }));
             }
             Key::Named(Named::ArrowUp) => {
                 let v = self.cfg.volume + 0.05;
@@ -837,8 +1013,12 @@ impl App {
                         self.cfg.muted = !self.cfg.muted;
                         self.engine.command(Command::SetMuted(self.cfg.muted));
                     }
-                    "," if self.view == View::Player => self.cmd(Command::FrameStep { forward: false }),
-                    "." if self.view == View::Player => self.cmd(Command::FrameStep { forward: true }),
+                    "," if self.view == View::Player => {
+                        self.cmd(Command::FrameStep { forward: false })
+                    }
+                    "." if self.view == View::Player => {
+                        self.cmd(Command::FrameStep { forward: true })
+                    }
                     _ => {}
                 }
             }
@@ -848,7 +1028,9 @@ impl App {
     }
 
     fn snap(&mut self, monitor: Size) -> Task<Message> {
-        let (Some(id), Some(pos)) = (self.win, self.win_pos) else { return Task::none() };
+        let (Some(id), Some(pos)) = (self.win, self.win_pos) else {
+            return Task::none();
+        };
         if !self.pip() || self.fullscreen {
             return Task::none();
         }
@@ -857,7 +1039,13 @@ impl App {
         let s = self.win_size;
         let xs = [margin, monitor.width - s.width - margin];
         let ys = [margin, monitor.height - s.height - margin - taskbar];
-        let nearest = |v: f32, c: [f32; 2]| if (v - c[0]).abs() <= (v - c[1]).abs() { c[0] } else { c[1] };
+        let nearest = |v: f32, c: [f32; 2]| {
+            if (v - c[0]).abs() <= (v - c[1]).abs() {
+                c[0]
+            } else {
+                c[1]
+            }
+        };
         let (tx, ty) = (nearest(pos.x, xs), nearest(pos.y, ys));
         let near = (pos.x - tx).abs() <= 24.0 && (pos.y - ty).abs() <= 24.0;
         if near && ((pos.x - tx).abs() > 0.5 || (pos.y - ty).abs() > 0.5) {
@@ -871,11 +1059,15 @@ impl App {
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         self.now = Instant::now();
+        if self.together_gate(&msg) {
+            return Task::none();
+        }
         let task = self.handle_message(msg);
         let follow = self.subs_followup();
         let extra = self.extra_post();
+        let together = self.together_post();
         self.refresh_chrome();
-        Task::batch([task, follow, extra])
+        Task::batch([task, follow, extra, together])
     }
 
     fn handle_message(&mut self, msg: Message) -> Task<Message> {
@@ -885,13 +1077,18 @@ impl App {
                 // Apply persisted level/decorations quirks that cannot be set before the window exists.
                 return Task::batch([
                     self.set_level(),
-                    id.map_or(Task::none(), |id| window::is_maximized(id).map(Message::WinMaximized)),
+                    id.map_or(Task::none(), |id| {
+                        window::is_maximized(id).map(Message::WinMaximized)
+                    }),
                 ]);
             }
             Message::Frame(now) => {
                 if self.first_window_frame {
                     self.first_window_frame = false;
-                    tracing::info!(elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0, "first window redraw");
+                    tracing::info!(
+                        elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0,
+                        "first window redraw"
+                    );
                 }
                 self.now = now;
                 #[cfg(debug_assertions)]
@@ -975,6 +1172,7 @@ impl App {
                 self.store_geometry(pip);
                 self.cfg.save();
                 self.extra_close();
+                self.together_close();
                 if self.current.is_some() {
                     let _ = self.save_recents();
                     config::save_recent(&self.recents);
@@ -993,7 +1191,10 @@ impl App {
                 self.recents = r;
                 self.recents_ready = true;
                 let paths = self.recents.iter().map(|r| r.path.clone()).collect();
-                return Task::perform(async move { crate::poster::PosterCache::scan(paths) }, Message::PostersLoaded);
+                return Task::perform(
+                    async move { crate::poster::PosterCache::scan(paths) },
+                    Message::PostersLoaded,
+                );
             }
             Message::PostersLoaded(found) => {
                 self.posters.insert_all(found);
@@ -1007,8 +1208,20 @@ impl App {
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
-                            .add_filter("Media", &["m3u", "m3u8", "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "flv", "wmv", "mp3", "flac", "ogg", "wav", "m4a", "opus"])
-                            .add_filter("Photos", &["jpg", "jpeg", "png", "apng", "gif", "webp", "avif", "jxl", "bmp", "tif", "tiff", "ico", "qoi", "heic", "heif"])
+                            .add_filter(
+                                "Media",
+                                &[
+                                    "m3u", "m3u8", "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts",
+                                    "flv", "wmv", "mp3", "flac", "ogg", "wav", "m4a", "opus",
+                                ],
+                            )
+                            .add_filter(
+                                "Photos",
+                                &[
+                                    "jpg", "jpeg", "png", "apng", "gif", "webp", "avif", "jxl",
+                                    "bmp", "tif", "tiff", "ico", "qoi", "heic", "heif",
+                                ],
+                            )
                             .add_filter("All files", &["*"])
                             .pick_file()
                             .await
@@ -1033,7 +1246,9 @@ impl App {
             Message::PickedFiles(v) => return self.extra_picked(v),
             Message::Open(p) => return self.open(p),
             Message::RetryDecoder => {
-                if self.decoder_failed() && let Some(path) = self.current.clone() {
+                if self.decoder_failed()
+                    && let Some(path) = self.current.clone()
+                {
                     return self.open_media(path);
                 }
             }
@@ -1166,7 +1381,10 @@ impl App {
             }
             Message::ToggleTogether => {
                 if self.pip() {
-                    self.toast = Some(("Watch Together opens in the full player.".into(), Instant::now()));
+                    self.toast = Some((
+                        "Watch Together opens in the full player.".into(),
+                        Instant::now(),
+                    ));
                 } else {
                     self.together_open = !self.together_open;
                     self.menu = Menu::None;
@@ -1193,7 +1411,7 @@ impl App {
                 return self.save_config();
             }
             Message::SystemReducedMotion(reduced) => self.system_reduced_motion = reduced,
-            Message::ChatChanged(value) => self.chat_input = value,
+            Message::ChatChanged(value) => self.chat_input = crate::room::cap_chat(&value),
             Message::SetBicubic(b) => {
                 self.cfg.bicubic = b;
                 return self.save_config();
@@ -1205,7 +1423,8 @@ impl App {
             }
             Message::WinMaximize => {
                 if let Some(id) = self.win {
-                    return window::toggle_maximize(id).chain(window::is_maximized(id).map(Message::WinMaximized));
+                    return window::toggle_maximize(id)
+                        .chain(window::is_maximized(id).map(Message::WinMaximized));
                 }
             }
             Message::WinClose => return self.update(Message::CloseRequested),
@@ -1232,6 +1451,7 @@ impl App {
             Message::Toast(s) => self.toast = (!s.is_empty()).then(|| (s, Instant::now())),
             Message::Noop => {}
             Message::Extra(m) => return self.update_extra(m),
+            Message::Together(m) => return self.update_together(m),
             #[cfg(debug_assertions)]
             Message::ScreenshotSaved(result) => match result {
                 Ok(path) => tracing::info!(?path, "screenshot saved"),
@@ -1248,9 +1468,13 @@ impl App {
 
     #[cfg(debug_assertions)]
     fn screenshot_ready(&self) -> bool {
-        self.screenshot.is_some() && self.win.is_some() && self.fonts_pending == 0 && self.recents_ready
+        self.screenshot.is_some()
+            && self.win.is_some()
+            && self.fonts_pending == 0
+            && self.recents_ready
             && self.posters_ready
             && self.debug_shot_ready()
+            && self.tg.shot_ready()
             && match self.view {
                 View::Home => std::env::args_os().nth(1).is_none(),
                 View::Player => self.frame.is_some() || self.home_error.is_some(),
@@ -1259,7 +1483,9 @@ impl App {
     }
 
     #[cfg(not(debug_assertions))]
-    fn screenshot_ready(&self) -> bool { false }
+    fn screenshot_ready(&self) -> bool {
+        false
+    }
 
     #[cfg(debug_assertions)]
     fn capture_screenshot(&mut self) -> Option<Task<Message>> {
@@ -1270,28 +1496,25 @@ impl App {
         let path = self.screenshot.take()?;
         Some(window::screenshot(id).then(move |shot| {
             let path = path.clone();
-            Task::perform(async move {
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                image::save_buffer_with_format(
-                    &path, &shot.rgba, shot.size.width, shot.size.height,
-                    image::ColorType::Rgba8, image::ImageFormat::Png,
-                ).map_err(|e| e.to_string())?;
-                Ok(path)
-            }, Message::ScreenshotSaved)
+            Task::perform(
+                async move {
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    image::save_buffer_with_format(
+                        &path,
+                        &shot.rgba,
+                        shot.size.width,
+                        shot.size.height,
+                        image::ColorType::Rgba8,
+                        image::ImageFormat::Png,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(path)
+                },
+                Message::ScreenshotSaved,
+            )
         }))
-    }
-
-    pub fn room_preview(&self) -> bool {
-        #[cfg(debug_assertions)]
-        {
-            self.screenshot_view.as_deref() == Some("together")
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            false
-        }
     }
 
     // ---- subscriptions -----------------------------------------------------------------------
@@ -1300,20 +1523,30 @@ impl App {
         let mut subs = vec![
             event::listen_with(map_event),
             window::close_requests().map(|_| Message::CloseRequested),
-            Subscription::run_with(self.wake.clone(), |wake| wake.0.clone().map(|()| Message::MediaReady)),
+            Subscription::run_with(self.wake.clone(), |wake| {
+                wake.0.clone().map(|()| Message::MediaReady)
+            }),
         ];
         let capture_ready = self.screenshot_ready();
         if self.first_window_frame || capture_ready {
             subs.push(window::frames().map(Message::Frame));
         }
-        let animating = self.view == View::Player && !self.settings_open && self.chrome.moving(self.now);
+        let animating =
+            self.view == View::Player && !self.settings_open && self.chrome.moving(self.now);
         // One-shot deadline for hiding the chrome: no periodic ticking while idle or paused.
-        let hide_in = (self.view == View::Player && !self.settings_open && self.playing() && self.chrome.to > 0.0
-            && self.chrome_hold_free() && self.autohide_applies())
-            .then(|| {
-                let deadline = self.last_activity + Duration::from_millis(self.tokens.autohide_ms.into());
-                deadline.saturating_duration_since(self.now).max(Duration::from_millis(1))
-            });
+        let hide_in = (self.view == View::Player
+            && !self.settings_open
+            && self.playing()
+            && self.chrome.to > 0.0
+            && self.chrome_hold_free()
+            && self.autohide_applies())
+        .then(|| {
+            let deadline =
+                self.last_activity + Duration::from_millis(self.tokens.autohide_ms.into());
+            deadline
+                .saturating_duration_since(self.now)
+                .max(Duration::from_millis(1))
+        });
         if let Some(delay) = hide_in {
             subs.push(iced::time::every(delay).map(Message::Tick));
         }
@@ -1325,6 +1558,7 @@ impl App {
             subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));
         }
         subs.extend(self.extra_subscription());
+        subs.extend(self.together_subscription());
         subs.extend(self.photo_subscriptions());
         Subscription::batch(subs)
     }
@@ -1333,7 +1567,9 @@ impl App {
 fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Option<Message> {
     use iced::Event;
     match event {
-        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if status == event::Status::Ignored => {
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+            if status == event::Status::Ignored =>
+        {
             Some(Message::Key(key, modifiers))
         }
         Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => Some(Message::Poke),

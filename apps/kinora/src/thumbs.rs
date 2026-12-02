@@ -38,7 +38,11 @@ pub struct ThumbCache<V> {
 
 impl<V> ThumbCache<V> {
     pub fn new(cap: usize) -> Self {
-        Self { cap: cap.max(1), map: HashMap::new(), order: VecDeque::new() }
+        Self {
+            cap: cap.max(1),
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
     }
 
     pub fn get(&mut self, bucket: i64) -> Option<&V> {
@@ -109,7 +113,12 @@ impl Worker {
             .name("kinora-thumbs".into())
             .spawn(move || run_worker(&state, &tx, &wake, worker_interrupt))
             .ok()?;
-        Some(Self { shared, done, interrupt, join: Some(join) })
+        Some(Self {
+            shared,
+            done,
+            interrupt,
+            join: Some(join),
+        })
     }
 
     fn update(&self, f: impl FnOnce(&mut Shared)) {
@@ -138,11 +147,16 @@ enum Preview {
 impl Preview {
     fn open(path: &Path, width: u32, interrupt: InterruptHandle) -> kinora_media::Result<Self> {
         if kinora_media::remote::enabled() {
-            kinora_media::remote::SandboxedThumbnail::open_file(path, width, interrupt).map(Self::Sandboxed)
+            kinora_media::remote::SandboxedThumbnail::open_file(path, width, interrupt)
+                .map(Self::Sandboxed)
         } else {
-            kinora_media::ffmpeg::ThumbnailExtractor::open_with(&path.to_string_lossy(), width, &Default::default())
-                .map(Box::new)
-                .map(Self::InProcess)
+            kinora_media::ffmpeg::ThumbnailExtractor::open_with(
+                &path.to_string_lossy(),
+                width,
+                &Default::default(),
+            )
+            .map(Box::new)
+            .map(Self::InProcess)
         }
     }
 
@@ -182,7 +196,9 @@ fn run_worker(
             shared.want.take()
         };
         let Some(job) = job else { continue };
-        let Some((generation, uri)) = current.as_ref().filter(|(g, _)| *g == job.generation) else { continue };
+        let Some((generation, uri)) = current.as_ref().filter(|(g, _)| *g == job.generation) else {
+            continue;
+        };
         if extractor.is_none() && !failed {
             match Preview::open(uri, THUMB_WIDTH, interrupt.clone()) {
                 Ok(ex) => extractor = Some(ex),
@@ -192,20 +208,31 @@ fn run_worker(
                 }
             }
         }
-        let image = extractor.as_mut().and_then(|ex| match ex.thumbnail_at(job.at) {
-            Ok(image) => Some(image),
-            Err(error) => {
-                tracing::debug!(%error, at = job.at, "thumbnail failed");
-                None
-            }
+        let image = extractor
+            .as_mut()
+            .and_then(|ex| match ex.thumbnail_at(job.at) {
+                Ok(image) => Some(image),
+                Err(error) => {
+                    tracing::debug!(%error, at = job.at, "thumbnail failed");
+                    None
+                }
+            });
+        let _ = tx.send(Done {
+            generation: *generation,
+            bucket: job.bucket,
+            image,
         });
-        let _ = tx.send(Done { generation: *generation, bucket: job.bucket, image });
         let _ = wake.try_send(());
     }
 }
 
 #[cfg(not(feature = "ffmpeg"))]
-fn run_worker(state: &(Mutex<Shared>, Condvar), _: &mpsc::Sender<Done>, _: &async_channel::Sender<()>, _: InterruptHandle) {
+fn run_worker(
+    state: &(Mutex<Shared>, Condvar),
+    _: &mpsc::Sender<Done>,
+    _: &async_channel::Sender<()>,
+    _: InterruptHandle,
+) {
     let (lock, cv) = state;
     let mut shared = lock.lock().unwrap_or_else(|e| e.into_inner());
     while !shared.quit {
@@ -227,7 +254,10 @@ pub struct Thumbs {
 
 impl std::fmt::Debug for Thumbs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Thumbs").field("generation", &self.generation).field("cached", &self.cache.len()).finish_non_exhaustive()
+        f.debug_struct("Thumbs")
+            .field("generation", &self.generation)
+            .field("cached", &self.cache.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -287,13 +317,19 @@ impl Thumbs {
         }
         let Some(worker) = &self.worker else { return };
         self.requested = Some(bucket);
-        let job = Job { generation: self.generation, bucket, at: bucket_time(bucket, self.duration) };
+        let job = Job {
+            generation: self.generation,
+            bucket,
+            at: bucket_time(bucket, self.duration),
+        };
         worker.update(|s| s.want = Some(job));
     }
 
     /// Collects finished images; returns whether the displayed thumbnail changed.
     pub fn poll(&mut self) -> bool {
-        let Some(worker) = &self.worker else { return false };
+        let Some(worker) = &self.worker else {
+            return false;
+        };
         let mut changed = false;
         while let Ok(done) = worker.done.try_recv() {
             if done.generation != self.generation {
@@ -335,14 +371,17 @@ pub fn generate_poster(media: &Path, interrupt: InterruptHandle) -> Option<(Path
     if !target.is_file() {
         let uri = media.to_string_lossy();
         let image = if kinora_media::remote::enabled() {
-            kinora_media::remote::SandboxedThumbnail::open_file(media, 320, interrupt).and_then(|mut ex| ex.poster())
+            kinora_media::remote::SandboxedThumbnail::open_file(media, 320, interrupt)
+                .and_then(|mut ex| ex.poster())
         } else {
             kinora_media::ffmpeg::poster_frame(&uri, 320)
-        }.ok()?;
+        }
+        .ok()?;
         let dir = target.parent()?;
         std::fs::create_dir_all(dir).ok()?;
         let tmp = dir.join(format!(".poster.{}.tmp", std::process::id()));
-        let written = kinora_media::save_png(&image, &tmp).is_ok() && std::fs::rename(&tmp, &target).is_ok();
+        let written =
+            kinora_media::save_png(&image, &tmp).is_ok() && std::fs::rename(&tmp, &target).is_ok();
         if !written {
             let _ = std::fs::remove_file(&tmp);
             return None;
@@ -359,7 +398,9 @@ pub fn generate_poster(_: &Path, _: InterruptHandle) -> Option<(PathBuf, Handle)
 
 /// Deletes the least recently modified poster folders beyond `keep`.
 pub fn prune_posters(root: &std::path::Path, keep: usize) {
-    let Ok(read) = std::fs::read_dir(root) else { return };
+    let Ok(read) = std::fs::read_dir(root) else {
+        return;
+    };
     let mut dirs: Vec<_> = read
         .filter_map(Result::ok)
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
@@ -427,7 +468,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         prune_posters(&root, 2);
-        let mut left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut left: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         left.sort();
         assert_eq!(left, ["p3", "p4"]);
         std::fs::remove_dir_all(&root).unwrap();

@@ -51,7 +51,9 @@ impl PosterCache {
 
     /// Looks up which of `media` already have a poster on disk (blocking IO; run off the UI thread).
     pub fn scan(media: Vec<PathBuf>) -> Vec<(PathBuf, Handle)> {
-        let Some(cache) = cache_dir() else { return Vec::new() };
+        let Some(cache) = cache_dir() else {
+            return Vec::new();
+        };
         media
             .into_iter()
             .filter_map(|path| {

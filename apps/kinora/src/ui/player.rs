@@ -2,13 +2,18 @@
 
 use std::time::Duration;
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, text_input, tooltip};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, tooltip,
+};
 use iced::{Alignment, Color, Length, Padding};
 use kinora_core::Micros;
-use kinora_render::{Scaling, widget::{VideoPrimitive, VideoProgram}};
+use kinora_render::{
+    Scaling,
+    widget::{VideoPrimitive, VideoProgram},
+};
 use kinora_theme::{Side, TitleBar};
 
-use super::{El, PANEL_W, action, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
+use super::{El, PANEL_W, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
 use crate::app::{App, ExtraMsg, Menu, Message, fmt_time};
 use crate::engine::FrameFeed;
 use crate::icons::{self, Icon};
@@ -17,13 +22,33 @@ use crate::style::{self, BOLD, SEMIBOLD, Tokens};
 
 impl App {
     fn video(&self) -> El<'_> {
-        let scaling = if self.cfg.bicubic { Scaling::Bicubic } else { Scaling::Linear };
-        let radius = if self.pip() && !self.fullscreen { self.tokens.r_lg } else { 0.0 };
-        let hz = self.info.as_ref().and_then(|info| info.frame_rate).unwrap_or(30.0) * self.rate;
+        let scaling = if self.cfg.bicubic {
+            Scaling::Bicubic
+        } else {
+            Scaling::Linear
+        };
+        let radius = if self.pip() && !self.fullscreen {
+            self.tokens.r_lg
+        } else {
+            0.0
+        };
+        let hz = self
+            .info
+            .as_ref()
+            .and_then(|info| info.frame_rate)
+            .unwrap_or(30.0)
+            * self.rate;
         let interval = (self.playing() && self.frame.is_some())
             .then(|| Duration::from_secs_f64(1.0 / hz.clamp(15.0, 144.0)));
-        shader(VideoStream { frames: self.engine.frames().clone(), interval, scaling, radius })
-            .width(Length::Fill).height(Length::Fill).into()
+        shader(VideoStream {
+            frames: self.engine.frames().clone(),
+            interval,
+            scaling,
+            radius,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     pub(super) fn player_view(&self, t: Tokens) -> El<'_> {
@@ -36,11 +61,22 @@ impl App {
         let video = mouse_area(self.video())
             .on_press(Message::TogglePause)
             .on_double_click(Message::ToggleFullscreen)
-            .interaction(if visible { iced::mouse::Interaction::None } else { iced::mouse::Interaction::Hidden });
+            .interaction(if visible {
+                iced::mouse::Interaction::None
+            } else {
+                iced::mouse::Interaction::Hidden
+            });
         let overlay = self.overlay_controls();
         let playlist = self.sidebar_open && !self.fullscreen && !self.together_open;
-        let side_width = if self.together_open { PANEL_W } else if playlist { self.layout().sidebar.width as f32 } else { 0.0 };
-        let docked = side_width > 0.0 && self.win_size.width - side_width >= 480.0
+        let side_width = if self.together_open {
+            PANEL_W
+        } else if playlist {
+            self.layout().sidebar.width as f32
+        } else {
+            0.0
+        };
+        let docked = side_width > 0.0
+            && self.win_size.width - side_width >= 480.0
             && (self.together_open || self.layout().sidebar.enabled);
         let side_left = playlist && self.layout().sidebar.position == Side::Left;
         let width = self.win_size.width - if docked { side_width } else { 0.0 };
@@ -57,21 +93,38 @@ impl App {
         if overlay && visible {
             let fade_top = self.win_size.height.min(168.0);
             let fade_bottom = self.win_size.height.min(224.0);
-            let bottom = container(space().height(fade_bottom).width(Length::Fill))
-                .style(style::gradient(controls.scrim_bottom, 82.0 / fade_bottom.max(1.0), true));
-            layers = layers.push(container(bottom).align_bottom(Length::Fill).width(Length::Fill));
-            if self.layout().controls.show_title && (self.layout().window.title_bar == TitleBar::Integrated || self.fullscreen) {
-                layers = layers.push(container(space().width(Length::Fill).height(fade_top))
-                    .style(style::gradient(controls.scrim_top, 60.0 / fade_top.max(1.0), false)));
+            let bottom = container(space().height(fade_bottom).width(Length::Fill)).style(
+                style::gradient(controls.scrim_bottom, 82.0 / fade_bottom.max(1.0), true),
+            );
+            layers = layers.push(
+                container(bottom)
+                    .align_bottom(Length::Fill)
+                    .width(Length::Fill),
+            );
+            if self.layout().controls.show_title
+                && (self.layout().window.title_bar == TitleBar::Integrated || self.fullscreen)
+            {
+                layers =
+                    layers.push(
+                        container(space().width(Length::Fill).height(fade_top)).style(
+                            style::gradient(controls.scrim_top, 60.0 / fade_top.max(1.0), false),
+                        ),
+                    );
                 layers = layers.push(self.title_bar(controls, self.title_text(), None, true));
             }
             if let Some(layer) = subtitles.take() {
                 layers = layers.push(layer);
             }
-            layers = layers.push(container(self.transport(controls, width, inset, false)).align_bottom(Length::Fill).width(Length::Fill));
+            layers = layers.push(
+                container(self.transport(controls, width, inset, false))
+                    .align_bottom(Length::Fill)
+                    .width(Length::Fill),
+            );
         }
         if overlay && visible || !overlay {
-            if let Some(tip) = self.seek_tip(controls, width, inset, if overlay { 72.0 } else { 8.0 }) {
+            if let Some(tip) =
+                self.seek_tip(controls, width, inset, if overlay { 72.0 } else { 8.0 })
+            {
                 layers = layers.push(tip);
             }
             if let Some(menu) = self.popup(t, width, if overlay { 88.0 } else { 8.0 }) {
@@ -87,7 +140,8 @@ impl App {
             column![
                 container(layers).width(Length::Fill).height(Length::Fill),
                 self.transport(t, width, inset, true),
-            ].into()
+            ]
+            .into()
         };
 
         let main = if side_width > 0.0 {
@@ -108,17 +162,41 @@ impl App {
     }
 
     pub(super) fn with_panel<'a>(
-        &self, main: El<'a>, panel: El<'a>, width: f32, docked: bool, left: bool, close: Message,
+        &self,
+        main: El<'a>,
+        panel: El<'a>,
+        width: f32,
+        docked: bool,
+        left: bool,
+        close: Message,
     ) -> El<'a> {
-        let panel = container(panel).width(width.min(self.win_size.width)).height(Length::Fill);
+        let panel = container(panel)
+            .width(width.min(self.win_size.width))
+            .height(Length::Fill);
         if docked {
-            if left { row![panel, main].into() } else { row![main, panel].into() }
+            if left {
+                row![panel, main].into()
+            } else {
+                row![main, panel].into()
+            }
         } else {
-            let alignment = if left { Alignment::Start } else { Alignment::End };
+            let alignment = if left {
+                Alignment::Start
+            } else {
+                Alignment::End
+            };
             let dismiss = mouse_area(space().width(Length::Fill).height(Length::Fill))
-                .on_press(close).interaction(iced::mouse::Interaction::Idle);
-            let panel = mouse_area(panel).on_press(Message::Noop).interaction(iced::mouse::Interaction::Idle);
-            stack![main, dismiss, container(panel).width(Length::Fill).align_x(alignment)].into()
+                .on_press(close)
+                .interaction(iced::mouse::Interaction::Idle);
+            let panel = mouse_area(panel)
+                .on_press(Message::Noop)
+                .interaction(iced::mouse::Interaction::Idle);
+            stack![
+                main,
+                dismiss,
+                container(panel).width(Length::Fill).align_x(alignment)
+            ]
+            .into()
         }
     }
 
@@ -128,15 +206,22 @@ impl App {
         }
         let duration = self.duration() as f64;
         let position = if self.scrubbing {
-            self.hover_seek.unwrap_or((self.position as f64 / duration) as f32)
+            self.hover_seek
+                .unwrap_or((self.position as f64 / duration) as f32)
         } else {
             (self.position as f64 / duration) as f32
         };
         Seek {
-            t, pos: position, buffered: (self.buffered as f64 / duration) as f32,
-            chapters: &self.chapter_starts, duration: self.duration(), mini, keyboard: self.menu == Menu::None,
+            t,
+            pos: position,
+            buffered: (self.buffered as f64 / duration) as f32,
+            chapters: &self.chapter_starts,
+            duration: self.duration(),
+            mini,
+            keyboard: self.menu == Menu::None,
             markers: self.ex.ab.fractions(self.duration()),
-        }.into()
+        }
+        .into()
     }
 
     fn seek_tip(&self, t: Tokens, width: f32, inset: f32, bottom: f32) -> Option<El<'_>> {
@@ -144,125 +229,387 @@ impl App {
             return None;
         }
         let duration = self.duration();
-        let hover = self.hover_seek.or_else(|| self.seek_focus.then_some(self.position as f32 / duration as f32))?;
+        let hover = self.hover_seek.or_else(|| {
+            self.seek_focus
+                .then_some(self.position as f32 / duration as f32)
+        })?;
         let at = (hover as f64 * duration as f64) as Micros;
         let x = inset + (width - 2.0 * inset) * hover;
-        let max_width = if self.ex.thumbs.shown().is_some() && self.ex.thumbs.enabled() { 192.0_f32 } else { 160.0_f32 }.min(width - 16.0);
+        let max_width = if self.ex.thumbs.shown().is_some() && self.ex.thumbs.enabled() {
+            192.0_f32
+        } else {
+            160.0_f32
+        }
+        .min(width - 16.0);
         let left = (x - max_width / 2.0).clamp(8.0, width - max_width - 8.0);
-        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(BOLD)].spacing(2).align_x(Alignment::Center);
+        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(BOLD)]
+            .spacing(2)
+            .align_x(Alignment::Center);
         if let Some(chapter) = self.chapter(at) {
             label = label.push(txt(chapter, t.xs, t.muted).wrapping(text::Wrapping::None));
         }
-        let mut body = column![].spacing(6).align_x(Alignment::Center).width(Length::Fill);
+        let mut body = column![]
+            .spacing(6)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
         if let Some(thumb) = self.ex.thumbs.shown().filter(|_| self.ex.thumbs.enabled()) {
-            body = body.push(iced::widget::image(thumb.clone()).width(max_width - 16.0).border_radius(t.r_sm));
+            body = body.push(
+                iced::widget::image(thumb.clone())
+                    .width(max_width - 16.0)
+                    .border_radius(t.r_sm),
+            );
         }
         let label = body.push(label);
-        let tip = container(label).width(max_width).padding([6, 8]).clip(true).style(style::fill(t.surface, t.r_sm));
-        Some(container(tip).height(Length::Fill).align_y(Alignment::End)
-            .padding(Padding { left, bottom, ..Padding::ZERO }).into())
+        let tip = container(label)
+            .width(max_width)
+            .padding([6, 8])
+            .clip(true)
+            .style(style::fill(t.surface, t.r_sm));
+        Some(
+            container(tip)
+                .height(Length::Fill)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    left,
+                    bottom,
+                    ..Padding::ZERO
+                })
+                .into(),
+        )
     }
 
     fn transport(&self, t: Tokens, width: f32, inset: f32, docked: bool) -> El<'_> {
         let wide = width >= 720.0 && !self.layout().controls.compact;
-        let (play, tip) = if self.playing() { (Icon::Pause, "Pause (Space)") } else { (Icon::Play, "Play (Space)") };
-        let volume = if self.cfg.muted { Icon::Mute } else if self.cfg.volume < 0.01 { Icon::VolumeNone }
-            else if self.cfg.volume < 0.66 { Icon::VolumeLow } else { Icon::VolumeHigh };
-        let mut left = row![].spacing(if wide { 4 } else { 0 }).align_y(Alignment::Center);
+        let (play, tip) = if self.playing() {
+            (Icon::Pause, "Pause (Space)")
+        } else {
+            (Icon::Play, "Play (Space)")
+        };
+        let volume = if self.cfg.muted {
+            Icon::Mute
+        } else if self.cfg.volume < 0.01 {
+            Icon::VolumeNone
+        } else if self.cfg.volume < 0.66 {
+            Icon::VolumeLow
+        } else {
+            Icon::VolumeHigh
+        };
+        let locked = self.tg.room.view_only();
+        let mut left = row![]
+            .spacing(if wide { 4 } else { 0 })
+            .align_y(Alignment::Center);
         if wide && self.has_nav() {
-            left = left.push(ibtn(t, Icon::Prev, "Previous item", Message::Prev, false));
+            left = left.push(icon_button(
+                t,
+                Icon::Prev,
+                "Previous item",
+                (!locked).then_some(Message::Prev),
+                false,
+                tooltip::Position::Top,
+            ));
         }
-        left = left.push(ibtn(t, play, tip, Message::TogglePause, false));
+        left = left.push(icon_button(
+            t,
+            play,
+            tip,
+            (!locked).then_some(Message::TogglePause),
+            false,
+            tooltip::Position::Top,
+        ));
         if wide && self.has_nav() {
-            left = left.push(ibtn(t, Icon::Next, "Next item", Message::Next, false));
+            left = left.push(icon_button(
+                t,
+                Icon::Next,
+                "Next item",
+                (!locked).then_some(Message::Next),
+                false,
+                tooltip::Position::Top,
+            ));
         }
-        let speaker = mouse_area(ibtn(t, volume, if self.cfg.muted { "Unmute (M)" } else { "Mute (M)" }, Message::ToggleMute, false))
-            .on_right_press(Message::ToggleMenu(Menu::Volume));
+        let speaker = mouse_area(ibtn(
+            t,
+            volume,
+            if self.cfg.muted {
+                "Unmute (M)"
+            } else {
+                "Mute (M)"
+            },
+            Message::ToggleMute,
+            false,
+        ))
+        .on_right_press(Message::ToggleMenu(Menu::Volume));
         left = left.push(speaker);
         if self.seekable() {
             let remaining = self.show_remaining;
-            let suffix = if remaining { self.timecode[2].as_str() } else { self.timecode[1].as_str() };
+            let suffix = if remaining {
+                self.timecode[2].as_str()
+            } else {
+                self.timecode[1].as_str()
+            };
             left = left.push(
-                button(row![
-                    txt(self.timecode[0].as_str(), t.sm, t.text).font(BOLD),
-                    txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
-                    txt(suffix, t.sm, t.muted),
-                ].align_y(Alignment::Center))
-                .padding([0, 8]).height(t.ctl_h).style(style::ghost(t)).on_press(Message::ToggleRemaining),
+                button(
+                    row![
+                        txt(self.timecode[0].as_str(), t.sm, t.text).font(BOLD),
+                        txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
+                        txt(suffix, t.sm, t.muted),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding([0, 8])
+                .height(t.ctl_h)
+                .style(style::ghost(t))
+                .on_press(Message::ToggleRemaining),
             );
         } else if self.info.is_some() {
             left = left.push(container(txt("Live", t.sm, t.muted)).padding([0, 8]));
         }
-        let mut right = row![].spacing(if wide { 4 } else { 0 }).align_y(Alignment::Center);
+        let mut right = row![]
+            .spacing(if wide { 4 } else { 0 })
+            .align_y(Alignment::Center);
         if wide {
-            right = right.push(ibtn(t, Icon::Subtitles, "Subtitles", Message::ToggleMenu(Menu::Subtitles), self.menu == Menu::Subtitles));
+            right = right.push(ibtn(
+                t,
+                Icon::Subtitles,
+                "Subtitles",
+                Message::ToggleMenu(Menu::Subtitles),
+                self.menu == Menu::Subtitles,
+            ));
             if self.layout().controls.show_playlist_button {
-                right = right.push(ibtn(t, Icon::Playlist, "Playlist", Message::ToggleSidebar, self.sidebar_open));
+                right = right.push(ibtn(
+                    t,
+                    Icon::Playlist,
+                    "Playlist",
+                    Message::ToggleSidebar,
+                    self.sidebar_open,
+                ));
             }
-            right = right.push(ibtn(t, Icon::Together, "Watch Together", Message::ToggleTogether, self.together_open));
+            right = right.push(ibtn(
+                t,
+                Icon::Together,
+                "Watch Together",
+                Message::ToggleTogether,
+                self.together_open,
+            ));
         }
-        right = right.push(ibtn(t, Icon::Settings, "Playback settings", Message::ToggleMenu(Menu::Quick), self.menu != Menu::None));
+        right = right.push(ibtn(
+            t,
+            Icon::Settings,
+            "Playback settings",
+            Message::ToggleMenu(Menu::Quick),
+            self.menu != Menu::None,
+        ));
         if wide {
-            right = right.push(ibtn(t, Icon::Pip, "Picture in Picture", Message::SetLayout("mini".into()), false));
+            right = right.push(ibtn(
+                t,
+                Icon::Pip,
+                "Picture in Picture",
+                Message::SetLayout("mini".into()),
+                false,
+            ));
         }
         right = right.push(if self.fullscreen {
-            ibtn(t, Icon::ExitFullscreen, "Exit full screen (F)", Message::ToggleFullscreen, false)
+            ibtn(
+                t,
+                Icon::ExitFullscreen,
+                "Exit full screen (F)",
+                Message::ToggleFullscreen,
+                false,
+            )
         } else {
-            ibtn(t, Icon::Fullscreen, "Full screen (F)", Message::ToggleFullscreen, false)
+            ibtn(
+                t,
+                Icon::Fullscreen,
+                "Full screen (F)",
+                Message::ToggleFullscreen,
+                false,
+            )
         });
 
         let bar = column![
             self.seek(t, false),
             row![left, space().width(Length::Fill), right].align_y(Alignment::Center),
-        ].spacing(4);
+        ]
+        .spacing(4);
         mouse_area(container(bar).width(Length::Fill).padding(Padding {
-            top: if docked { 8.0 } else { 12.0 }, bottom: 16.0, left: inset, right: inset,
+            top: if docked { 8.0 } else { 12.0 },
+            bottom: 16.0,
+            left: inset,
+            right: inset,
         }))
-        .on_enter(Message::OverChrome(true)).on_exit(Message::OverChrome(false)).on_press(Message::Noop).into()
+        .on_enter(Message::OverChrome(true))
+        .on_exit(Message::OverChrome(false))
+        .on_press(Message::Noop)
+        .into()
     }
 
     fn popup(&self, t: Tokens, width: f32, bottom: f32) -> Option<El<'_>> {
-        let main = |icon, label, value: String, next| menu_row(t, Some(icon), label, value, true, false, Message::ToggleMenu(next));
+        let main = |icon, label, value: String, next| {
+            menu_row(
+                t,
+                Some(icon),
+                label,
+                value,
+                true,
+                false,
+                Message::ToggleMenu(next),
+            )
+        };
         let mut items = column![].width(Length::Fill);
         match self.menu {
             Menu::None => return None,
             Menu::Quick => {
-                let audio = self.info.as_ref().and_then(|i| i.tracks.iter().find(|track| Some(track.id) == self.selected_audio));
-                let audio = audio.map_or("Default", |track| track.title.as_deref().or(track.language.as_deref()).unwrap_or(track.codec.as_str()));
+                let audio = self.info.as_ref().and_then(|i| {
+                    i.tracks
+                        .iter()
+                        .find(|track| Some(track.id) == self.selected_audio)
+                });
+                let audio = audio.map_or("Default", |track| {
+                    track
+                        .title
+                        .as_deref()
+                        .or(track.language.as_deref())
+                        .unwrap_or(track.codec.as_str())
+                });
                 items = items
-                    .push(main(Icon::Speed, "Playback speed", crate::speed::label(self.rate), Menu::Speed))
-                    .push(main(Icon::Subtitles, "Subtitles", self.subtitle_status(), Menu::Subtitles))
-                    .push(main(Icon::AudioTrack, "Audio track", audio.to_owned(), Menu::Audio))
-                    .push(main(Icon::Chapters, "Chapters", self.chapter(self.position).unwrap_or("").to_owned(), Menu::Chapters))
-                    .push(main(Icon::VolumeHigh, "Volume", String::new(), Menu::Volume))
-                    .push(menu_row(t, Some(Icon::Camera), "Screenshot (S)", "", false, false, Message::Extra(ExtraMsg::Screenshot)))
-                    .push(menu_row(t, Some(Icon::Loop), "A-B loop (L)", ab_label(&self.ex.ab), false, self.ex.ab.a.is_some(), Message::Extra(ExtraMsg::AbLoop)))
-                    .push(menu_row(t, Some(Icon::Url), "Open URL (Ctrl+U)", "", false, false, Message::Extra(ExtraMsg::ShowUrl)));
+                    .push(main(
+                        Icon::Speed,
+                        "Playback speed",
+                        crate::speed::label(self.rate),
+                        Menu::Speed,
+                    ))
+                    .push(main(
+                        Icon::Subtitles,
+                        "Subtitles",
+                        self.subtitle_status(),
+                        Menu::Subtitles,
+                    ))
+                    .push(main(
+                        Icon::AudioTrack,
+                        "Audio track",
+                        audio.to_owned(),
+                        Menu::Audio,
+                    ))
+                    .push(main(
+                        Icon::Chapters,
+                        "Chapters",
+                        self.chapter(self.position).unwrap_or("").to_owned(),
+                        Menu::Chapters,
+                    ))
+                    .push(main(
+                        Icon::VolumeHigh,
+                        "Volume",
+                        String::new(),
+                        Menu::Volume,
+                    ))
+                    .push(menu_row(
+                        t,
+                        Some(Icon::Camera),
+                        "Screenshot (S)",
+                        "",
+                        false,
+                        false,
+                        Message::Extra(ExtraMsg::Screenshot),
+                    ))
+                    .push(menu_row(
+                        t,
+                        Some(Icon::Loop),
+                        "A-B loop (L)",
+                        ab_label(&self.ex.ab),
+                        false,
+                        self.ex.ab.a.is_some(),
+                        Message::Extra(ExtraMsg::AbLoop),
+                    ))
+                    .push(menu_row(
+                        t,
+                        Some(Icon::Url),
+                        "Open URL (Ctrl+U)",
+                        "",
+                        false,
+                        false,
+                        Message::Extra(ExtraMsg::ShowUrl),
+                    ));
                 if width < 720.0 {
                     items = items
-                        .push(menu_row(t, Some(Icon::Playlist), "Playlist", "", false, self.sidebar_open, Message::ToggleSidebar))
-                        .push(menu_row(t, Some(Icon::Together), "Watch Together", "", false, self.together_open, Message::ToggleTogether))
-                        .push(menu_row(t, Some(Icon::Pip), "Picture in Picture", "", false, false, Message::SetLayout("mini".into())));
+                        .push(menu_row(
+                            t,
+                            Some(Icon::Playlist),
+                            "Playlist",
+                            "",
+                            false,
+                            self.sidebar_open,
+                            Message::ToggleSidebar,
+                        ))
+                        .push(menu_row(
+                            t,
+                            Some(Icon::Together),
+                            "Watch Together",
+                            "",
+                            false,
+                            self.together_open,
+                            Message::ToggleTogether,
+                        ))
+                        .push(menu_row(
+                            t,
+                            Some(Icon::Pip),
+                            "Picture in Picture",
+                            "",
+                            false,
+                            false,
+                            Message::SetLayout("mini".into()),
+                        ));
                 }
-                items = items.push(menu_row(t, Some(Icon::Appearance), "Settings", "", false, false, Message::OpenSettings(true)));
+                items = items.push(menu_row(
+                    t,
+                    Some(Icon::Appearance),
+                    "Settings",
+                    "",
+                    false,
+                    false,
+                    Message::OpenSettings(true),
+                ));
             }
             Menu::Speed => {
                 for (rate, label) in crate::speed::MENU {
-                    items = items.push(menu_row(t, None, label, "", false, (self.rate - rate).abs() < 1e-6, Message::SetRate(rate)));
+                    items = items.push(menu_row(
+                        t,
+                        None,
+                        label,
+                        "",
+                        false,
+                        (self.rate - rate).abs() < 1e-6,
+                        Message::SetRate(rate),
+                    ));
                 }
             }
             Menu::Volume => {
                 let volume = if self.cfg.muted { 0.0 } else { self.cfg.volume };
-                items = items.push(row![
-                    slider(0.0..=1.0, volume, Message::SetVolume).step(0.01_f32).width(Length::Fill).style(style::volume(t)),
-                    txt(format!("{:.0}%", volume * 100.0), t.sm, t.muted).width(40).align_x(Alignment::End),
-                ].spacing(12).padding([6, 8]).align_y(Alignment::Center));
+                items = items.push(
+                    row![
+                        slider(0.0..=1.0, volume, Message::SetVolume)
+                            .step(0.01_f32)
+                            .width(Length::Fill)
+                            .style(style::volume(t)),
+                        txt(format!("{:.0}%", volume * 100.0), t.sm, t.muted)
+                            .width(40)
+                            .align_x(Alignment::End),
+                    ]
+                    .spacing(12)
+                    .padding([6, 8])
+                    .align_y(Alignment::Center),
+                );
             }
             Menu::Chapters => {
                 if let Some(info) = self.info.as_ref().filter(|info| !info.chapters.is_empty()) {
                     for chapter in &info.chapters {
-                        items = items.push(menu_row(t, None, chapter.title.as_str(), fmt_time(chapter.start), false,
-                            self.chapter(self.position) == Some(chapter.title.as_str()), Message::SeekChapter(chapter.start)));
+                        items = items.push(menu_row(
+                            t,
+                            None,
+                            chapter.title.as_str(),
+                            fmt_time(chapter.start),
+                            false,
+                            self.chapter(self.position) == Some(chapter.title.as_str()),
+                            Message::SeekChapter(chapter.start),
+                        ));
                     }
                 } else {
                     items = items.push(container(txt("No chapters", t.sm, t.muted)).padding(10));
@@ -272,24 +619,44 @@ impl App {
             Menu::Subtitles => items = self.subtitle_menu(t, items),
         }
         let catcher = mouse_area(space().width(Length::Fill).height(Length::Fill))
-            .on_press(Message::CloseMenus).interaction(iced::mouse::Interaction::Idle);
+            .on_press(Message::CloseMenus)
+            .interaction(iced::mouse::Interaction::Idle);
         let right = if width < 720.0 { 12.0 } else { 88.0 };
-        let max_height = (self.win_size.height - bottom - if self.overlay_controls() { 52.0 } else { 122.0 }).max(48.0);
+        let max_height =
+            (self.win_size.height - bottom - if self.overlay_controls() { 52.0 } else { 122.0 })
+                .max(48.0);
         let menu = mouse_area(
             container(scrollable(items).height(Length::Shrink))
-                .padding(8).max_height(max_height).width(312.0_f32.min(width - right - 8.0))
+                .padding(8)
+                .max_height(max_height)
+                .width(312.0_f32.min(width - right - 8.0))
                 .style(style::popover(t)),
-        ).on_press(Message::Noop).interaction(iced::mouse::Interaction::Idle);
-        Some(stack![
-            catcher,
-            container(menu).width(Length::Fill).height(Length::Fill).align_x(Alignment::End).align_y(Alignment::End)
-                .padding(Padding { right, bottom, ..Padding::ZERO }),
-        ].into())
+        )
+        .on_press(Message::Noop)
+        .interaction(iced::mouse::Interaction::Idle);
+        Some(
+            stack![
+                catcher,
+                container(menu)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::End)
+                    .padding(Padding {
+                        right,
+                        bottom,
+                        ..Padding::ZERO
+                    }),
+            ]
+            .into(),
+        )
     }
 
     fn pip_view(&self, t: Tokens) -> El<'_> {
         use iced::{mouse::Interaction as I, window::Direction as D};
-        let video = mouse_area(self.video()).on_press(Message::WinDrag).on_double_click(Message::BackToFull);
+        let video = mouse_area(self.video())
+            .on_press(Message::WinDrag)
+            .on_double_click(Message::BackToFull);
         let mut layers = stack![video].clip(true);
         if let Some(subtitles) = self.subtitle_layer(0.0) {
             layers = layers.push(subtitles);
@@ -298,143 +665,264 @@ impl App {
         if fade > 0.0 {
             let t = t.faded(fade);
             let pinned = self.is_pinned();
-            let (play, tip) = if self.playing() { (Icon::Pause, "Pause (Space)") } else { (Icon::Play, "Play (Space)") };
+            let (play, tip) = if self.playing() {
+                (Icon::Pause, "Pause (Space)")
+            } else {
+                (Icon::Play, "Play (Space)")
+            };
             let top = row![
                 space().width(Length::Fill),
-                ibtn(t, Icon::ExitPip, "Back to full player", Message::BackToFull, false),
-                ibtn(t, pin_icon(pinned), pin_tip(pinned), Message::TogglePin, pinned),
-                ibtn(t, Icon::Close, "Close Picture in Picture", Message::WinClose, false),
-            ].spacing(4).padding(8);
+                ibtn(
+                    t,
+                    Icon::ExitPip,
+                    "Back to full player",
+                    Message::BackToFull,
+                    false
+                ),
+                ibtn(
+                    t,
+                    pin_icon(pinned),
+                    pin_tip(pinned),
+                    Message::TogglePin,
+                    pinned
+                ),
+                ibtn(
+                    t,
+                    Icon::Close,
+                    "Close Picture in Picture",
+                    Message::WinClose,
+                    false
+                ),
+            ]
+            .spacing(4)
+            .padding(8);
             let center = row![
-                ibtn(t, Icon::Back10, "Back 10 seconds", Message::SeekBy(-10), false),
+                ibtn(
+                    t,
+                    Icon::Back10,
+                    "Back 10 seconds",
+                    Message::SeekBy(-10),
+                    false
+                ),
                 ibtn(t, play, tip, Message::TogglePause, false),
-                ibtn(t, Icon::Forward10, "Forward 10 seconds", Message::SeekBy(10), false),
-            ].spacing(12).align_y(Alignment::Center);
-            layers = layers
-                .push(container(space().width(Length::Fill).height(64)).style(style::gradient(t.overlay, 44.0 / 64.0, false)))
-                .push(top)
-                .push(container(icons::pip_scrim(t.overlay)).center(Length::Fill))
-                .push(container(center).center(Length::Fill))
-                .push(container(
-                    container(space().width(Length::Fill).height(30))
-                        .style(style::gradient(t.overlay, 18.0 / 30.0, true)),
-                ).align_bottom(Length::Fill))
-                .push(container(self.seek(t, true)).align_bottom(Length::Fill).width(Length::Fill));
+                ibtn(
+                    t,
+                    Icon::Forward10,
+                    "Forward 10 seconds",
+                    Message::SeekBy(10),
+                    false
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            layers =
+                layers
+                    .push(
+                        container(space().width(Length::Fill).height(64)).style(style::gradient(
+                            t.overlay,
+                            44.0 / 64.0,
+                            false,
+                        )),
+                    )
+                    .push(top)
+                    .push(container(icons::pip_scrim(t.overlay)).center(Length::Fill))
+                    .push(container(center).center(Length::Fill))
+                    .push(
+                        container(
+                            container(space().width(Length::Fill).height(30))
+                                .style(style::gradient(t.overlay, 18.0 / 30.0, true)),
+                        )
+                        .align_bottom(Length::Fill),
+                    )
+                    .push(
+                        container(self.seek(t, true))
+                            .align_bottom(Length::Fill)
+                            .width(Length::Fill),
+                    );
         }
         let grip = |width, height, x, y, direction, interaction| {
-            container(mouse_area(space().width(width).height(height)).on_press(Message::WinResize(direction)).interaction(interaction))
-                .width(Length::Fill).height(Length::Fill).align_x(x).align_y(y)
+            container(
+                mouse_area(space().width(width).height(height))
+                    .on_press(Message::WinResize(direction))
+                    .interaction(interaction),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(x)
+            .align_y(y)
         };
         use Alignment::{Center, End, Start};
         let edge = Length::Fixed(5.0);
         let corner = Length::Fixed(14.0);
         let full = Length::Fill;
         layers = layers
-            .push(grip(full, edge, Center, Start, D::North, I::ResizingVertically))
-            .push(grip(full, edge, Center, End, D::South, I::ResizingVertically))
-            .push(grip(edge, full, Start, Center, D::West, I::ResizingHorizontally))
-            .push(grip(edge, full, End, Center, D::East, I::ResizingHorizontally))
-            .push(grip(corner, corner, Start, Start, D::NorthWest, I::ResizingDiagonallyDown))
-            .push(grip(corner, corner, End, Start, D::NorthEast, I::ResizingDiagonallyUp))
-            .push(grip(corner, corner, Start, End, D::SouthWest, I::ResizingDiagonallyUp))
-            .push(grip(corner, corner, End, End, D::SouthEast, I::ResizingDiagonallyDown));
-        mouse_area(layers).on_enter(Message::MiniHover(true)).on_exit(Message::MiniHover(false)).into()
+            .push(grip(
+                full,
+                edge,
+                Center,
+                Start,
+                D::North,
+                I::ResizingVertically,
+            ))
+            .push(grip(
+                full,
+                edge,
+                Center,
+                End,
+                D::South,
+                I::ResizingVertically,
+            ))
+            .push(grip(
+                edge,
+                full,
+                Start,
+                Center,
+                D::West,
+                I::ResizingHorizontally,
+            ))
+            .push(grip(
+                edge,
+                full,
+                End,
+                Center,
+                D::East,
+                I::ResizingHorizontally,
+            ))
+            .push(grip(
+                corner,
+                corner,
+                Start,
+                Start,
+                D::NorthWest,
+                I::ResizingDiagonallyDown,
+            ))
+            .push(grip(
+                corner,
+                corner,
+                End,
+                Start,
+                D::NorthEast,
+                I::ResizingDiagonallyUp,
+            ))
+            .push(grip(
+                corner,
+                corner,
+                Start,
+                End,
+                D::SouthWest,
+                I::ResizingDiagonallyUp,
+            ))
+            .push(grip(
+                corner,
+                corner,
+                End,
+                End,
+                D::SouthEast,
+                I::ResizingDiagonallyDown,
+            ));
+        mouse_area(layers)
+            .on_enter(Message::MiniHover(true))
+            .on_exit(Message::MiniHover(false))
+            .into()
     }
 
     fn playlist_panel(&self, t: Tokens) -> El<'_> {
         let mut list = column![].spacing(6);
         for (index, path) in self.queue.iter().enumerate() {
             let current = self.current.as_ref() == Some(path);
-            let name = path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy();
-            let duration = if current { self.duration() } else {
-                self.recents.iter().find(|r| r.path == *path).map_or(0, |r| r.duration)
+            let name = path
+                .file_stem()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            let duration = if current {
+                self.duration()
+            } else {
+                self.recents
+                    .iter()
+                    .find(|r| r.path == *path)
+                    .map_or(0, |r| r.duration)
             };
-            let mut label = column![txt(name, t.md, if current { t.accent } else { t.text }).font(SEMIBOLD)
-                .wrapping(text::Wrapping::None)].spacing(2).width(Length::Fill);
+            let mut label = column![
+                txt(name, t.md, if current { t.accent } else { t.text })
+                    .font(SEMIBOLD)
+                    .wrapping(text::Wrapping::None)
+            ]
+            .spacing(2)
+            .width(Length::Fill);
             if current {
                 label = label.push(txt("Now playing", t.xs, t.muted));
             }
-            let item = button(row![
-                media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
-                container(label).width(Length::Fill).clip(true),
-                txt(if duration > 0 { fmt_time(duration) } else { String::new() }, t.sm, t.muted),
-            ].spacing(12).align_y(Alignment::Center)).padding(0).height(62).width(Length::Fill)
-                .style(style::ghost(t)).on_press(Message::QueuePlay(index));
-            let row_style = if current { style::fill(style::alpha(t.accent, 0.14), t.r_sm) } else { style::fill(Color::TRANSPARENT, t.r_sm) };
-            list = list.push(container(row![
-                item,
-                ibtn(t, Icon::Close, "Remove from playlist", Message::Extra(ExtraMsg::QueueRemove(index)), false),
-            ].align_y(Alignment::Center)).style(row_style));
+            let item = button(
+                row![
+                    media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
+                    container(label).width(Length::Fill).clip(true),
+                    txt(
+                        if duration > 0 {
+                            fmt_time(duration)
+                        } else {
+                            String::new()
+                        },
+                        t.sm,
+                        t.muted
+                    ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding(0)
+            .height(62)
+            .width(Length::Fill)
+            .style(style::ghost(t))
+            .on_press(Message::QueuePlay(index));
+            let row_style = if current {
+                style::fill(style::alpha(t.accent, 0.14), t.r_sm)
+            } else {
+                style::fill(Color::TRANSPARENT, t.r_sm)
+            };
+            list = list.push(
+                container(
+                    row![
+                        item,
+                        ibtn(
+                            t,
+                            Icon::Close,
+                            "Remove from playlist",
+                            Message::Extra(ExtraMsg::QueueRemove(index)),
+                            false
+                        ),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .style(row_style),
+            );
         }
         let count = self.queue.len();
         container(column![
             row![
                 txt("Playlist", t.lg, t.text).font(BOLD).width(Length::Fill),
                 ibtn(t, Icon::Plus, "Add files", Message::AddFiles, false),
-                ibtn(t, Icon::Close, "Close playlist", Message::ToggleSidebar, false),
-            ].align_y(Alignment::Center),
-            txt(format!("{count} {}", if count == 1 { "item" } else { "items" }), t.sm, t.muted),
+                ibtn(
+                    t,
+                    Icon::Close,
+                    "Close playlist",
+                    Message::ToggleSidebar,
+                    false
+                ),
+            ]
+            .align_y(Alignment::Center),
+            txt(
+                format!("{count} {}", if count == 1 { "item" } else { "items" }),
+                t.sm,
+                t.muted
+            ),
             space().height(20),
             scrollable(list).height(Length::Fill),
-        ]).width(Length::Fill).height(Length::Fill).padding([16, 24]).style(style::fill(t.surface, 0.0)).into()
-    }
-
-    pub(super) fn together_panel(&self, t: Tokens) -> El<'_> {
-        let preview = self.room_preview();
-        const UNAVAILABLE: &str = "Watch Together arrives in a later release.";
-        let unavailable = || Message::Toast(UNAVAILABLE.into());
-        let status = if preview { "In sync · Direct connection" } else { "No active room" };
-        let dot = if preview { t.success } else { t.muted };
-        let mut top = column![
-            row![txt("Watch Together", t.xl, t.text).font(BOLD).width(Length::Fill),
-                ibtn(t, Icon::Close, "Close room panel", Message::ToggleTogether, false)]
-                .align_y(Alignment::Center),
-            row![container(space().width(6).height(6)).style(style::fill(dot, 3.0)), txt(status, t.sm, t.muted)]
-                .align_y(Alignment::Center).spacing(7),
-            space().height(16),
-        ];
-        if preview {
-            top = top.push(action(t, Icon::Copy, "Copy invite", unavailable()));
-        } else {
-            top = top.push(row![
-                action(t, Icon::Together, "Start a room", unavailable()),
-                action(t, Icon::Url, "Join a room", unavailable()),
-            ]);
-        }
-        let mut people = column![txt("In this room", t.md, t.text).font(BOLD), avatar_row(t, "RN", "You", if preview { "Host" } else { "" })].spacing(12);
-        if preview {
-            people = people.push(avatar_row(t, "JR", "Jules", "Guest"));
-        }
-        let mut messages = column![].spacing(20);
-        if preview {
-            for (initials, name, time, message) in [
-                ("JR", "Jules", "21:04", "Ready when you are."),
-                ("RN", "You", "21:05", "Starting from Low Tide."),
-                ("JR", "Jules", "21:06", "Perfect, I’m synced."),
-            ] {
-                messages = messages.push(column![
-                    avatar_row(t, initials, name, time),
-                    container(txt(message, t.md, t.text)).padding(Padding { left: 38.0, ..Padding::ZERO }),
-                ].spacing(4));
-            }
-        }
-        let chat = column![
-            txt("Chat", t.md, t.text).font(BOLD),
-            container(scrollable(messages)).height(Length::Fill).align_y(Alignment::End).padding([16, 0]),
-            container(row![
-                text_input("Message", &self.chat_input).size(t.sm).padding(8).style(style::composer(t))
-                    .on_input_maybe(preview.then_some(Message::ChatChanged)),
-                icon_button(t, Icon::Emoji, "Add reaction", preview.then(unavailable), false, tooltip::Position::Top),
-                icon_button(t, Icon::Send, "Send message", preview.then(unavailable), false, tooltip::Position::Top),
-            ].align_y(Alignment::Center)).style(style::fill(t.surface_alt, t.r_sm)),
-        ].height(Length::Fill);
-        let room = column![top, space().height(28), people, space().height(28), chat]
-            .width(Length::Fill).height(Length::Fill);
-        let room = if preview {
-            room.push(button(txt("End session", t.sm, t.danger).font(BOLD)).padding([0, 4]).height(t.ctl_h)
-                .on_press(unavailable()).style(style::ghost(t)))
-        } else { room };
-        container(room).width(Length::Fill).height(Length::Fill).padding([20, 24]).style(style::fill(t.surface, 0.0)).into()
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([16, 24])
+        .style(style::fill(t.surface, 0.0))
+        .into()
     }
 }
 
@@ -449,29 +937,32 @@ impl shader::Program<Message> for VideoStream {
     type State = ();
     type Primitive = VideoPrimitive;
 
-    fn update(&self, _: &mut (), event: &iced::Event, _: iced::Rectangle, _: iced::mouse::Cursor)
-        -> Option<shader::Action<Message>> {
+    fn update(
+        &self,
+        _: &mut (),
+        event: &iced::Event,
+        _: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Option<shader::Action<Message>> {
         if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
-            self.interval.map(|interval| shader::Action::request_redraw_at(*now + interval))
+            self.interval
+                .map(|interval| shader::Action::request_redraw_at(*now + interval))
         } else {
             None
         }
     }
 
-    fn draw(&self, state: &(), cursor: iced::mouse::Cursor, bounds: iced::Rectangle) -> VideoPrimitive {
+    fn draw(
+        &self,
+        state: &(),
+        cursor: iced::mouse::Cursor,
+        bounds: iced::Rectangle,
+    ) -> VideoPrimitive {
         let (serial, frame) = self.frames.snapshot();
-        let program = VideoProgram::new(frame, serial, self.scaling).with_corner_radius(self.radius);
+        let program =
+            VideoProgram::new(frame, serial, self.scaling).with_corner_radius(self.radius);
         shader::Program::<Message>::draw(&program, state, cursor, bounds)
     }
-}
-
-fn avatar_row<'a>(t: Tokens, initials: &'a str, name: &'a str, role: &'a str) -> El<'a> {
-    row![
-        container(txt(initials, t.xs, t.text).font(BOLD)).center(30).style(style::fill(t.surface_alt, 15.0)),
-        txt(name, t.sm, t.text).font(BOLD),
-        space().width(Length::Fill),
-        txt(role, t.xs, t.muted),
-    ].align_y(Alignment::Center).spacing(8).into()
 }
 
 fn ab_label(ab: &crate::abloop::AbLoop) -> String {
@@ -483,18 +974,33 @@ fn ab_label(ab: &crate::abloop::AbLoop) -> String {
 }
 
 fn menu_row<'a>(
-    t: Tokens, icon: Option<Icon>, label: &'a str, value: impl text::IntoFragment<'a>,
-    submenu: bool, selected: bool, message: Message,
+    t: Tokens,
+    icon: Option<Icon>,
+    label: &'a str,
+    value: impl text::IntoFragment<'a>,
+    submenu: bool,
+    selected: bool,
+    message: Message,
 ) -> El<'a> {
     let mut body = row![].spacing(8).align_y(Alignment::Center);
     if let Some(icon) = icon {
         body = body.push(icon.view(20.0, t.text));
     }
-    let label = txt(label, t.sm, if selected { t.accent } else { t.text }).width(Length::Fill).wrapping(text::Wrapping::None);
-    body = body.push(label).push(txt(value, t.sm, t.muted).wrapping(text::Wrapping::None));
+    let label = txt(label, t.sm, if selected { t.accent } else { t.text })
+        .width(Length::Fill)
+        .wrapping(text::Wrapping::None);
+    body = body
+        .push(label)
+        .push(txt(value, t.sm, t.muted).wrapping(text::Wrapping::None));
     if submenu {
         body = body.push(Icon::ChevronRight.view(16.0, t.muted));
     }
-    button(body).width(Length::Fill).height(42).padding([0, 10]).clip(true)
-        .style(style::ghost(t)).on_press(message).into()
+    button(body)
+        .width(Length::Fill)
+        .height(42)
+        .padding([0, 10])
+        .clip(true)
+        .style(style::ghost(t))
+        .on_press(message)
+        .into()
 }

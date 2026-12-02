@@ -25,7 +25,10 @@ pub struct Anim {
 
 impl std::fmt::Debug for Anim {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Anim").field("frames", &self.len()).field("index", &self.index).finish()
+        f.debug_struct("Anim")
+            .field("frames", &self.len())
+            .field("index", &self.index)
+            .finish()
     }
 }
 
@@ -35,24 +38,28 @@ impl Anim {
         let shared = Arc::new(Shared::default());
         let worker = Arc::clone(&shared);
         let path = path.to_owned();
-        let spawned = std::thread::Builder::new().name("kinora-anim".into()).spawn(move || {
-            let Ok(animation) = Animation::open(&path, Some(max_size)) else { return };
-            let mut bytes = 0usize;
-            for frame in animation {
-                let Ok(frame) = frame else { break };
-                if worker.stop.load(Ordering::Relaxed) {
-                    break;
+        let spawned = std::thread::Builder::new()
+            .name("kinora-anim".into())
+            .spawn(move || {
+                let Ok(animation) = Animation::open(&path, Some(max_size)) else {
+                    return;
+                };
+                let mut bytes = 0usize;
+                for frame in animation {
+                    let Ok(frame) = frame else { break };
+                    if worker.stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    bytes += frame.image.byte_len();
+                    if bytes > FRAME_BUDGET {
+                        break;
+                    }
+                    if let Ok(mut frames) = worker.frames.lock() {
+                        frames.push((Arc::new(frame.image), frame.delay));
+                    }
+                    let _ = wake.try_send(());
                 }
-                bytes += frame.image.byte_len();
-                if bytes > FRAME_BUDGET {
-                    break;
-                }
-                if let Ok(mut frames) = worker.frames.lock() {
-                    frames.push((Arc::new(frame.image), frame.delay));
-                }
-                let _ = wake.try_send(());
-            }
-        });
+            });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start animation thread");
         }
@@ -78,7 +85,8 @@ impl Anim {
     }
 
     pub fn delay(&self) -> Duration {
-        self.frame(self.index).map_or(Duration::from_millis(100), |f| f.1)
+        self.frame(self.index)
+            .map_or(Duration::from_millis(100), |f| f.1)
     }
 }
 

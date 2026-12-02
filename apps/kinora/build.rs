@@ -64,15 +64,22 @@ fn build_icon(out: &std::path::Path) -> io::Result<()> {
     println!("cargo:rerun-if-changed={LOGO}");
     println!("cargo:rerun-if-changed={THEME}");
     let theme = fs::read_to_string(THEME)?;
-    let accent = theme.lines().find_map(|line| line.strip_prefix("accent = "))
-        .expect("Midnight defines an accent").trim_matches('"');
+    let accent = theme
+        .lines()
+        .find_map(|line| line.strip_prefix("accent = "))
+        .expect("Midnight defines an accent")
+        .trim_matches('"');
     let source = fs::read_to_string(LOGO)?.replace("currentColor", accent);
     let tree = resvg::usvg::Tree::from_str(&source, &resvg::usvg::Options::default())
         .map_err(io::Error::other)?;
     let size = tree.size().to_int_size();
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
         .ok_or_else(|| io::Error::other("Invalid window icon dimensions"))?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
     let mut pixels = pixmap.take();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let a = u32::from(pixel[3]);

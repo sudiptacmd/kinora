@@ -18,12 +18,17 @@ pub const MAX_M3U_BYTES: u64 = 1 << 20;
 
 /// Whether the file extension is something the player can queue (video or audio).
 pub fn is_queueable(path: &Path) -> bool {
-    matches!(media_kind_from_path(path), MediaKind::Video | MediaKind::Audio)
+    matches!(
+        media_kind_from_path(path),
+        MediaKind::Video | MediaKind::Audio
+    )
 }
 
 /// `.m3u` / `.m3u8` (the only playlist formats supported).
 pub fn is_m3u(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
 }
 
 /// Pure queue builder: keeps queueable, non-hidden entries, sorts naturally, caps the length and
@@ -31,7 +36,12 @@ pub fn is_m3u(path: &Path) -> bool {
 pub fn build_queue(entries: impl IntoIterator<Item = PathBuf>, current: &Path) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = entries
         .into_iter()
-        .filter(|p| is_queueable(p) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .filter(|p| {
+            is_queueable(p)
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
         .collect();
     if !list.iter().any(|p| p == current) {
         list.push(current.to_owned());
@@ -50,7 +60,10 @@ pub fn build_queue(entries: impl IntoIterator<Item = PathBuf>, current: &Path) -
 
 /// Lists the folder of `current` (blocking IO).
 pub fn folder_queue(current: &Path) -> Vec<PathBuf> {
-    let dir = current.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = current
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let entries = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(Result::ok)
@@ -109,7 +122,10 @@ fn resolve_entry(line: &str, base: &Path) -> Option<PathBuf> {
         if let Ok(url) = urls::validate(line) {
             return Some(PathBuf::from(url));
         }
-        let rest = line.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &line[7..])?;
+        let rest = line
+            .get(..7)
+            .filter(|p| p.eq_ignore_ascii_case("file://"))
+            .map(|_| &line[7..])?;
         return resolve_entry(rest, base);
     }
     // UNC paths would reach out to arbitrary network hosts.
@@ -117,7 +133,11 @@ fn resolve_entry(line: &str, base: &Path) -> Option<PathBuf> {
         return None;
     }
     let path = PathBuf::from(line.replace('\\', if cfg!(windows) { "\\" } else { "/" }));
-    let full = if path.is_absolute() { path } else { base.join(path) };
+    let full = if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    };
     is_queueable(&full).then_some(full)
 }
 
@@ -126,12 +146,17 @@ pub fn load_m3u(path: &Path) -> Result<M3u, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| format!("Can't open the playlist: {e}"))?;
     let mut bytes = Vec::new();
-    file.take(MAX_M3U_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("Can't read the playlist: {e}"))?;
+    file.take(MAX_M3U_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Can't read the playlist: {e}"))?;
     if bytes.len() as u64 > MAX_M3U_BYTES {
         return Err("That playlist file is too large.".into());
     }
     let text = String::from_utf8_lossy(&bytes);
-    let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let base = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     Ok(parse_m3u(&text, base))
 }
 
@@ -140,16 +165,30 @@ mod tests {
     use super::*;
 
     fn names(list: &[PathBuf]) -> Vec<String> {
-        list.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        list.iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
     }
 
     #[test]
     fn builds_sorted_media_only_queue() {
         let dir = Path::new("/v");
-        let entries = ["ep10.mkv", "ep2.mkv", "ep1.MKV", "notes.txt", "cover.jpg", ".hidden.mp4", "song.flac", "sub.srt"]
-            .map(|n| dir.join(n));
+        let entries = [
+            "ep10.mkv",
+            "ep2.mkv",
+            "ep1.MKV",
+            "notes.txt",
+            "cover.jpg",
+            ".hidden.mp4",
+            "song.flac",
+            "sub.srt",
+        ]
+        .map(|n| dir.join(n));
         let queue = build_queue(entries, &dir.join("ep2.mkv"));
-        assert_eq!(names(&queue), ["ep1.MKV", "ep2.mkv", "ep10.mkv", "song.flac"]);
+        assert_eq!(
+            names(&queue),
+            ["ep1.MKV", "ep2.mkv", "ep10.mkv", "song.flac"]
+        );
     }
 
     #[test]
@@ -162,7 +201,9 @@ mod tests {
     #[test]
     fn cap_keeps_current() {
         let dir = Path::new("/v");
-        let entries: Vec<PathBuf> = (0..MAX_ITEMS + 50).map(|i| dir.join(format!("f{i:05}.mp4"))).collect();
+        let entries: Vec<PathBuf> = (0..MAX_ITEMS + 50)
+            .map(|i| dir.join(format!("f{i:05}.mp4")))
+            .collect();
         let current = dir.join(format!("f{:05}.mp4", MAX_ITEMS + 40));
         let queue = build_queue(entries, &current);
         assert_eq!(queue.len(), MAX_ITEMS);
@@ -183,7 +224,8 @@ mod tests {
                 "/abs/clip3.webm",
                 "http://host/stream.m3u8",
                 "/tmp/f.mp4",
-            ].map(PathBuf::from)
+            ]
+            .map(PathBuf::from)
         );
     }
 

@@ -9,28 +9,56 @@ use crate::icons::Icon;
 use crate::style::{self, BOLD, Tokens};
 
 impl App {
-    pub(super) fn extra_layers<'a>(&'a self, t: Tokens, mut layers: Stack<'a, Message>) -> Stack<'a, Message> {
+    pub(super) fn extra_layers<'a>(
+        &'a self,
+        t: Tokens,
+        mut layers: Stack<'a, Message>,
+    ) -> Stack<'a, Message> {
         if self.view == View::Player && self.ex.buffering {
             layers = layers.push(
                 container(
-                    container(txt("Buffering...", t.sm, t.text).font(BOLD)).padding([6, 12]).style(style::fill(t.surface, t.r_lg)),
-                ).center(Length::Fill),
+                    container(txt("Buffering...", t.sm, t.text).font(BOLD))
+                        .padding([6, 12])
+                        .style(style::fill(t.surface, t.r_lg)),
+                )
+                .center(Length::Fill),
             );
         }
         if let Some((pos, _)) = self.ex.resume_toast
             && self.view == View::Player
         {
-            let card = container(row![
-                txt(format!("Resumed at {}", fmt_time(pos)), t.sm, t.text),
-                txt("·", t.sm, t.muted),
-                button(txt("Start over", t.sm, t.accent).font(BOLD)).padding([2, 4])
-                    .style(style::ghost(t)).on_press(Message::Extra(ExtraMsg::ResumeStartOver)),
-                ibtn(t, Icon::Close, "Dismiss", Message::Extra(ExtraMsg::ResumeDismiss), false),
-            ].spacing(8).align_y(Alignment::Center))
-                .padding([2, 8]).style(style::fill(t.surface, t.r_sm));
+            let card = container(
+                row![
+                    txt(format!("Resumed at {}", fmt_time(pos)), t.sm, t.text),
+                    txt("·", t.sm, t.muted),
+                    button(txt("Start over", t.sm, t.accent).font(BOLD))
+                        .padding([2, 4])
+                        .style(style::ghost(t))
+                        .on_press(Message::Extra(ExtraMsg::ResumeStartOver)),
+                    ibtn(
+                        t,
+                        Icon::Close,
+                        "Dismiss",
+                        Message::Extra(ExtraMsg::ResumeDismiss),
+                        false
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 8])
+            .style(style::fill(t.surface, t.r_sm));
             layers = layers.push(
-                container(card).width(Length::Fill).height(Length::Fill).align_x(Alignment::Start).align_y(Alignment::End)
-                    .padding(Padding { left: 24.0, bottom: 112.0, ..Padding::ZERO }),
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Start)
+                    .align_y(Alignment::End)
+                    .padding(Padding {
+                        left: 24.0,
+                        bottom: 112.0,
+                        ..Padding::ZERO
+                    }),
             );
         }
         if let Some(dialog) = &self.ex.url_dialog {
@@ -41,24 +69,49 @@ impl App {
                     .id(crate::app::URL_INPUT_ID)
                     .on_input(|s| Message::Extra(ExtraMsg::UrlInput(s)))
                     .on_submit(Message::Extra(ExtraMsg::UrlSubmit))
-                    .size(t.md).padding(10).style(style::composer(t)),
-            ].spacing(8);
+                    .size(t.md)
+                    .padding(10)
+                    .style(style::composer(t)),
+            ]
+            .spacing(8);
             if let Some(error) = dialog.error {
                 body = body.push(txt(error, t.sm, t.danger));
             }
-            body = body.push(row![
-                space().width(Length::Fill),
-                button(txt("Cancel", t.md, t.text)).padding([0, 12]).height(t.ctl_h).style(style::ghost(t))
-                    .on_press(Message::Extra(ExtraMsg::UrlCancel)),
-                button(txt("Open", t.md, t.accent_text).font(BOLD)).padding([0, 16]).height(t.ctl_h).style(style::primary(t))
-                    .on_press(Message::Extra(ExtraMsg::UrlSubmit)),
-            ].spacing(8).align_y(Alignment::Center));
-            let card = mouse_area(container(body).padding(20).max_width(480).width(Length::Fill).style(style::popover(t)))
-                .on_press(Message::Noop);
-            let dim = mouse_area(container(space()).width(Length::Fill).height(Length::Fill)
-                .style(style::fill(style::alpha(t.bg, 0.6), 0.0)))
-                .on_press(Message::Extra(ExtraMsg::UrlCancel));
-            layers = layers.push(dim).push(container(card).center(Length::Fill).padding(24));
+            body = body.push(
+                row![
+                    space().width(Length::Fill),
+                    button(txt("Cancel", t.md, t.text))
+                        .padding([0, 12])
+                        .height(t.ctl_h)
+                        .style(style::ghost(t))
+                        .on_press(Message::Extra(ExtraMsg::UrlCancel)),
+                    button(txt("Open", t.md, t.accent_text).font(BOLD))
+                        .padding([0, 16])
+                        .height(t.ctl_h)
+                        .style(style::primary(t))
+                        .on_press(Message::Extra(ExtraMsg::UrlSubmit)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+            let card = mouse_area(
+                container(body)
+                    .padding(20)
+                    .max_width(480)
+                    .width(Length::Fill)
+                    .style(style::popover(t)),
+            )
+            .on_press(Message::Noop);
+            let dim = mouse_area(
+                container(space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(style::fill(style::alpha(t.bg, 0.6), 0.0)),
+            )
+            .on_press(Message::Extra(ExtraMsg::UrlCancel));
+            layers = layers
+                .push(dim)
+                .push(container(card).center(Length::Fill).padding(24));
         }
 
         layers

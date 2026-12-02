@@ -3,11 +3,15 @@
 
 use std::future::Future;
 
-pub fn run<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = Option<T>> {
+pub fn run<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = Option<T>> {
     let (tx, rx) = async_channel::bounded(1);
-    let spawned = std::thread::Builder::new().name("kinora-bg".into()).spawn(move || {
-        let _ = tx.send_blocking(work());
-    });
+    let spawned = std::thread::Builder::new()
+        .name("kinora-bg".into())
+        .spawn(move || {
+            let _ = tx.send_blocking(work());
+        });
     async move {
         spawned.ok()?;
         rx.recv().await.ok()

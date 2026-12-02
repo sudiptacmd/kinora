@@ -6,9 +6,12 @@ mod player;
 mod settings;
 mod subsearch;
 mod subtitles;
+mod together;
 mod tracks;
 
-use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, stack, text, tooltip};
+use iced::widget::{
+    Space, button, column, container, mouse_area, row, scrollable, stack, text, tooltip,
+};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::{App, Message, View, fmt_time};
@@ -31,7 +34,9 @@ fn space() -> Space {
 fn with_tip<'a>(t: Tokens, child: El<'a>, label: &'a str, position: tooltip::Position) -> El<'a> {
     tooltip(
         child,
-        container(txt(label, t.sm, t.text)).padding([4, 8]).style(style::fill(t.surface, t.r_sm)),
+        container(txt(label, t.sm, t.text))
+            .padding([4, 8])
+            .style(style::fill(t.surface, t.r_sm)),
         position,
     )
     .gap(6)
@@ -43,19 +48,43 @@ fn ibtn<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message, active: bool) -
 }
 
 fn icon_button<'a>(
-    t: Tokens, icon: Icon, label: &'a str, message: Option<Message>, active: bool, position: tooltip::Position,
+    t: Tokens,
+    icon: Icon,
+    label: &'a str,
+    message: Option<Message>,
+    active: bool,
+    position: tooltip::Position,
 ) -> El<'a> {
-    let color = if message.is_none() { style::alpha(t.muted, 0.55) } else if active { t.accent } else { t.text };
+    let color = if message.is_none() {
+        style::alpha(t.muted, 0.55)
+    } else if active {
+        t.accent
+    } else {
+        t.text
+    };
     let child = button(container(icon.view(20.0, color)).center(Length::Fill))
-        .padding(0).width(t.ctl_h).height(t.ctl_h)
-        .style(style::ghost(t)).on_press_maybe(message);
+        .padding(0)
+        .width(t.ctl_h)
+        .height(t.ctl_h)
+        .style(style::ghost(t))
+        .on_press_maybe(message);
     with_tip(t, child.into(), label, position)
 }
 
 fn action<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message) -> El<'a> {
-    button(container(row![icon.view(20.0, t.text), txt(label, t.md, t.text).font(BOLD)].spacing(8).align_y(Alignment::Center))
-        .center_y(Length::Fill))
-        .padding([0, 12]).height(t.ctl_h).style(style::ghost(t)).on_press(msg).into()
+    button(
+        container(
+            row![icon.view(20.0, t.text), txt(label, t.md, t.text).font(BOLD)]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
+    )
+    .padding([0, 12])
+    .height(t.ctl_h)
+    .style(style::ghost(t))
+    .on_press(msg)
+    .into()
 }
 
 fn pin_icon(pinned: bool) -> Icon {
@@ -63,19 +92,33 @@ fn pin_icon(pinned: bool) -> Icon {
 }
 
 fn pin_tip(pinned: bool) -> &'static str {
-    if pinned { "Always on top: on" } else { "Always on top" }
+    if pinned {
+        "Always on top: on"
+    } else {
+        "Always on top"
+    }
 }
 
 /// Poster frame when one is cached, otherwise the icon placeholder.
 fn media_thumb(
-    t: Tokens, poster: Option<&iced::widget::image::Handle>, icon: Icon, width: f32, height: f32,
+    t: Tokens,
+    poster: Option<&iced::widget::image::Handle>,
+    icon: Icon,
+    width: f32,
+    height: f32,
 ) -> El<'static> {
     match poster {
         Some(handle) => iced::widget::image(handle.clone())
-            .width(width).height(height).content_fit(iced::ContentFit::Cover)
-            .border_radius(t.r_sm).into(),
-        None => container(icon.view(20.0, t.muted)).center_x(width).center_y(height)
-            .style(style::fill(t.surface_alt, t.r_sm)).into(),
+            .width(width)
+            .height(height)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(t.r_sm)
+            .into(),
+        None => container(icon.view(20.0, t.muted))
+            .center_x(width)
+            .center_y(height)
+            .style(style::fill(t.surface_alt, t.r_sm))
+            .into(),
     }
 }
 
@@ -93,7 +136,13 @@ impl App {
             }
         };
         let radius = if pip { t.r_lg } else { 0.0 };
-        let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill).style(style::fill(t.bg, radius)).clip(true)];
+        let mut layers = stack![
+            container(body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(style::fill(t.bg, radius))
+                .clip(true)
+        ];
         if self.decoder_failed() && !self.settings_open {
             let retry = button(txt("Retry", t.md, t.text))
                 .padding([8, 16])
@@ -101,10 +150,14 @@ impl App {
                 .on_press(Message::RetryDecoder);
             layers = layers.push(
                 container(
-                    container(row![
-                        txt(self.home_error.as_deref().unwrap_or_default(), t.md, t.text),
-                        retry,
-                    ].spacing(12).align_y(Alignment::Center))
+                    container(
+                        row![
+                            txt(self.home_error.as_deref().unwrap_or_default(), t.md, t.text),
+                            retry,
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                    )
                     .padding(12)
                     .style(style::fill(t.surface, t.r_sm)),
                 )
@@ -113,46 +166,110 @@ impl App {
         } else if let Some((msg, _)) = &self.toast {
             layers = layers.push(
                 container(
-                    container(row![
-                        txt(msg.as_str(), t.sm, t.text).width(Length::Fill),
-                        ibtn(t, Icon::Close, "Dismiss", Message::Toast(String::new()), false),
-                    ].align_y(Alignment::Center).spacing(8))
-                    .padding([4, 8]).max_width(320).style(style::fill(t.surface, t.r_sm)),
+                    container(
+                        row![
+                            txt(msg.as_str(), t.sm, t.text).width(Length::Fill),
+                            ibtn(
+                                t,
+                                Icon::Close,
+                                "Dismiss",
+                                Message::Toast(String::new()),
+                                false
+                            ),
+                        ]
+                        .align_y(Alignment::Center)
+                        .spacing(8),
+                    )
+                    .padding([4, 8])
+                    .max_width(320)
+                    .style(style::fill(t.surface, t.r_sm)),
                 )
-                .width(Length::Fill).align_x(Alignment::End)
-                .padding(Padding { top: HEADER_H + 8.0, right: 16.0, ..Padding::ZERO }),
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(Padding {
+                    top: HEADER_H + 8.0,
+                    right: 16.0,
+                    ..Padding::ZERO
+                }),
             );
+        }
+        if self.view == View::Player && !self.settings_open {
+            for layer in self.together_layers(self.win_size.width - PANEL_W) {
+                layers = layers.push(layer);
+            }
         }
         layers = self.extra_layers(t, layers);
         layers = self.photo_layers(t, layers);
         layers.into()
     }
 
-    fn title_bar<'a>(&'a self, t: Tokens, title: &'a str, extra: Option<El<'a>>, overlay: bool) -> El<'a> {
-        let inset = if self.win_size.width < 720.0 { 12.0 } else { 24.0 };
+    fn title_bar<'a>(
+        &'a self,
+        t: Tokens,
+        title: &'a str,
+        extra: Option<El<'a>>,
+        overlay: bool,
+    ) -> El<'a> {
+        let inset = if self.win_size.width < 720.0 {
+            12.0
+        } else {
+            24.0
+        };
         let mut label = row![
             icons::mark(22.0, t.accent),
-            txt(title, t.md, t.text).font(BOLD).wrapping(text::Wrapping::None),
-        ].spacing(12).align_y(Alignment::Center).clip(true);
-        if overlay && self.win_size.width >= 720.0
+            txt(title, t.md, t.text)
+                .font(BOLD)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .clip(true);
+        if overlay
+            && self.win_size.width >= 720.0
             && let Some(chapter) = self.chapter(self.position)
         {
-            label = label.push(txt("·", t.sm, t.muted)).push(txt(chapter, t.sm, t.muted).wrapping(text::Wrapping::None));
+            label = label
+                .push(txt("·", t.sm, t.muted))
+                .push(txt(chapter, t.sm, t.muted).wrapping(text::Wrapping::None));
         }
         let label = container(label).width(Length::Fill).clip(true);
-        let down = |icon, tip, message, active| icon_button(t, icon, tip, Some(message), active, tooltip::Position::Bottom);
+        let down = |icon, tip, message, active| {
+            icon_button(
+                t,
+                icon,
+                tip,
+                Some(message),
+                active,
+                tooltip::Position::Bottom,
+            )
+        };
         let pinned = self.is_pinned();
         let mut controls = row![].spacing(4).align_y(Alignment::Center);
         if let Some(extra) = extra {
             controls = controls.push(extra);
         }
         if self.settings_open {
-            controls = controls.push(down(Icon::Close, "Close settings", Message::OpenSettings(false), false));
+            controls = controls.push(down(
+                Icon::Close,
+                "Close settings",
+                Message::OpenSettings(false),
+                false,
+            ));
         } else {
-            controls = controls.push(down(pin_icon(pinned), pin_tip(pinned), Message::TogglePin, pinned));
+            controls = controls.push(down(
+                pin_icon(pinned),
+                pin_tip(pinned),
+                Message::TogglePin,
+                pinned,
+            ));
             if !self.fullscreen && !self.decorated {
                 controls = controls
-                    .push(down(Icon::Minimize, "Minimize", Message::WinMinimize, false))
+                    .push(down(
+                        Icon::Minimize,
+                        "Minimize",
+                        Message::WinMinimize,
+                        false,
+                    ))
                     .push(if self.maximized {
                         down(Icon::Restore, "Restore window", Message::WinMaximize, false)
                     } else {
@@ -162,12 +279,17 @@ impl App {
             }
         }
         let bar = container(row![label, controls].spacing(16).align_y(Alignment::Center))
-            .width(Length::Fill).height(if overlay { 64.0 } else { HEADER_H })
-            .align_y(Alignment::Center).padding([0.0, inset]);
+            .width(Length::Fill)
+            .height(if overlay { 64.0 } else { HEADER_H })
+            .align_y(Alignment::Center)
+            .padding([0.0, inset]);
         if self.decorated || self.fullscreen {
             bar.into()
         } else {
-            mouse_area(bar).on_press(Message::WinDrag).on_double_click(Message::WinMaximize).into()
+            mouse_area(bar)
+                .on_press(Message::WinDrag)
+                .on_double_click(Message::WinMaximize)
+                .into()
         }
     }
 
@@ -177,20 +299,47 @@ impl App {
             space().height(16),
             txt("Kinora", t.xl, t.text).font(BOLD),
             space().height(8),
-            txt(if self.file_hover { "Drop to play" } else { "Drop a media file here" }, t.md, t.muted),
+            txt(
+                if self.file_hover {
+                    "Drop to play"
+                } else {
+                    "Drop a media file here"
+                },
+                t.md,
+                t.muted
+            ),
             space().height(24),
-            button(container(row![
-                Icon::FolderOpen.view(20.0, t.accent_text),
-                txt("Open file", t.md, t.accent_text).font(BOLD),
-            ].spacing(8).align_y(Alignment::Center)).center_y(Length::Fill))
-                .padding([0, 16]).height(t.ctl_h).style(style::primary(t)).on_press(Message::PickFile),
+            button(
+                container(
+                    row![
+                        Icon::FolderOpen.view(20.0, t.accent_text),
+                        txt("Open file", t.md, t.accent_text).font(BOLD),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                )
+                .center_y(Length::Fill)
+            )
+            .padding([0, 16])
+            .height(t.ctl_h)
+            .style(style::primary(t))
+            .on_press(Message::PickFile),
             space().height(8),
             row![
-                action(t, Icon::Url, "Open URL", Message::Extra(crate::app::ExtraMsg::ShowUrl)),
+                action(
+                    t,
+                    Icon::Url,
+                    "Open URL",
+                    Message::Extra(crate::app::ExtraMsg::ShowUrl)
+                ),
                 action(t, Icon::Together, "Join a room", Message::ToggleTogether),
-            ].spacing(8),
-        ].align_x(Alignment::Center);
-        let mut content = column![intro].align_x(Alignment::Center).width(Length::Fill);
+            ]
+            .spacing(8),
+        ]
+        .align_x(Alignment::Center);
+        let mut content = column![intro]
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
         if let Some(error) = &self.home_error {
             content = content.push(container(txt(error.as_str(), t.sm, t.danger)).padding([8, 0]));
         }
@@ -199,11 +348,16 @@ impl App {
                 row![
                     txt("Recent media", t.lg, t.text).font(BOLD),
                     space().width(Length::Fill),
-                    button(txt("Clear history", t.sm, t.muted)).padding(4)
-                        .style(style::ghost(t)).on_press(Message::ClearRecent),
-                ].align_y(Alignment::Center),
+                    button(txt("Clear history", t.sm, t.muted))
+                        .padding(4)
+                        .style(style::ghost(t))
+                        .on_press(Message::ClearRecent),
+                ]
+                .align_y(Alignment::Center),
                 space().height(8),
-            ].width(Length::Fill).spacing(4);
+            ]
+            .width(Length::Fill)
+            .spacing(4);
             for (i, entry) in self.recents.iter().take(5).enumerate() {
                 let detail = if entry.pos > 0 {
                     format!("Resume at {}", fmt_time(entry.pos))
@@ -213,15 +367,29 @@ impl App {
                     String::new()
                 };
                 recent = recent.push(
-                    button(row![
-                        media_thumb(t, self.posters.get(&entry.path), Icon::Film, 72.0, 40.5),
-                        txt(entry.title.as_str(), t.md, t.text).font(SEMIBOLD).width(Length::Fill).wrapping(text::Wrapping::None),
-                        txt(detail, t.sm, t.muted),
-                        Icon::ChevronRight.view(20.0, t.muted),
-                    ].spacing(16).align_y(Alignment::Center))
-                    .padding(Padding { left: 0.0, right: 8.0, ..Padding::ZERO })
-                    .width(Length::Fill).height(64).clip(true)
-                    .style(style::ghost(t)).on_press(Message::OpenRecent(i)),
+                    button(
+                        row![
+                            media_thumb(t, self.posters.get(&entry.path), Icon::Film, 72.0, 40.5),
+                            txt(entry.title.as_str(), t.md, t.text)
+                                .font(SEMIBOLD)
+                                .width(Length::Fill)
+                                .wrapping(text::Wrapping::None),
+                            txt(detail, t.sm, t.muted),
+                            Icon::ChevronRight.view(20.0, t.muted),
+                        ]
+                        .spacing(16)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding {
+                        left: 0.0,
+                        right: 8.0,
+                        ..Padding::ZERO
+                    })
+                    .width(Length::Fill)
+                    .height(64)
+                    .clip(true)
+                    .style(style::ghost(t))
+                    .on_press(Message::OpenRecent(i)),
                 );
             }
             content = content.push(space().height(64)).push(recent);
@@ -229,22 +397,42 @@ impl App {
         let top = ((self.win_size.height - 682.0) * 0.5).max(54.0);
         let content = container(content).max_width(512).width(Length::Fill);
         let content = scrollable(container(content).center_x(Length::Fill).padding(Padding {
-            top, bottom: 40.0, left: 24.0, right: 24.0,
-        })).height(Length::Fill);
-        let settings = icon_button(t, Icon::Settings, "Settings", Some(Message::OpenSettings(true)), false, tooltip::Position::Bottom);
+            top,
+            bottom: 40.0,
+            left: 24.0,
+            right: 24.0,
+        }))
+        .height(Length::Fill);
+        let settings = icon_button(
+            t,
+            Icon::Settings,
+            "Settings",
+            Some(Message::OpenSettings(true)),
+            false,
+            tooltip::Position::Bottom,
+        );
         let header = if self.decorated {
             self.title_bar(t, "Kinora", Some(settings), false)
         } else {
             self.title_bar(t, self.title_text(), Some(settings), false)
         };
         let main: El<'_> = if self.together_open {
-            self.with_panel(content.into(), self.together_panel(t), PANEL_W, self.win_size.width >= 800.0, false, Message::ToggleTogether)
+            self.with_panel(
+                content.into(),
+                self.together_panel(t),
+                PANEL_W,
+                self.win_size.width >= 800.0,
+                false,
+                Message::ToggleTogether,
+            )
         } else {
             content.into()
         };
         let body = column![header, main];
         if self.file_hover {
-            container(body).style(style::outline(t.focus, 2.0, t.r_sm)).into()
+            container(body)
+                .style(style::outline(t.focus, 2.0, t.r_sm))
+                .into()
         } else {
             body.into()
         }

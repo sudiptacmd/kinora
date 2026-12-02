@@ -14,7 +14,8 @@ pub fn config_dir() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support/Kinora"))
+        std::env::var_os("HOME")
+            .map(|p| PathBuf::from(p).join("Library/Application Support/Kinora"))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -61,6 +62,8 @@ pub struct Config {
     pub opensubtitles_key: Secret,
     /// SubDL API key. Stored in plain text in the user config folder.
     pub subdl_key: Secret,
+    /// Upload speed in Mbit/s, used to warn a Watch Together host whose link is too slow. Unset: no warning.
+    pub together_upload_mbps: Option<f64>,
 }
 
 /// A string that never shows up in `Debug` output (and therefore never in logs).
@@ -70,7 +73,11 @@ pub struct Secret(pub String);
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_empty() { "Secret(unset)" } else { "Secret(***)" })
+        f.write_str(if self.0.is_empty() {
+            "Secret(unset)"
+        } else {
+            "Secret(***)"
+        })
     }
 }
 
@@ -93,6 +100,7 @@ impl Default for Config {
             subtitle_size: 1.0,
             opensubtitles_key: Secret::default(),
             subdl_key: Secret::default(),
+            together_upload_mbps: None,
         }
     }
 }
@@ -121,7 +129,9 @@ pub fn system_reduced_motion() -> bool {
         command.args(["get", "org.gnome.desktop.interface", "enable-animations"]);
         command
     };
-    let Ok(output) = command.output() else { return false };
+    let Ok(output) = command.output() else {
+        return false;
+    };
     if !output.status.success() {
         return false;
     }
@@ -181,7 +191,9 @@ pub fn load_recent() -> Vec<Recent> {
 pub fn save_recent(list: &[Recent]) {
     let Some(dir) = config_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
-    let file = RecentFile { recent: list.iter().take(MAX_RECENT).cloned().collect() };
+    let file = RecentFile {
+        recent: list.iter().take(MAX_RECENT).cloned().collect(),
+    };
     if let Ok(s) = toml::to_string_pretty(&file) {
         let _ = std::fs::write(dir.join("recent.toml"), s);
     }

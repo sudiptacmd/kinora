@@ -15,8 +15,8 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::image::Handle;
 use iced::{Size, Subscription, Task};
 use kinora_image::{
-    CacheConfig, DecodeOptions, Image, ImageInfo, MediaKind, PhotoCache, image_info, list_media, media_kind,
-    quick_preview, thumbnail,
+    CacheConfig, DecodeOptions, Image, ImageInfo, MediaKind, PhotoCache, image_info, list_media,
+    media_kind, quick_preview, thumbnail,
 };
 
 use super::anim::Anim;
@@ -39,7 +39,10 @@ pub enum Msg {
     Info(PathBuf, Box<Option<ImageInfo>>),
     Preview(PathBuf, Option<Arc<Image>>),
     Select(usize),
-    Scroll { first: usize, count: usize },
+    Scroll {
+        first: usize,
+        count: usize,
+    },
     /// Wheel zoom performed by the widget (already applied there).
     Zoomed(f32),
     /// Effective scale reported by the widget for the label.
@@ -103,7 +106,10 @@ pub struct PhotoState {
 
 impl std::fmt::Debug for PhotoState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PhotoState").field("index", &self.index).field("count", &self.paths.len()).finish_non_exhaustive()
+        f.debug_struct("PhotoState")
+            .field("index", &self.index)
+            .field("count", &self.paths.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -145,7 +151,11 @@ impl AsRef<[u8]> for Pixels {
 }
 
 pub fn handle_of(img: &Arc<Image>) -> Handle {
-    Handle::from_rgba(img.width, img.height, bytes::Bytes::from_owner(Pixels(Arc::clone(img))))
+    Handle::from_rgba(
+        img.width,
+        img.height,
+        bytes::Bytes::from_owner(Pixels(Arc::clone(img))),
+    )
 }
 
 /// Decode box for the display tier: ~1.5x the window, in 256 px steps so resizes do not churn.
@@ -160,7 +170,9 @@ impl PhotoState {
     }
 
     pub fn is_video(&self, i: usize) -> bool {
-        self.paths.get(i).is_some_and(|p| media_kind(p) == Some(MediaKind::Video))
+        self.paths
+            .get(i)
+            .is_some_and(|p| media_kind(p) == Some(MediaKind::Video))
     }
 
     /// Original photo size after orientation (falls back to the texture size until EXIF is in).
@@ -172,7 +184,9 @@ impl PhotoState {
     }
 
     pub fn interval(&self, cfg: &crate::config::Config) -> Duration {
-        Duration::from_secs(u64::from(cfg.photo_slideshow_secs.clamp(MIN_INTERVAL, MAX_INTERVAL)))
+        Duration::from_secs(u64::from(
+            cfg.photo_slideshow_secs.clamp(MIN_INTERVAL, MAX_INTERVAL),
+        ))
     }
 
     fn set_image(&mut self, path: &Path, img: &Arc<Image>, tier: Tier) {
@@ -211,8 +225,13 @@ impl App {
         }
         if self.ph.thumb_cache.is_none() {
             let cache = PhotoCache::with_decoder(
-                CacheConfig { max_bytes: 96 << 20, threads: 1 },
-                Arc::new(|path: &Path, opts: &DecodeOptions| thumbnail(path, opts.max_size.unwrap_or(THUMB))),
+                CacheConfig {
+                    max_bytes: 96 << 20,
+                    threads: 1,
+                },
+                Arc::new(|path: &Path, opts: &DecodeOptions| {
+                    thumbnail(path, opts.max_size.unwrap_or(THUMB))
+                }),
             );
             let wake = self.wake_tx.clone();
             cache.set_notify(move || {
@@ -233,11 +252,22 @@ impl App {
         let show = self.photo_show();
         let folder = Task::perform(
             bg::run(move || {
-                let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-                let list: Vec<PathBuf> = list_media(parent).unwrap_or_default().into_iter().map(|e| e.path).collect();
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let list: Vec<PathBuf> = list_media(parent)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| e.path)
+                    .collect();
                 (path, list)
             }),
-            |r| r.map_or(Message::Noop, |(path, list)| Message::Photo(Msg::Folder(path, list))),
+            |r| {
+                r.map_or(Message::Noop, |(path, list)| {
+                    Message::Photo(Msg::Folder(path, list))
+                })
+            },
         );
         Task::batch([show, folder])
     }
@@ -251,14 +281,25 @@ impl App {
         }
         let keep_info = self.ph.info_open;
         let (cache, thumb_cache) = (self.ph.cache.take(), self.ph.thumb_cache.take());
-        self.ph = PhotoState { cache, thumb_cache, info_open: keep_info, ..Default::default() };
+        self.ph = PhotoState {
+            cache,
+            thumb_cache,
+            info_open: keep_info,
+            ..Default::default()
+        };
     }
 
     /// Display `paths[index]`: reset per-photo state, then request pixels, info and neighbours.
     fn photo_show(&mut self) -> Task<Message> {
-        let Some(path) = self.ph.current().map(Path::to_owned) else { return Task::none() };
+        let Some(path) = self.ph.current().map(Path::to_owned) else {
+            return Task::none();
+        };
         self.photo_caches();
-        self.title = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        self.title = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
         self.current = Some(path.clone());
         self.toast = None;
         self.home_error = None;
@@ -292,10 +333,13 @@ impl App {
             }
         }
         let p = path.clone();
-        tasks.push(Task::perform(bg::run(move || (image_info(&p).ok(), p)), |r| match r {
-            Some((info, path)) => Message::Photo(Msg::Info(path, Box::new(info))),
-            None => Message::Noop,
-        }));
+        tasks.push(Task::perform(
+            bg::run(move || (image_info(&p).ok(), p)),
+            |r| match r {
+                Some((info, path)) => Message::Photo(Msg::Info(path, Box::new(info))),
+                None => Message::Noop,
+            },
+        ));
         self.request_thumbs();
         Task::batch(tasks)
     }
@@ -309,7 +353,9 @@ impl App {
         let end = (first + count + 3).min(ph.paths.len());
         let generation = cache.advance_generation();
         // Farthest first: the pool serves the most recent (nearest the cursor) request first.
-        let mut want: Vec<usize> = (start..end).filter(|&i| ph.thumbs[i].is_none() && !ph.is_video(i)).collect();
+        let mut want: Vec<usize> = (start..end)
+            .filter(|&i| ph.thumbs[i].is_none() && !ph.is_video(i))
+            .collect();
         let centre = first + count / 2;
         want.sort_by_key(|&i| std::cmp::Reverse(i.abs_diff(centre)));
         for i in want {
@@ -321,7 +367,9 @@ impl App {
 
     /// Drain finished decodes (called when a worker wakes the UI).
     pub(crate) fn sync_photo(&mut self) {
-        let Some(current) = self.ph.current().map(Path::to_owned) else { return };
+        let Some(current) = self.ph.current().map(Path::to_owned) else {
+            return;
+        };
         if let Some(cache) = self.ph.cache.as_ref() {
             for done in cache.poll() {
                 if done.key.path != current {
@@ -338,7 +386,10 @@ impl App {
                         self.ph.set_image(&current, &img, tier);
                     }
                     Ok(_) => {}
-                    Err(error) if self.ph.handle.is_none() || self.ph.handle_for.as_deref() != Some(&current) => {
+                    Err(error)
+                        if self.ph.handle.is_none()
+                            || self.ph.handle_for.as_deref() != Some(&current) =>
+                    {
                         self.ph.handle = None;
                         self.ph.error = Some(error);
                     }
@@ -374,9 +425,17 @@ impl App {
         let nb = display_box(self.win_size);
         self.ph.strip.1 = ((self.win_size.width / STRIDE).ceil() as usize).max(1);
         self.request_thumbs();
-        if nb != self.ph.boxed && nb.0 * nb.1 > self.ph.boxed.0 * self.ph.boxed.1 && self.ph.anim.is_none() {
+        if nb != self.ph.boxed
+            && nb.0 * nb.1 > self.ph.boxed.0 * self.ph.boxed.1
+            && self.ph.anim.is_none()
+        {
             self.ph.boxed = nb;
-            let (Some(cache), Some(path)) = (self.ph.cache.as_ref(), self.ph.current().map(Path::to_owned)) else { return };
+            let (Some(cache), Some(path)) = (
+                self.ph.cache.as_ref(),
+                self.ph.current().map(Path::to_owned),
+            ) else {
+                return;
+            };
             let generation = cache.generation();
             if let Some(img) = cache.request(&path, Some(nb), generation) {
                 self.ph.set_image(&path, &img, Tier::Display);
@@ -387,7 +446,12 @@ impl App {
     fn maybe_request_full(&mut self) {
         let ph = &mut self.ph;
         let orig = ph.orig();
-        if ph.tier != Tier::Display || ph.full_requested || ph.anim.is_some() || orig.0 == 0 || ph.decoded.0 >= orig.0 {
+        if ph.tier != Tier::Display
+            || ph.full_requested
+            || ph.anim.is_some()
+            || orig.0 == 0
+            || ph.decoded.0 >= orig.0
+        {
             return;
         }
         // Rotated photos keep decoded/orig in the same orientation, so comparing widths is enough.
@@ -395,7 +459,10 @@ impl App {
         if ph.view.shown <= have * 1.05 {
             return;
         }
-        let (Some(cache), Some(path)) = (ph.cache.as_ref(), ph.current().map(Path::to_owned)) else { return };
+        let (Some(cache), Some(path)) = (ph.cache.as_ref(), ph.current().map(Path::to_owned))
+        else {
+            return;
+        };
         ph.full_requested = true;
         let generation = cache.generation();
         if let Some(img) = cache.request(&path, Some(FULL_BOX), generation) {
@@ -404,12 +471,18 @@ impl App {
     }
 
     pub(crate) fn move_photo(&mut self, forward: bool) -> Task<Message> {
-        let index = if forward { self.ph.index.checked_add(1) } else { self.ph.index.checked_sub(1) };
+        let index = if forward {
+            self.ph.index.checked_add(1)
+        } else {
+            self.ph.index.checked_sub(1)
+        };
         index.map_or(Task::none(), |i| self.select_photo(i, false))
     }
 
     fn select_photo(&mut self, index: usize, force: bool) -> Task<Message> {
-        let Some(path) = self.ph.paths.get(index).cloned() else { return Task::none() };
+        let Some(path) = self.ph.paths.get(index).cloned() else {
+            return Task::none();
+        };
         if index == self.ph.index && !force {
             return Task::none();
         }
@@ -424,7 +497,10 @@ impl App {
             self.ph.strip = (new_first, count);
             iced::widget::operation::scroll_to(
                 iced::widget::Id::new("photo-filmstrip"),
-                iced::widget::scrollable::AbsoluteOffset { x: new_first as f32 * STRIDE, y: 0.0 },
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: new_first as f32 * STRIDE,
+                    y: 0.0,
+                },
             )
         } else {
             Task::none()
@@ -434,7 +510,9 @@ impl App {
 
     fn next_photo_index(&self) -> Option<usize> {
         let n = self.ph.paths.len();
-        (1..n).map(|d| (self.ph.index + d) % n).find(|&i| !self.ph.is_video(i))
+        (1..n)
+            .map(|d| (self.ph.index + d) % n)
+            .find(|&i| !self.ph.is_video(i))
     }
 
     fn touch_slideshow(&mut self) {
@@ -447,7 +525,8 @@ impl App {
         match msg {
             Msg::Folder(path, mut list) => {
                 if self.view == View::Photo && self.current.as_ref() == Some(&path) {
-                    if let Some(entry) = list.iter_mut().find(|e| e.file_name() == path.file_name()) {
+                    if let Some(entry) = list.iter_mut().find(|e| e.file_name() == path.file_name())
+                    {
                         entry.clone_from(&path);
                     } else {
                         list.push(path.clone());
@@ -462,13 +541,22 @@ impl App {
                     self.photo_caches();
                     if let Some(cache) = &self.ph.cache {
                         let boxed = Some(self.ph.boxed);
-                        cache.prefetch_neighbours(&self.ph.paths, self.ph.index, 2, boxed, cache.generation());
+                        cache.prefetch_neighbours(
+                            &self.ph.paths,
+                            self.ph.index,
+                            2,
+                            boxed,
+                            cache.generation(),
+                        );
                     }
                     self.request_thumbs();
                     if new_first > 0 {
                         return iced::widget::operation::scroll_to(
                             iced::widget::Id::new("photo-filmstrip"),
-                            iced::widget::scrollable::AbsoluteOffset { x: new_first as f32 * STRIDE, y: 0.0 },
+                            iced::widget::scrollable::AbsoluteOffset {
+                                x: new_first as f32 * STRIDE,
+                                y: 0.0,
+                            },
                         );
                     }
                 }
@@ -517,7 +605,11 @@ impl App {
             Msg::Interact => self.touch_slideshow(),
             Msg::ToggleActual => {
                 self.touch_slideshow();
-                let to = if self.ph.view.mode == Mode::Actual { Mode::Fit } else { Mode::Actual };
+                let to = if self.ph.view.mode == Mode::Actual {
+                    Mode::Fit
+                } else {
+                    Mode::Actual
+                };
                 self.ph.view.set(to);
                 if to == Mode::Actual {
                     self.ph.view.shown = 1.0;
@@ -573,7 +665,8 @@ impl App {
                 }
             }
             Msg::SlideshowInterval(delta) => {
-                let secs = (self.cfg.photo_slideshow_secs as i32 + delta).clamp(MIN_INTERVAL as i32, MAX_INTERVAL as i32);
+                let secs = (self.cfg.photo_slideshow_secs as i32 + delta)
+                    .clamp(MIN_INTERVAL as i32, MAX_INTERVAL as i32);
                 self.cfg.photo_slideshow_secs = secs as u32;
                 self.touch_slideshow();
                 let cfg = self.cfg.clone();
@@ -588,17 +681,27 @@ impl App {
                 }
             }
             Msg::CopyImage => {
-                let Some(path) = self.ph.current().map(Path::to_owned) else { return Task::none() };
+                let Some(path) = self.ph.current().map(Path::to_owned) else {
+                    return Task::none();
+                };
                 self.toast = Some(("Copying image…".into(), Instant::now()));
                 let p = path.clone();
                 return Task::perform(bg::run(move || clip::copy_image(&p)), move |r| {
-                    Message::Photo(Msg::Copied(path.clone(), r.unwrap_or_else(|| Err("could not start".into()))))
+                    Message::Photo(Msg::Copied(
+                        path.clone(),
+                        r.unwrap_or_else(|| Err("could not start".into())),
+                    ))
                 });
             }
             Msg::Copied(path, result) => match result {
-                Ok(()) => self.toast = Some(("Image copied to the clipboard".into(), Instant::now())),
+                Ok(()) => {
+                    self.toast = Some(("Image copied to the clipboard".into(), Instant::now()))
+                }
                 Err(error) => {
-                    tracing::warn!(error, "image clipboard unavailable, copying the path instead");
+                    tracing::warn!(
+                        error,
+                        "image clipboard unavailable, copying the path instead"
+                    );
                     self.toast = Some((
                         "Couldn't copy the image (needs wl-clipboard or xclip); copied the file path instead".into(),
                         Instant::now(),
@@ -613,11 +716,18 @@ impl App {
             }
             Msg::TrashCancel => self.ph.trash_confirm = None,
             Msg::TrashConfirm => {
-                let Some(i) = self.ph.trash_confirm.take() else { return Task::none() };
-                let Some(path) = self.ph.paths.get(i).cloned() else { return Task::none() };
+                let Some(i) = self.ph.trash_confirm.take() else {
+                    return Task::none();
+                };
+                let Some(path) = self.ph.paths.get(i).cloned() else {
+                    return Task::none();
+                };
                 let p = path.clone();
                 return Task::perform(bg::run(move || clip::trash(&p)), move |r| {
-                    Message::Photo(Msg::Trashed(path.clone(), r.unwrap_or_else(|| Err("could not start".into()))))
+                    Message::Photo(Msg::Trashed(
+                        path.clone(),
+                        r.unwrap_or_else(|| Err("could not start".into())),
+                    ))
                 });
             }
             Msg::Trashed(path, result) => {
@@ -625,7 +735,9 @@ impl App {
                     self.toast = Some((format!("Couldn't move to Trash: {error}"), Instant::now()));
                     return Task::none();
                 }
-                let Some(pos) = self.ph.paths.iter().position(|p| *p == path) else { return Task::none() };
+                let Some(pos) = self.ph.paths.iter().position(|p| *p == path) else {
+                    return Task::none();
+                };
                 for cache in [&self.ph.cache, &self.ph.thumb_cache].into_iter().flatten() {
                     cache.invalidate(&path);
                 }
@@ -640,7 +752,11 @@ impl App {
                     return Task::none();
                 }
                 // Deleting the current photo shows its successor (or the new last one).
-                let next = if pos < self.ph.index { self.ph.index - 1 } else { self.ph.index };
+                let next = if pos < self.ph.index {
+                    self.ph.index - 1
+                } else {
+                    self.ph.index
+                };
                 let next = next.min(self.ph.paths.len() - 1);
                 let toast = self.toast.take();
                 let task = self.select_photo(next, true);
@@ -668,11 +784,17 @@ impl App {
             Key::Named(Named::ArrowLeft | Named::PageUp) => return Some(self.photo_nav(false)),
             Key::Named(Named::ArrowRight | Named::PageDown) => return Some(self.photo_nav(true)),
             Key::Named(Named::Home) => return Some(self.photo_jump(0)),
-            Key::Named(Named::End) => return Some(self.photo_jump(self.ph.paths.len().saturating_sub(1))),
+            Key::Named(Named::End) => {
+                return Some(self.photo_jump(self.ph.paths.len().saturating_sub(1)));
+            }
             Key::Character(c) => {
                 let c = c.to_ascii_lowercase();
                 if mods.command() {
-                    if c == "c" { Msg::CopyImage } else { return None }
+                    if c == "c" {
+                        Msg::CopyImage
+                    } else {
+                        return None;
+                    }
                 } else if mods.alt() {
                     return None;
                 } else {
@@ -714,7 +836,9 @@ impl App {
         if let Some(at) = self.ph.slideshow
             && self.ph.trash_confirm.is_none()
         {
-            let wait = at.saturating_duration_since(self.now).max(Duration::from_millis(1));
+            let wait = at
+                .saturating_duration_since(self.now)
+                .max(Duration::from_millis(1));
             subs.push(iced::time::every(wait).map(|now| Message::Photo(Msg::SlideshowTick(now))));
         }
         if let Some(anim) = &self.ph.anim

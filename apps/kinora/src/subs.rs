@@ -22,7 +22,7 @@ use kinora_subtitle::{Track, find_sidecar_subtitles, normalize_language, parse_a
 pub use self::feed::{SubBatch, SubFeed};
 use self::online::{Downloaded, Keys, SearchOutcome, SearchParams};
 use self::render::{AssContext, RenderCue, cue_to_render, decode_event};
-use crate::app::{App, Message, Menu, View};
+use crate::app::{App, Menu, Message, View};
 use crate::config::Config;
 
 /// Subtitle delay step of the Z / X keys.
@@ -47,16 +47,44 @@ impl std::fmt::Display for LangOpt {
 }
 
 pub const LANGS: &[LangOpt] = &[
-    LangOpt("en", "English"), LangOpt("es", "Spanish"), LangOpt("fr", "French"), LangOpt("de", "German"),
-    LangOpt("it", "Italian"), LangOpt("pt", "Portuguese"), LangOpt("ru", "Russian"), LangOpt("ja", "Japanese"),
-    LangOpt("ko", "Korean"), LangOpt("zh", "Chinese"), LangOpt("ar", "Arabic"), LangOpt("hi", "Hindi"),
-    LangOpt("bn", "Bengali"), LangOpt("tr", "Turkish"), LangOpt("nl", "Dutch"), LangOpt("pl", "Polish"),
-    LangOpt("sv", "Swedish"), LangOpt("no", "Norwegian"), LangOpt("da", "Danish"), LangOpt("fi", "Finnish"),
-    LangOpt("el", "Greek"), LangOpt("he", "Hebrew"), LangOpt("cs", "Czech"), LangOpt("hu", "Hungarian"),
-    LangOpt("ro", "Romanian"), LangOpt("uk", "Ukrainian"), LangOpt("id", "Indonesian"), LangOpt("vi", "Vietnamese"),
-    LangOpt("th", "Thai"), LangOpt("fa", "Persian"), LangOpt("bg", "Bulgarian"), LangOpt("hr", "Croatian"),
-    LangOpt("sr", "Serbian"), LangOpt("sk", "Slovak"), LangOpt("sl", "Slovenian"), LangOpt("ms", "Malay"),
-    LangOpt("ta", "Tamil"), LangOpt("ur", "Urdu"),
+    LangOpt("en", "English"),
+    LangOpt("es", "Spanish"),
+    LangOpt("fr", "French"),
+    LangOpt("de", "German"),
+    LangOpt("it", "Italian"),
+    LangOpt("pt", "Portuguese"),
+    LangOpt("ru", "Russian"),
+    LangOpt("ja", "Japanese"),
+    LangOpt("ko", "Korean"),
+    LangOpt("zh", "Chinese"),
+    LangOpt("ar", "Arabic"),
+    LangOpt("hi", "Hindi"),
+    LangOpt("bn", "Bengali"),
+    LangOpt("tr", "Turkish"),
+    LangOpt("nl", "Dutch"),
+    LangOpt("pl", "Polish"),
+    LangOpt("sv", "Swedish"),
+    LangOpt("no", "Norwegian"),
+    LangOpt("da", "Danish"),
+    LangOpt("fi", "Finnish"),
+    LangOpt("el", "Greek"),
+    LangOpt("he", "Hebrew"),
+    LangOpt("cs", "Czech"),
+    LangOpt("hu", "Hungarian"),
+    LangOpt("ro", "Romanian"),
+    LangOpt("uk", "Ukrainian"),
+    LangOpt("id", "Indonesian"),
+    LangOpt("vi", "Vietnamese"),
+    LangOpt("th", "Thai"),
+    LangOpt("fa", "Persian"),
+    LangOpt("bg", "Bulgarian"),
+    LangOpt("hr", "Croatian"),
+    LangOpt("sr", "Serbian"),
+    LangOpt("sk", "Slovak"),
+    LangOpt("sl", "Slovenian"),
+    LangOpt("ms", "Malay"),
+    LangOpt("ta", "Tamil"),
+    LangOpt("ur", "Urdu"),
 ];
 
 pub fn lang_opt(code: &str) -> Option<LangOpt> {
@@ -74,7 +102,13 @@ pub fn system_language() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
-        .find_map(|value| value.split([':', '.', '@']).next().and_then(normalize_language).map(str::to_owned))
+        .find_map(|value| {
+            value
+                .split([':', '.', '@'])
+                .next()
+                .and_then(normalize_language)
+                .map(str::to_owned)
+        })
 }
 
 /// Parse a comma separated language preference into ISO 639-1 codes (unknown entries dropped).
@@ -118,7 +152,10 @@ pub struct ExtSub {
 
 impl ExtSub {
     pub fn file_name(&self) -> String {
-        self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
+        self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
     }
 }
 
@@ -133,21 +170,33 @@ fn same_language(tag: Option<&str>, wanted: &str) -> bool {
 /// otherwise subtitles stay off.
 pub fn choose_auto(langs: &[String], embedded: &[&TrackInfo], sidecars: &[ExtSub]) -> Selection {
     for lang in langs {
-        if let Some(i) = sidecars.iter().position(|s| same_language(s.lang.as_deref(), lang)) {
+        if let Some(i) = sidecars
+            .iter()
+            .position(|s| same_language(s.lang.as_deref(), lang))
+        {
             return Selection::External(i);
         }
-        if let Some(track) = embedded.iter().find(|t| !t.forced && same_language(t.language.as_deref(), lang)) {
+        if let Some(track) = embedded
+            .iter()
+            .find(|t| !t.forced && same_language(t.language.as_deref(), lang))
+        {
             return Selection::Embedded(track.id);
         }
     }
-    sidecars.iter().position(|s| s.lang.is_none()).map_or(Selection::Off, Selection::External)
+    sidecars
+        .iter()
+        .position(|s| s.lang.is_none())
+        .map_or(Selection::Off, Selection::External)
 }
 
 /// Pick the audio track for the configured language preference; `None` keeps the default.
 pub fn choose_audio(langs: &[String], tracks: &[&TrackInfo]) -> Option<u32> {
-    langs
-        .iter()
-        .find_map(|lang| tracks.iter().find(|t| same_language(t.language.as_deref(), lang)).map(|t| t.id))
+    langs.iter().find_map(|lang| {
+        tracks
+            .iter()
+            .find(|t| same_language(t.language.as_deref(), lang))
+            .map(|t| t.id)
+    })
 }
 
 /// Next entry when cycling `Off -> track 1 -> ... -> Off`.
@@ -163,7 +212,11 @@ pub fn is_styled_codec(codec: &str) -> bool {
 }
 
 pub fn track_label(track: &TrackInfo) -> String {
-    let language = track.language.as_deref().filter(|l| !l.eq_ignore_ascii_case("und")).map(language_name);
+    let language = track
+        .language
+        .as_deref()
+        .filter(|l| !l.eq_ignore_ascii_case("und"))
+        .map(language_name);
     let title = track.title.as_deref().filter(|t| !t.trim().is_empty());
     match (language, title) {
         (Some(l), Some(t)) if !t.to_lowercase().contains(&l.to_lowercase()) => format!("{l} · {t}"),
@@ -275,10 +328,17 @@ impl Subs {
         #[cfg(debug_assertions)]
         {
             subs.debug_actions = std::env::var("KINORA_DEBUG_ACTIONS")
-                .map(|v| v.split(';').map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect())
+                .map(|v| {
+                    v.split(';')
+                        .map(|a| a.trim().to_owned())
+                        .filter(|a| !a.is_empty())
+                        .collect()
+                })
                 .unwrap_or_default();
         }
-        subs.search.lang = lang_opt(&preferred_subtitle_languages(cfg, system_language().as_deref())[0]).unwrap_or(LANGS[0]);
+        subs.search.lang =
+            lang_opt(&preferred_subtitle_languages(cfg, system_language().as_deref())[0])
+                .unwrap_or(LANGS[0]);
         subs
     }
 
@@ -288,7 +348,11 @@ impl Subs {
         let debug_actions = std::mem::take(&mut self.debug_actions);
         *self = Self {
             debug_actions,
-            search: SearchState { open: false, lang: search.lang, ..SearchState::default() },
+            search: SearchState {
+                open: false,
+                lang: search.lang,
+                ..SearchState::default()
+            },
             scanned: Some(video.to_owned()),
             ..Self::default()
         };
@@ -309,7 +373,10 @@ impl Subs {
         if let Some(i) = self.external.iter().position(|e| e.path == path) {
             return i;
         }
-        self.external.push(ExtSub { path: path.to_owned(), lang });
+        self.external.push(ExtSub {
+            path: path.to_owned(),
+            lang,
+        });
         self.external.len() - 1
     }
 
@@ -336,7 +403,12 @@ impl Subs {
         }
         for event in batch.events {
             if let Some(d) = decode_event(event, &self.ass) {
-                self.embedded.push(EmbeddedCue { start: d.start, end: d.end, bitmap: d.bitmap, cue: d.cue.map(Arc::new) });
+                self.embedded.push(EmbeddedCue {
+                    start: d.start,
+                    end: d.end,
+                    bitmap: d.bitmap,
+                    cue: d.cue.map(Arc::new),
+                });
             }
         }
         if self.embedded.len() > MAX_EMBEDDED {
@@ -359,7 +431,9 @@ impl Subs {
         match self.selection {
             Selection::Off => return self.clear_visible(),
             Selection::External(_) => {
-                let Some(track) = self.ext_track.clone() else { return self.clear_visible() };
+                let Some(track) = self.ext_track.clone() else {
+                    return self.clear_visible();
+                };
                 let cues = track.cues();
                 let hi = cues.partition_point(|c| c.start <= t);
                 if let Some(c) = cues.get(hi) {
@@ -380,7 +454,8 @@ impl Subs {
                         if cue.start <= t && bitmap.is_none_or(|b| cue.start >= b.start) {
                             bitmap = Some(cue);
                         }
-                    } else if cue.start <= t && t < cue.end
+                    } else if cue.start <= t
+                        && t < cue.end
                         && let Some(arc) = &cue.cue
                     {
                         key.push((cue.start, cue.end, Arc::as_ptr(arc) as usize as u64));
@@ -436,7 +511,10 @@ pub enum SubMsg {
     LoadFile,
     FileChosen(Option<PathBuf>),
     Scanned(PathBuf, Vec<ExtSub>),
-    Loaded { path: PathBuf, result: Result<Arc<Track>, String> },
+    Loaded {
+        path: PathBuf,
+        result: Result<Arc<Track>, String>,
+    },
     Delay(Micros),
     ResetDelay,
     AudioDelay(Micros),
@@ -469,7 +547,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 fn read_track(path: &Path) -> Result<Arc<Track>, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let ext = path.extension().and_then(|e| e.to_str());
-    parse_any(&bytes, ext).map(Arc::new).map_err(|e| e.to_string())
+    parse_any(&bytes, ext)
+        .map(Arc::new)
+        .map_err(|e| e.to_string())
 }
 
 fn is_local_video(path: &Path) -> bool {
@@ -487,7 +567,11 @@ impl App {
     }
 
     fn embedded_tracks(&self, kind: TrackKind) -> Vec<&TrackInfo> {
-        self.info.iter().flat_map(|i| i.tracks.iter()).filter(|t| t.kind == kind).collect()
+        self.info
+            .iter()
+            .flat_map(|i| i.tracks.iter())
+            .filter(|t| t.kind == kind)
+            .collect()
     }
 
     /// Called when a new video starts opening. Starts the sidecar scan.
@@ -503,7 +587,10 @@ impl App {
             async move {
                 let probe = video.clone();
                 let found = blocking(move || {
-                    find_sidecar_subtitles(&probe).into_iter().map(|(path, lang)| ExtSub { path, lang }).collect::<Vec<_>>()
+                    find_sidecar_subtitles(&probe)
+                        .into_iter()
+                        .map(|(path, lang)| ExtSub { path, lang })
+                        .collect::<Vec<_>>()
                 })
                 .await
                 .unwrap_or_default();
@@ -523,10 +610,16 @@ impl App {
             .or_else(|| audio.first().map(|t| t.id));
         if let Some(id) = chosen {
             self.selected_audio = Some(id);
-            self.engine.command(Command::SelectTrack { kind: TrackKind::Audio, id: Some(id) });
+            self.engine.command(Command::SelectTrack {
+                kind: TrackKind::Audio,
+                id: Some(id),
+            });
         }
         // Subtitles stay off until the auto-selection (below) or the user picks something.
-        self.engine.command(Command::SelectTrack { kind: TrackKind::Subtitle, id: None });
+        self.engine.command(Command::SelectTrack {
+            kind: TrackKind::Subtitle,
+            id: None,
+        });
     }
 
     /// Called from `sync_engine`: move new embedded events into the cue list.
@@ -541,14 +634,22 @@ impl App {
 
     /// Work queued by `sync_engine`, which cannot return tasks itself.
     pub fn subs_followup(&mut self) -> Task<Message> {
-        if self.view != View::Player || self.subs.auto_done || !self.subs.info_ready || !self.subs.scan_done {
+        if self.view != View::Player
+            || self.subs.auto_done
+            || !self.subs.info_ready
+            || !self.subs.scan_done
+        {
             return Task::none();
         }
         self.subs.auto_done = true;
         let langs = preferred_subtitle_languages(&self.cfg, system_language().as_deref());
         let embedded = self.embedded_tracks(TrackKind::Subtitle);
         let choice = choose_auto(&langs, &embedded, &self.subs.external);
-        let task = if choice == Selection::Off { Task::none() } else { self.select_subtitle(choice, false) };
+        let task = if choice == Selection::Off {
+            Task::none()
+        } else {
+            self.select_subtitle(choice, false)
+        };
         #[cfg(debug_assertions)]
         let task = Task::batch([task, self.run_debug_actions()]);
         task
@@ -562,8 +663,12 @@ impl App {
             let (name, value) = action.split_once('=').unwrap_or((action.as_str(), ""));
             match name {
                 "speed" => self.set_speed(value.parse().unwrap_or(1.0)),
-                "sub_delay" => self.nudge_subtitle_delay(value.parse::<Micros>().unwrap_or(0) * 1000),
-                "audio_delay" => self.nudge_audio_delay(value.parse::<Micros>().unwrap_or(0) * 1000),
+                "sub_delay" => {
+                    self.nudge_subtitle_delay(value.parse::<Micros>().unwrap_or(0) * 1000)
+                }
+                "audio_delay" => {
+                    self.nudge_audio_delay(value.parse::<Micros>().unwrap_or(0) * 1000)
+                }
                 "audio" => self.select_audio_track(value.parse().unwrap_or(0)),
                 "sub" => {
                     let selection = match value.split_once(':') {
@@ -595,7 +700,10 @@ impl App {
     /// Screenshots wait until playback reached `KINORA_SCREENSHOT_AT` seconds (plus a cue, if any).
     #[cfg(debug_assertions)]
     pub fn debug_shot_ready(&self) -> bool {
-        let Some(at) = std::env::var("KINORA_SCREENSHOT_AT").ok().and_then(|v| v.parse::<f64>().ok()) else {
+        let Some(at) = std::env::var("KINORA_SCREENSHOT_AT")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        else {
             return true;
         };
         let cue_ok = !self.subs.active() || self.subs.loading || !self.subs.visible.is_empty();
@@ -604,7 +712,8 @@ impl App {
 
     /// Next one-shot timer for the following cue boundary (none while paused or idle).
     pub fn subs_deadline(&self) -> Option<Duration> {
-        if self.view != View::Player || !self.playing() || !self.subs.active() || self.settings_open {
+        if self.view != View::Player || !self.playing() || !self.subs.active() || self.settings_open
+        {
             return None;
         }
         self.subs.next_deadline(self.position, self.rate)
@@ -621,22 +730,40 @@ impl App {
         let mut task = Task::none();
         let label = match selection {
             Selection::Off => {
-                self.engine.command(Command::SelectTrack { kind: TrackKind::Subtitle, id: None });
+                self.engine.command(Command::SelectTrack {
+                    kind: TrackKind::Subtitle,
+                    id: None,
+                });
                 "Subtitles off".to_owned()
             }
             Selection::Embedded(id) => {
-                let track = self.embedded_tracks(TrackKind::Subtitle).into_iter().find(|t| t.id == id).cloned();
+                let track = self
+                    .embedded_tracks(TrackKind::Subtitle)
+                    .into_iter()
+                    .find(|t| t.id == id)
+                    .cloned();
                 self.subs.emb_styled = track.as_ref().is_some_and(|t| is_styled_codec(&t.codec));
                 self.subs.ass = AssContext::new("", self.subs.emb_styled);
-                self.engine.command(Command::SelectTrack { kind: TrackKind::Subtitle, id: Some(id) });
-                track.map_or_else(|| "Subtitles on".to_owned(), |t| format!("Subtitles: {}", track_label(&t)))
+                self.engine.command(Command::SelectTrack {
+                    kind: TrackKind::Subtitle,
+                    id: Some(id),
+                });
+                track.map_or_else(
+                    || "Subtitles on".to_owned(),
+                    |t| format!("Subtitles: {}", track_label(&t)),
+                )
             }
             Selection::External(i) => {
-                self.engine.command(Command::SelectTrack { kind: TrackKind::Subtitle, id: None });
+                self.engine.command(Command::SelectTrack {
+                    kind: TrackKind::Subtitle,
+                    id: None,
+                });
                 match self.subs.external.get(i).cloned() {
                     Some(ext) => {
                         let text = format!("Subtitles: {}", ext.file_name());
-                        if self.subs.ext_path.as_ref() == Some(&ext.path) && self.subs.ext_track.is_some() {
+                        if self.subs.ext_path.as_ref() == Some(&ext.path)
+                            && self.subs.ext_track.is_some()
+                        {
                             // Already parsed (switching back to a loaded file).
                         } else {
                             self.subs.ext_track = None;
@@ -647,7 +774,9 @@ impl App {
                             task = Task::perform(
                                 async move {
                                     let probe = path.clone();
-                                    let result = blocking(move || read_track(&probe)).await.unwrap_or_else(|| Err("Reading the file failed.".into()));
+                                    let result = blocking(move || read_track(&probe))
+                                        .await
+                                        .unwrap_or_else(|| Err("Reading the file failed.".into()));
                                     (path, result)
                                 },
                                 |(path, result)| Message::Sub(SubMsg::Loaded { path, result }),
@@ -675,7 +804,11 @@ impl App {
     }
 
     fn nudge_subtitle_delay(&mut self, delta: Micros) {
-        let delay = if delta == 0 { 0 } else { self.subs.delay + delta };
+        let delay = if delta == 0 {
+            0
+        } else {
+            self.subs.delay + delta
+        };
         self.subs.set_delay(delay);
         self.subs.refresh(self.position);
         let text = format!("Subtitle delay: {}", delay_label(self.subs.delay));
@@ -683,7 +816,11 @@ impl App {
     }
 
     fn nudge_audio_delay(&mut self, delta: Micros) {
-        let delay = if delta == 0 { 0 } else { self.subs.audio_delay + delta };
+        let delay = if delta == 0 {
+            0
+        } else {
+            self.subs.audio_delay + delta
+        };
         self.subs.audio_delay = delay.clamp(-MAX_DELAY, MAX_DELAY);
         self.engine.set_audio_delay(self.subs.audio_delay);
         let text = format!("Audio delay: {}", delay_label(self.subs.audio_delay));
@@ -707,25 +844,48 @@ impl App {
     pub fn select_audio_track(&mut self, id: u32) {
         self.selected_audio = Some(id);
         self.menu = Menu::None;
-        self.engine.command(Command::SelectTrack { kind: TrackKind::Audio, id: Some(id) });
-        if let Some(t) = self.embedded_tracks(TrackKind::Audio).into_iter().find(|t| t.id == id).cloned() {
+        self.engine.command(Command::SelectTrack {
+            kind: TrackKind::Audio,
+            id: Some(id),
+        });
+        if let Some(t) = self
+            .embedded_tracks(TrackKind::Audio)
+            .into_iter()
+            .find(|t| t.id == id)
+            .cloned()
+        {
             self.toast_now(format!("Audio: {}", track_label(&t)));
         }
     }
 
     fn subtitle_cycle_list(&self) -> Vec<Selection> {
-        let mut all: Vec<Selection> = self.embedded_tracks(TrackKind::Subtitle).iter().map(|t| Selection::Embedded(t.id)).collect();
+        let mut all: Vec<Selection> = self
+            .embedded_tracks(TrackKind::Subtitle)
+            .iter()
+            .map(|t| Selection::Embedded(t.id))
+            .collect();
         all.extend((0..self.subs.external.len()).map(Selection::External));
         all
     }
 
     /// Keyboard shortcuts of this module. Returns `None` when the key is not ours.
-    pub fn subs_key(&mut self, key: &iced::keyboard::Key, mods: iced::keyboard::Modifiers) -> Option<Task<Message>> {
+    pub fn subs_key(
+        &mut self,
+        key: &iced::keyboard::Key,
+        mods: iced::keyboard::Modifiers,
+    ) -> Option<Task<Message>> {
         use iced::keyboard::Key;
-        if self.view != View::Player || self.settings_open || mods.command() || mods.alt() || self.subs.search.open {
+        if self.view != View::Player
+            || self.settings_open
+            || mods.command()
+            || mods.alt()
+            || self.subs.search.open
+        {
             return None;
         }
-        let Key::Character(c) = key.as_ref() else { return None };
+        let Key::Character(c) = key.as_ref() else {
+            return None;
+        };
         let task = match c {
             "[" => {
                 self.set_speed(crate::speed::step(self.rate, -crate::speed::NUDGE));
@@ -762,7 +922,10 @@ impl App {
             "b" | "B" => {
                 let audio = self.embedded_tracks(TrackKind::Audio);
                 if audio.len() > 1 {
-                    let i = audio.iter().position(|t| Some(t.id) == self.selected_audio).map_or(0, |i| (i + 1) % audio.len());
+                    let i = audio
+                        .iter()
+                        .position(|t| Some(t.id) == self.selected_audio)
+                        .map_or(0, |i| (i + 1) % audio.len());
                     let id = audio[i].id;
                     self.select_audio_track(id);
                 }
@@ -784,7 +947,10 @@ impl App {
     }
 
     pub fn keys(&self) -> Keys {
-        Keys { opensubtitles: self.cfg.opensubtitles_key.0.clone(), subdl: self.cfg.subdl_key.0.clone() }
+        Keys {
+            opensubtitles: self.cfg.opensubtitles_key.0.clone(),
+            subdl: self.cfg.subdl_key.0.clone(),
+        }
     }
 
     pub fn has_search_keys(&self) -> bool {
@@ -816,7 +982,10 @@ impl App {
             SubMsg::SelectVideo(id) => {
                 self.menu = Menu::None;
                 self.subs.video_track = Some(id);
-                self.engine.command(Command::SelectTrack { kind: TrackKind::Video, id: Some(id) });
+                self.engine.command(Command::SelectTrack {
+                    kind: TrackKind::Video,
+                    id: Some(id),
+                });
             }
             SubMsg::LoadFile => {
                 self.menu = Menu::None;
@@ -889,10 +1058,12 @@ impl App {
                 let params = self.search_params();
                 return Task::perform(
                     async move {
-                        blocking(move || online::run_search(&params)).await.unwrap_or_else(|| SearchOutcome {
-                            errors: vec!["The search could not start.".into()],
-                            ..SearchOutcome::default()
-                        })
+                        blocking(move || online::run_search(&params))
+                            .await
+                            .unwrap_or_else(|| SearchOutcome {
+                                errors: vec!["The search could not start.".into()],
+                                ..SearchOutcome::default()
+                            })
                     },
                     move |outcome| Message::Sub(SubMsg::SearchDone(request, Box::new(outcome))),
                 );
@@ -915,7 +1086,9 @@ impl App {
                 if search.busy != Busy::Idle {
                     return Task::none();
                 }
-                let Some(result) = search.results.get(index).cloned() else { return Task::none() };
+                let Some(result) = search.results.get(index).cloned() else {
+                    return Task::none();
+                };
                 search.busy = Busy::Downloading(index);
                 search.request += 1;
                 let request = search.request;
@@ -943,7 +1116,11 @@ impl App {
                         }
                         self.subs.search.open = false;
                         let lang = Some(done.language).filter(|l| l != "und");
-                        let note = if done.in_cache { " (saved in the Kinora cache)" } else { "" };
+                        let note = if done.in_cache {
+                            " (saved in the Kinora cache)"
+                        } else {
+                            ""
+                        };
                         let task = self.load_external(done.path, lang);
                         let text = format!("Subtitle downloaded{note}");
                         self.toast_now(text);
@@ -956,7 +1133,9 @@ impl App {
                 match field {
                     TextField::SubtitleLanguages => self.cfg.subtitle_languages = value,
                     TextField::AudioLanguages => self.cfg.audio_languages = value,
-                    TextField::OpenSubtitlesKey => self.cfg.opensubtitles_key.0 = value.trim().to_owned(),
+                    TextField::OpenSubtitlesKey => {
+                        self.cfg.opensubtitles_key.0 = value.trim().to_owned()
+                    }
                     TextField::SubdlKey => self.cfg.subdl_key.0 = value.trim().to_owned(),
                 }
                 return self.save_cfg();
@@ -972,7 +1151,10 @@ impl App {
 
 /// Wraps a [`MediaInfo`] lookup used by menus.
 pub fn tracks_of(info: Option<&MediaInfo>, kind: TrackKind) -> Vec<&TrackInfo> {
-    info.into_iter().flat_map(|i| i.tracks.iter()).filter(|t| t.kind == kind).collect()
+    info.into_iter()
+        .flat_map(|i| i.tracks.iter())
+        .filter(|t| t.kind == kind)
+        .collect()
 }
 
 #[cfg(test)]
@@ -998,7 +1180,10 @@ mod tests {
     }
 
     fn ext(name: &str, lang: Option<&str>) -> ExtSub {
-        ExtSub { path: PathBuf::from(name), lang: lang.map(str::to_owned) }
+        ExtSub {
+            path: PathBuf::from(name),
+            lang: lang.map(str::to_owned),
+        }
     }
 
     fn langs(list: &[&str]) -> Vec<String> {
@@ -1007,11 +1192,20 @@ mod tests {
 
     #[test]
     fn language_preferences() {
-        let cfg = Config { subtitle_languages: "fr, Spanish eng".into(), ..Config::default() };
+        let cfg = Config {
+            subtitle_languages: "fr, Spanish eng".into(),
+            ..Config::default()
+        };
         assert_eq!(parse_languages(&cfg.subtitle_languages), ["fr", "es", "en"]);
-        assert_eq!(preferred_subtitle_languages(&cfg, Some("de")), ["fr", "es", "en"]);
+        assert_eq!(
+            preferred_subtitle_languages(&cfg, Some("de")),
+            ["fr", "es", "en"]
+        );
         let empty = Config::default();
-        assert_eq!(preferred_subtitle_languages(&empty, Some("de")), ["de", "en"]);
+        assert_eq!(
+            preferred_subtitle_languages(&empty, Some("de")),
+            ["de", "en"]
+        );
         assert_eq!(preferred_subtitle_languages(&empty, Some("en")), ["en"]);
         assert_eq!(preferred_subtitle_languages(&empty, None), ["en"]);
         assert_eq!(language_name("eng"), "English");
@@ -1025,16 +1219,38 @@ mod tests {
         let forced = track(5, TrackKind::Subtitle, Some("eng"), true);
         let embedded = [&forced, &fr, &en];
         // Sidecar with the preferred language wins over the embedded track of that language.
-        assert_eq!(choose_auto(&langs(&["en"]), &embedded, &[ext("a.fr.srt", Some("fr")), ext("a.en.srt", Some("en"))]), Selection::External(1));
+        assert_eq!(
+            choose_auto(
+                &langs(&["en"]),
+                &embedded,
+                &[ext("a.fr.srt", Some("fr")), ext("a.en.srt", Some("en"))]
+            ),
+            Selection::External(1)
+        );
         // No sidecar: embedded non-forced track, in preference order.
-        assert_eq!(choose_auto(&langs(&["fr", "en"]), &embedded, &[]), Selection::Embedded(4));
-        assert_eq!(choose_auto(&langs(&["en"]), &embedded, &[]), Selection::Embedded(3));
+        assert_eq!(
+            choose_auto(&langs(&["fr", "en"]), &embedded, &[]),
+            Selection::Embedded(4)
+        );
+        assert_eq!(
+            choose_auto(&langs(&["en"]), &embedded, &[]),
+            Selection::Embedded(3)
+        );
         // Forced-only tracks are not picked automatically.
-        assert_eq!(choose_auto(&langs(&["en"]), &[&forced], &[]), Selection::Off);
+        assert_eq!(
+            choose_auto(&langs(&["en"]), &[&forced], &[]),
+            Selection::Off
+        );
         // Nothing for the language: off.
-        assert_eq!(choose_auto(&langs(&["ja"]), &embedded, &[ext("a.en.srt", Some("en"))]), Selection::Off);
+        assert_eq!(
+            choose_auto(&langs(&["ja"]), &embedded, &[ext("a.en.srt", Some("en"))]),
+            Selection::Off
+        );
         // A lone language-less sidecar is used as a fallback.
-        assert_eq!(choose_auto(&langs(&["ja"]), &[], &[ext("a.srt", None)]), Selection::External(0));
+        assert_eq!(
+            choose_auto(&langs(&["ja"]), &[], &[ext("a.srt", None)]),
+            Selection::External(0)
+        );
         assert_eq!(choose_auto(&[], &[], &[]), Selection::Off);
     }
 
@@ -1051,9 +1267,18 @@ mod tests {
     #[test]
     fn cycling_wraps_through_off() {
         let all = [Selection::Embedded(3), Selection::External(0)];
-        assert_eq!(cycle_selection(Selection::Off, &all), Selection::Embedded(3));
-        assert_eq!(cycle_selection(Selection::Embedded(3), &all), Selection::External(0));
-        assert_eq!(cycle_selection(Selection::External(0), &all), Selection::Off);
+        assert_eq!(
+            cycle_selection(Selection::Off, &all),
+            Selection::Embedded(3)
+        );
+        assert_eq!(
+            cycle_selection(Selection::Embedded(3), &all),
+            Selection::External(0)
+        );
+        assert_eq!(
+            cycle_selection(Selection::External(0), &all),
+            Selection::Off
+        );
         assert_eq!(cycle_selection(Selection::Off, &[]), Selection::Off);
     }
 
@@ -1061,7 +1286,13 @@ mod tests {
         Cue {
             start,
             end,
-            content: CueContent::Text(TextCue { spans: vec![Span { text: text.into(), style: TextStyle::default() }], alignment: None }),
+            content: CueContent::Text(TextCue {
+                spans: vec![Span {
+                    text: text.into(),
+                    style: TextStyle::default(),
+                }],
+                alignment: None,
+            }),
         }
     }
 
@@ -1085,7 +1316,10 @@ mod tests {
 
     #[test]
     fn external_lookup_only_reports_changes_at_boundaries() {
-        let mut subs = external(vec![cue(1_000_000, 2_000_000, "a"), cue(3_000_000, 4_000_000, "b")]);
+        let mut subs = external(vec![
+            cue(1_000_000, 2_000_000, "a"),
+            cue(3_000_000, 4_000_000, "b"),
+        ]);
         assert!(!subs.refresh(0), "nothing visible yet, nothing changed");
         assert_eq!(subs.next_change, Some(1_000_000));
         assert!(subs.refresh(1_500_000));
@@ -1122,44 +1356,85 @@ mod tests {
         subs.refresh(0);
         assert_eq!(subs.next_deadline(0, 1.0), Some(Duration::from_secs(2)));
         assert_eq!(subs.next_deadline(0, 2.0), Some(Duration::from_secs(1)));
-        assert_eq!(subs.next_deadline(1_999_999, 1.0), Some(Duration::from_millis(8)));
+        assert_eq!(
+            subs.next_deadline(1_999_999, 1.0),
+            Some(Duration::from_millis(8))
+        );
     }
 
     fn text_event(start: Micros, end: Micros, text: &str) -> kinora_core::SubtitleEvent {
         kinora_core::SubtitleEvent {
             start,
             end,
-            payload: kinora_core::SubtitlePayload::Text(format!("0,0,Default,,0,0,0,,{text}"), true),
+            payload: kinora_core::SubtitlePayload::Text(
+                format!("0,0,Default,,0,0,0,,{text}"),
+                true,
+            ),
         }
     }
 
     fn bitmap_event(start: Micros, with_rect: bool) -> kinora_core::SubtitleEvent {
-        let rects = if with_rect { vec![kinora_core::SubtitleRect { x: 0, y: 0, w: 1, h: 1, rgba: vec![255; 4] }] } else { vec![] };
+        let rects = if with_rect {
+            vec![kinora_core::SubtitleRect {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+                rgba: vec![255; 4],
+            }]
+        } else {
+            vec![]
+        };
         kinora_core::SubtitleEvent {
             start,
             end: Micros::MAX,
-            payload: kinora_core::SubtitlePayload::Bitmap { rects, canvas_w: 1920, canvas_h: 1080 },
+            payload: kinora_core::SubtitlePayload::Bitmap {
+                rects,
+                canvas_w: 1920,
+                canvas_h: 1080,
+            },
         }
     }
 
     #[test]
     fn embedded_text_and_generation_reset() {
-        let mut subs = Subs { selection: Selection::Embedded(2), ..Subs::default() };
-        subs.absorb(SubBatch { generation: 1, header: Some(String::new()), events: vec![text_event(1_000_000, 2_000_000, "hi")] });
+        let mut subs = Subs {
+            selection: Selection::Embedded(2),
+            ..Subs::default()
+        };
+        subs.absorb(SubBatch {
+            generation: 1,
+            header: Some(String::new()),
+            events: vec![text_event(1_000_000, 2_000_000, "hi")],
+        });
         assert!(subs.refresh(1_500_000));
         assert_eq!(shown(&subs), ["hi"]);
         assert!(subs.refresh(2_000_000));
-        subs.absorb(SubBatch { generation: 2, header: None, events: vec![] });
-        assert!(subs.embedded.is_empty(), "a seek or track switch drops buffered cues");
+        subs.absorb(SubBatch {
+            generation: 2,
+            header: None,
+            events: vec![],
+        });
+        assert!(
+            subs.embedded.is_empty(),
+            "a seek or track switch drops buffered cues"
+        );
     }
 
     #[test]
     fn embedded_bitmaps_replace_each_other_and_clear() {
-        let mut subs = Subs { selection: Selection::Embedded(2), ..Subs::default() };
+        let mut subs = Subs {
+            selection: Selection::Embedded(2),
+            ..Subs::default()
+        };
         subs.absorb(SubBatch {
             generation: 1,
             header: None,
-            events: vec![bitmap_event(1_000_000, true), bitmap_event(3_000_000, false), bitmap_event(5_000_000, true)],
+            events: vec![
+                bitmap_event(1_000_000, true),
+                bitmap_event(3_000_000, false),
+                bitmap_event(5_000_000, true),
+            ],
         });
         assert!(!subs.refresh(500_000));
         assert!(subs.refresh(2_000_000));
@@ -1173,7 +1448,11 @@ mod tests {
     #[test]
     fn events_are_ignored_unless_an_embedded_track_is_selected() {
         let mut subs = Subs::default();
-        subs.absorb(SubBatch { generation: 1, header: None, events: vec![text_event(0, 1_000_000, "x")] });
+        subs.absorb(SubBatch {
+            generation: 1,
+            header: None,
+            events: vec![text_event(0, 1_000_000, "x")],
+        });
         assert!(subs.embedded.is_empty());
     }
 

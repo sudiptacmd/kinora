@@ -79,20 +79,29 @@ icons! {
 }
 
 fn handle(cache: &OnceLock<svg::Handle>, source: &'static [u8]) -> svg::Handle {
-    cache.get_or_init(|| svg::Handle::from_memory(source)).clone()
+    cache
+        .get_or_init(|| svg::Handle::from_memory(source))
+        .clone()
 }
 
 pub fn mark<'a>(size: f32, color: Color) -> Svg<'a> {
     static MARK: OnceLock<svg::Handle> = OnceLock::new();
-    tinted(handle(&MARK, include_bytes!("../assets/logo.svg")), size, color)
+    tinted(
+        handle(&MARK, include_bytes!("../assets/logo.svg")),
+        size,
+        color,
+    )
 }
 
 pub fn layout_preview<'a>() -> Svg<'a> {
     static PREVIEW: OnceLock<svg::Handle> = OnceLock::new();
-    svg(handle(&PREVIEW, include_bytes!("../assets/layout-preview.svg")))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .content_fit(iced::ContentFit::Cover)
+    svg(handle(
+        &PREVIEW,
+        include_bytes!("../assets/layout-preview.svg"),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .content_fit(iced::ContentFit::Cover)
 }
 
 pub fn pip_scrim<'a>(color: Color) -> Svg<'a> {

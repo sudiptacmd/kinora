@@ -11,8 +11,11 @@ const SCHEMES: &[&str] = &["http", "https", "rtsp", "rtmp", "rtmps", "srt"];
 
 fn scheme_of(text: &str) -> Option<(String, &str)> {
     let (scheme, rest) = text.split_once("://")?;
-    (!scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-        .then(|| (scheme.to_ascii_lowercase(), rest))
+    (!scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+    .then(|| (scheme.to_ascii_lowercase(), rest))
 }
 
 /// Validates user input and returns the normalised URL.
@@ -48,15 +51,23 @@ pub fn is_url(path: &Path) -> bool {
 
 /// Anything of the form `scheme://...`, supported or not (local paths never look like this).
 pub fn looks_like_uri(path: &Path) -> bool {
-    path.to_str().is_some_and(|s| scheme_of(s).is_some_and(|(scheme, _)| scheme.len() > 1))
+    path.to_str()
+        .is_some_and(|s| scheme_of(s).is_some_and(|(scheme, _)| scheme.len() > 1))
 }
 
 /// Short human title: `host/last-segment`.
 pub fn display_title(url: &str) -> String {
-    let Some((_, rest)) = scheme_of(url) else { return url.to_owned() };
+    let Some((_, rest)) = scheme_of(url) else {
+        return url.to_owned();
+    };
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let mut parts = rest.split('/').filter(|p| !p.is_empty());
-    let host = parts.next().unwrap_or_default().rsplit('@').next().unwrap_or_default();
+    let host = parts
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default();
     match parts.next_back() {
         Some(last) => format!("{host}/{last}"),
         None => host.to_owned(),
@@ -69,7 +80,13 @@ mod tests {
 
     #[test]
     fn accepts_streaming_schemes() {
-        for url in ["http://a.b/c.m3u8", "HTTPS://host/x.mpd?t=1", "rtsp://10.0.0.1:554/live", "rtmp://h/app/key", "srt://h:9000"] {
+        for url in [
+            "http://a.b/c.m3u8",
+            "HTTPS://host/x.mpd?t=1",
+            "rtsp://10.0.0.1:554/live",
+            "rtmp://h/app/key",
+            "srt://h:9000",
+        ] {
             assert!(validate(url).is_ok(), "{url}");
         }
         assert_eq!(validate("  HTTPS://Host/x  ").unwrap(), "https://Host/x");
@@ -77,8 +94,21 @@ mod tests {
 
     #[test]
     fn rejects_everything_else() {
-        for url in ["", "   ", "file:///etc/passwd", "ftp://h/x", "concat:a|b", "pipe:0", "javascript://x", "http://", "https:///x",
-            "http://a b", "http://a/\u{7}", "movie.mp4", "udp://1.2.3.4:5"] {
+        for url in [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "ftp://h/x",
+            "concat:a|b",
+            "pipe:0",
+            "javascript://x",
+            "http://",
+            "https:///x",
+            "http://a b",
+            "http://a/\u{7}",
+            "movie.mp4",
+            "udp://1.2.3.4:5",
+        ] {
             assert!(validate(url).is_err(), "{url}");
         }
         assert!(validate(&format!("http://a/{}", "x".repeat(MAX_URL_LEN))).is_err());
@@ -86,7 +116,10 @@ mod tests {
 
     #[test]
     fn titles_and_paths() {
-        assert_eq!(display_title("https://user@cdn.example.com/a/b/stream.m3u8?x=1"), "cdn.example.com/stream.m3u8");
+        assert_eq!(
+            display_title("https://user@cdn.example.com/a/b/stream.m3u8?x=1"),
+            "cdn.example.com/stream.m3u8"
+        );
         assert_eq!(display_title("rtsp://cam.local"), "cam.local");
         assert!(is_url(Path::new("https://a/b")));
         assert!(!is_url(Path::new("/home/a/b.mp4")));

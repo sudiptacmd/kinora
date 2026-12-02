@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use kinora_subtitle::Error;
 use kinora_subtitle::online::{
-    OpenSubtitles, Query, Quota, RankPrefs, SubDl, SubtitleProvider, SubtitleResult, moviehash, parse_release_name, rank,
+    OpenSubtitles, Query, Quota, RankPrefs, SubDl, SubtitleProvider, SubtitleResult, moviehash,
+    parse_release_name, rank,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -59,15 +60,22 @@ pub fn provider_title(name: &str) -> &str {
 
 /// Remove API keys from text that may be shown or logged.
 pub fn redact(text: &str, keys: &Keys) -> String {
-    keys.all().iter().filter(|k| k.len() >= 4).fold(text.to_owned(), |text, key| text.replace(key, "***"))
+    keys.all()
+        .iter()
+        .filter(|k| k.len() >= 4)
+        .fold(text.to_owned(), |text, key| text.replace(key, "***"))
 }
 
 pub fn friendly_error(provider: &str, error: &Error, keys: &Keys) -> String {
     let name = provider_title(provider);
     let text = match error {
         Error::Auth(_) => format!("{name} rejected the API key. Check it in Settings, Subtitles."),
-        Error::RateLimited { retry_after_secs: Some(s) } => format!("{name} is rate limiting requests. Try again in {s} s."),
-        Error::RateLimited { .. } => format!("{name} is rate limiting requests. Try again shortly."),
+        Error::RateLimited {
+            retry_after_secs: Some(s),
+        } => format!("{name} is rate limiting requests. Try again in {s} s."),
+        Error::RateLimited { .. } => {
+            format!("{name} is rate limiting requests. Try again shortly.")
+        }
         Error::QuotaExceeded(_) => format!("{name} download quota reached. It resets daily."),
         Error::Http(message) => format!("Could not reach {name}. {message}"),
         Error::InvalidQuery(why) => format!("{name}: {why}."),
@@ -109,7 +117,9 @@ pub fn run_search(params: &SearchParams) -> SearchOutcome {
     };
     let providers = providers(&params.keys);
     if providers.is_empty() {
-        outcome.errors.push("Add an OpenSubtitles or SubDL API key in Settings, Subtitles.".into());
+        outcome
+            .errors
+            .push("Add an OpenSubtitles or SubDL API key in Settings, Subtitles.".into());
         return outcome;
     }
     for provider in &providers {
@@ -126,16 +136,29 @@ pub fn run_search(params: &SearchParams) -> SearchOutcome {
         }
     }
     let mut languages = vec![params.language.clone()];
-    languages.extend(params.preferred.iter().filter(|l| **l != params.language).cloned());
+    languages.extend(
+        params
+            .preferred
+            .iter()
+            .filter(|l| **l != params.language)
+            .cloned(),
+    );
     outcome.results = rank(
         std::mem::take(&mut outcome.results),
-        &RankPrefs { languages, release_name: (!file_name.is_empty()).then_some(file_name) },
+        &RankPrefs {
+            languages,
+            release_name: (!file_name.is_empty()).then_some(file_name),
+        },
     );
     outcome
 }
 
 /// Blocking: download one result and store it. Run on a worker thread.
-pub fn run_download(result: &SubtitleResult, video: Option<&Path>, keys: &Keys) -> Result<Downloaded, String> {
+pub fn run_download(
+    result: &SubtitleResult,
+    video: Option<&Path>,
+    keys: &Keys,
+) -> Result<Downloaded, String> {
     let providers = providers(keys);
     let provider = providers
         .iter()
@@ -143,17 +166,25 @@ pub fn run_download(result: &SubtitleResult, video: Option<&Path>, keys: &Keys) 
         .ok_or_else(|| format!("No API key for {}.", provider_title(&result.provider)))?;
     let bytes = provider.download(result).map_err(|error| {
         let line = friendly_error(provider.name(), &error, keys);
-        tracing::warn!(provider = provider.name(), "subtitle download failed: {line}");
+        tracing::warn!(
+            provider = provider.name(),
+            "subtitle download failed: {line}"
+        );
         line
     })?;
-    let language = if result.language.is_empty() { "und".to_owned() } else { result.language.to_ascii_lowercase() };
+    let language = if result.language.is_empty() {
+        "und".to_owned()
+    } else {
+        result.language.to_ascii_lowercase()
+    };
     let ext = Path::new(&result.file_name)
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .filter(|e| matches!(e.as_str(), "srt" | "ass" | "ssa" | "vtt"))
         .unwrap_or_else(|| "srt".into());
-    let (path, in_cache) = save_subtitle(video, &language, &ext, &bytes).map_err(|e| format!("Could not save the subtitle. {e}"))?;
+    let (path, in_cache) = save_subtitle(video, &language, &ext, &bytes)
+        .map_err(|e| format!("Could not save the subtitle. {e}"))?;
     Ok(Downloaded {
         path,
         language,
@@ -188,11 +219,20 @@ pub fn unique_name(dir: &Path, stem: &str, language: &str, ext: &str) -> PathBuf
         .unwrap_or(first)
 }
 
-fn save_subtitle(video: Option<&Path>, language: &str, ext: &str, bytes: &[u8]) -> std::io::Result<(PathBuf, bool)> {
-    let stem = video
-        .and_then(|p| p.file_stem())
-        .map_or_else(|| "subtitle".to_owned(), |s| s.to_string_lossy().into_owned());
-    if let Some(dir) = video.and_then(Path::parent).filter(|d| !d.as_os_str().is_empty()) {
+fn save_subtitle(
+    video: Option<&Path>,
+    language: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<(PathBuf, bool)> {
+    let stem = video.and_then(|p| p.file_stem()).map_or_else(
+        || "subtitle".to_owned(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    if let Some(dir) = video
+        .and_then(Path::parent)
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         let target = unique_name(dir, &stem, language, ext);
         if std::fs::write(&target, bytes).is_ok() {
             return Ok((target, false));
@@ -219,7 +259,10 @@ mod tests {
     use super::*;
 
     fn keys() -> Keys {
-        Keys { opensubtitles: "abcd1234".into(), subdl: "secret-key-xyz".into() }
+        Keys {
+            opensubtitles: "abcd1234".into(),
+            subdl: "secret-key-xyz".into(),
+        }
     }
 
     #[test]
@@ -235,9 +278,22 @@ mod tests {
 
     #[test]
     fn auth_and_quota_errors_are_readable() {
-        assert!(friendly_error("opensubtitles", &Error::Auth("x".into()), &keys()).contains("API key"));
-        assert!(friendly_error("opensubtitles", &Error::RateLimited { retry_after_secs: Some(9) }, &keys()).contains("9 s"));
-        assert!(friendly_error("subdl", &Error::QuotaExceeded("x".into()), &keys()).contains("quota"));
+        assert!(
+            friendly_error("opensubtitles", &Error::Auth("x".into()), &keys()).contains("API key")
+        );
+        assert!(
+            friendly_error(
+                "opensubtitles",
+                &Error::RateLimited {
+                    retry_after_secs: Some(9)
+                },
+                &keys()
+            )
+            .contains("9 s")
+        );
+        assert!(
+            friendly_error("subdl", &Error::QuotaExceeded("x".into()), &keys()).contains("quota")
+        );
     }
 
     #[test]
@@ -270,8 +326,15 @@ mod tests {
 
     #[test]
     fn quota_text() {
-        let q = Quota { remaining: Some(17), limit: Some(20), reset_secs: None };
-        assert_eq!(quota_line("opensubtitles", &q).as_deref(), Some("OpenSubtitles: 17 of 20 left"));
+        let q = Quota {
+            remaining: Some(17),
+            limit: Some(20),
+            reset_secs: None,
+        };
+        assert_eq!(
+            quota_line("opensubtitles", &q).as_deref(),
+            Some("OpenSubtitles: 17 of 20 left")
+        );
         assert_eq!(quota_line("subdl", &Quota::default()), None);
     }
 }

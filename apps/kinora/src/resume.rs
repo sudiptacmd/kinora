@@ -22,7 +22,10 @@ pub const END_FRACTION: f64 = 0.95;
 /// The position worth saving for a file at `position` of `duration`, or `None` when the entry should
 /// be dropped (short file, just started, or practically finished).
 pub fn storable(position: Micros, duration: Micros) -> Option<Micros> {
-    if duration < MIN_DURATION || position < MIN_POSITION || position as f64 > duration as f64 * END_FRACTION {
+    if duration < MIN_DURATION
+        || position < MIN_POSITION
+        || position as f64 > duration as f64 * END_FRACTION
+    {
         None
     } else {
         Some(position)
@@ -74,12 +77,23 @@ impl ResumeStore {
 
     /// Records `pos` for `key` (moving it to the front). Returns whether anything meaningful changed.
     pub fn set(&mut self, key: &str, pos: Micros, dur: Micros) -> bool {
-        let changed = self.entries.iter().find(|e| e.key == key).is_none_or(|e| (e.pos - pos).abs() >= 1_000_000);
+        let changed = self
+            .entries
+            .iter()
+            .find(|e| e.key == key)
+            .is_none_or(|e| (e.pos - pos).abs() >= 1_000_000);
         if !changed {
             return false;
         }
         self.entries.retain(|e| e.key != key);
-        self.entries.insert(0, Entry { key: key.to_owned(), pos, dur });
+        self.entries.insert(
+            0,
+            Entry {
+                key: key.to_owned(),
+                pos,
+                dur,
+            },
+        );
         self.entries.truncate(MAX_ENTRIES);
         true
     }
@@ -100,17 +114,25 @@ impl ResumeStore {
 
     pub fn from_toml(text: &str) -> Self {
         let mut file: FileFormat = toml::from_str(text).unwrap_or_default();
-        file.entry.retain(|e| !e.key.is_empty() && e.key.len() <= 64 && e.pos > 0);
+        file.entry
+            .retain(|e| !e.key.is_empty() && e.key.len() <= 64 && e.pos > 0);
         file.entry.truncate(MAX_ENTRIES);
-        Self { entries: file.entry }
+        Self {
+            entries: file.entry,
+        }
     }
 
     pub fn to_toml(&self) -> String {
-        toml::to_string(&FileFormat { entry: self.entries.clone() }).unwrap_or_default()
+        toml::to_string(&FileFormat {
+            entry: self.entries.clone(),
+        })
+        .unwrap_or_default()
     }
 
     pub fn load(dir: &Path) -> Self {
-        std::fs::read_to_string(dir.join(FILE_NAME)).map(|s| Self::from_toml(&s)).unwrap_or_default()
+        std::fs::read_to_string(dir.join(FILE_NAME))
+            .map(|s| Self::from_toml(&s))
+            .unwrap_or_default()
     }
 }
 
@@ -134,10 +156,16 @@ pub fn save_atomic(dir: &Path, store: &ResumeStore, version: u64) {
 /// Writes `bytes` to a temp file next to `path`, then renames it over `path`.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut tmp = PathBuf::from(path);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     tmp.set_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = std::fs::File::create(&tmp)?;
@@ -200,10 +228,16 @@ mod tests {
     fn update_applies_rules_and_dedups_small_changes() {
         let mut store = ResumeStore::default();
         assert!(store.update("a", 30 * MIN, 60 * MIN));
-        assert!(!store.update("a", 30 * MIN + 500_000, 60 * MIN), "sub-second change is not a write");
+        assert!(
+            !store.update("a", 30 * MIN + 500_000, 60 * MIN),
+            "sub-second change is not a write"
+        );
         assert!(store.update("a", 40 * MIN, 60 * MIN));
         assert_eq!(store.get("a"), Some(40 * MIN));
-        assert!(store.update("a", 59 * MIN, 60 * MIN), "finished -> entry removed");
+        assert!(
+            store.update("a", 59 * MIN, 60 * MIN),
+            "finished -> entry removed"
+        );
         assert_eq!(store.get("a"), None);
         assert!(!store.update("a", 1_000_000, 60 * MIN));
     }
@@ -216,7 +250,10 @@ mod tests {
         let again = ResumeStore::from_toml(&store.to_toml());
         assert_eq!(again.entries, store.entries);
         assert_eq!(ResumeStore::from_toml("not toml {{{").len(), 0);
-        assert_eq!(ResumeStore::from_toml("[[entry]]\nkey = \"\"\npos = 5\ndur = 5\n").len(), 0);
+        assert_eq!(
+            ResumeStore::from_toml("[[entry]]\nkey = \"\"\npos = 5\ndur = 5\n").len(),
+            0
+        );
     }
 
     #[test]
@@ -233,7 +270,10 @@ mod tests {
         let loaded = ResumeStore::load(&dir);
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded.get("two"), Some(25 * MIN));
-        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(files, [std::ffi::OsString::from("resume.toml")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

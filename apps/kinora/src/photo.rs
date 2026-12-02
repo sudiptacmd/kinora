@@ -4,11 +4,15 @@
 //! (EXIF preview -> display-size decode -> full decode) never changes what is on screen.
 
 use iced::advanced::{
-    Clipboard, Layout, Shell, Widget, image, layout, mouse::click, renderer,
+    Clipboard, Layout, Shell, Widget, image, layout,
+    mouse::click,
+    renderer,
     widget::{Tree, tree},
 };
 use iced::widget::image::Handle;
-use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, window};
+use iced::{
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, window,
+};
 
 mod anim;
 mod clip;
@@ -43,7 +47,12 @@ pub struct ViewState {
 
 impl Default for ViewState {
     fn default() -> Self {
-        Self { mode: Mode::Fit, epoch: 0, turns: 0, shown: 1.0 }
+        Self {
+            mode: Mode::Fit,
+            epoch: 0,
+            turns: 0,
+            shown: 1.0,
+        }
     }
 }
 
@@ -72,7 +81,9 @@ impl ViewState {
     }
 
     pub fn zoom_step(&mut self, factor: f32) {
-        self.set(Mode::Custom((self.shown * factor).clamp(MIN_SCALE, MAX_SCALE)));
+        self.set(Mode::Custom(
+            (self.shown * factor).clamp(MIN_SCALE, MAX_SCALE),
+        ));
     }
 
     /// Label for the header zoom button, e.g. `Fit · 17%`.
@@ -92,7 +103,11 @@ const MAX_SCALE: f32 = 48.0;
 
 fn rotated(pixels: (u32, u32), turns: u8) -> Size {
     let (w, h) = (pixels.0.max(1) as f32, pixels.1.max(1) as f32);
-    if turns.is_multiple_of(2) { Size::new(w, h) } else { Size::new(h, w) }
+    if turns.is_multiple_of(2) {
+        Size::new(w, h)
+    } else {
+        Size::new(h, w)
+    }
 }
 
 /// Scale that makes the whole (rotated) photo fit `bounds`, without the 1:1 cap.
@@ -132,38 +147,63 @@ struct Pan {
 
 impl Photo<'_> {
     fn scale(&self, pan: &Pan, bounds: Size) -> f32 {
-        pan.custom.unwrap_or_else(|| scale_for(self.view.mode, self.pixels, self.view.turns, bounds))
+        pan.custom
+            .unwrap_or_else(|| scale_for(self.view.mode, self.pixels, self.view.turns, bounds))
     }
 
     fn limit(&self, scale: f32, bounds: Size) -> Vector {
         let s = rotated(self.pixels, self.view.turns);
-        Vector::new((s.width * scale - bounds.width).max(0.0) / 2.0, (s.height * scale - bounds.height).max(0.0) / 2.0)
+        Vector::new(
+            (s.width * scale - bounds.width).max(0.0) / 2.0,
+            (s.height * scale - bounds.height).max(0.0) / 2.0,
+        )
     }
 
     fn sync(&self, pan: &mut Pan) {
         if pan.epoch != self.view.epoch {
-            *pan = Pan { epoch: self.view.epoch, reported: pan.reported, last_click: pan.last_click, ..Pan::default() };
+            *pan = Pan {
+                epoch: self.view.epoch,
+                reported: pan.reported,
+                last_click: pan.last_click,
+                ..Pan::default()
+            };
         }
     }
 }
 
 impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
-    fn tag(&self) -> tree::Tag { tree::Tag::of::<Pan>() }
-    fn state(&self) -> tree::State { tree::State::new(Pan { epoch: self.view.epoch, ..Pan::default() }) }
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Pan>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Pan {
+            epoch: self.view.epoch,
+            ..Pan::default()
+        })
+    }
 
     fn diff(&self, tree: &mut Tree) {
         self.sync(tree.state.downcast_mut::<Pan>());
     }
 
-    fn size(&self) -> Size<Length> { Size::new(Length::Fill, Length::Fill) }
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
         layout::Node::new(limits.resolve(Length::Fill, Length::Fill, Size::ZERO))
     }
 
     fn update(
-        &mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor,
-        _: &Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, crate::app::Message>, _: &Rectangle,
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, crate::app::Message>,
+        _: &Rectangle,
     ) {
         use crate::app::Message;
         let pan = tree.state.downcast_mut::<Pan>();
@@ -185,7 +225,8 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
                 }
                 .clamp(-4.0, 4.0);
                 let old = self.scale(pan, bounds.size());
-                let lo = (contain(self.pixels, self.view.turns, bounds.size()) * 0.25).max(MIN_SCALE);
+                let lo =
+                    (contain(self.pixels, self.view.turns, bounds.size()) * 0.25).max(MIN_SCALE);
                 let new = (old * 1.2_f32.powf(amount)).clamp(lo.min(old), MAX_SCALE);
                 if let Some(point) = cursor.position() {
                     // Keep the photo point under the cursor fixed.
@@ -193,7 +234,8 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
                     let k = new / old;
                     let next = anchor + (pan.offset - anchor) * k;
                     let max = self.limit(new, bounds.size());
-                    pan.offset = Vector::new(next.x.clamp(-max.x, max.x), next.y.clamp(-max.y, max.y));
+                    pan.offset =
+                        Vector::new(next.x.clamp(-max.x, max.x), next.y.clamp(-max.y, max.y));
                 }
                 pan.custom = Some(new);
                 pan.reported = new;
@@ -201,7 +243,9 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let Some(point) = cursor.position_over(bounds) else { return };
+                let Some(point) = cursor.position_over(bounds) else {
+                    return;
+                };
                 let click = click::Click::new(point, mouse::Button::Left, pan.last_click);
                 pan.last_click = Some(click);
                 if click.kind() == click::Kind::Double {
@@ -229,7 +273,9 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
                 pan.offset = Vector::new(next.x.clamp(-max.x, max.x), next.y.clamp(-max.y, max.y));
                 shell.request_redraw();
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left) | mouse::Event::CursorLeft) => {
+            Event::Mouse(
+                mouse::Event::ButtonReleased(mouse::Button::Left) | mouse::Event::CursorLeft,
+            ) => {
                 if pan.drag_from.take().is_none() {
                     return;
                 }
@@ -240,18 +286,38 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
         shell.capture_event();
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style,
-        layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
         use iced::advanced::{Renderer as _, image::Renderer as _};
 
         let bounds = layout.bounds();
-        let Some(clip) = bounds.intersection(viewport) else { return };
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
         let pan = tree.state.downcast_ref::<Pan>();
-        let scale = if pan.epoch == self.view.epoch { self.scale(pan, bounds.size()) }
-            else { scale_for(self.view.mode, self.pixels, self.view.turns, bounds.size()) };
-        let offset = if pan.epoch == self.view.epoch { pan.offset } else { Vector::ZERO };
+        let scale = if pan.epoch == self.view.epoch {
+            self.scale(pan, bounds.size())
+        } else {
+            scale_for(self.view.mode, self.pixels, self.view.turns, bounds.size())
+        };
+        let offset = if pan.epoch == self.view.epoch {
+            pan.offset
+        } else {
+            Vector::ZERO
+        };
         let max = self.limit(scale, bounds.size());
-        let (width, height) = (self.pixels.0.max(1) as f32 * scale, self.pixels.1.max(1) as f32 * scale);
+        let (width, height) = (
+            self.pixels.0.max(1) as f32 * scale,
+            self.pixels.1.max(1) as f32 * scale,
+        );
         let image_bounds = Rectangle {
             x: bounds.center_x() - width / 2.0 + offset.x.clamp(-max.x, max.x),
             y: bounds.center_y() - height / 2.0 + offset.y.clamp(-max.y, max.y),
@@ -260,25 +326,41 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
         };
         let rotation = f32::from(self.view.turns) * std::f32::consts::FRAC_PI_2;
         // Pixel art / icons stay crisp when magnified a lot.
-        let filter = if scale >= 4.0 { image::FilterMethod::Nearest } else { image::FilterMethod::Linear };
+        let filter = if scale >= 4.0 {
+            image::FilterMethod::Nearest
+        } else {
+            image::FilterMethod::Linear
+        };
         renderer.with_layer(clip, |renderer| {
             renderer.draw_image(
-                image::Image::from(self.handle).rotation(rotation).filter_method(filter),
+                image::Image::from(self.handle)
+                    .rotation(rotation)
+                    .filter_method(filter),
                 image_bounds,
                 clip,
             );
         });
     }
 
-    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle, _: &Renderer)
-        -> mouse::Interaction {
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
         let pan = tree.state.downcast_ref::<Pan>();
         if pan.drag_from.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor.is_over(layout.bounds()) {
             let bounds = layout.bounds().size();
             let max = self.limit(self.scale(pan, bounds), bounds);
-            if max.x > 0.0 || max.y > 0.0 { mouse::Interaction::Grab } else { mouse::Interaction::None }
+            if max.x > 0.0 || max.y > 0.0 {
+                mouse::Interaction::Grab
+            } else {
+                mouse::Interaction::None
+            }
         } else {
             mouse::Interaction::None
         }
@@ -286,7 +368,9 @@ impl Widget<crate::app::Message, Theme, Renderer> for Photo<'_> {
 }
 
 impl<'a> From<Photo<'a>> for Element<'a, crate::app::Message> {
-    fn from(photo: Photo<'a>) -> Self { Self::new(photo) }
+    fn from(photo: Photo<'a>) -> Self {
+        Self::new(photo)
+    }
 }
 
 #[cfg(test)]

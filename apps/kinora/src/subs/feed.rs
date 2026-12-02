@@ -91,7 +91,11 @@ impl SubFeed {
         } else {
             None
         };
-        Some(SubBatch { generation: buf.generation, header, events: buf.events.drain(..).collect() })
+        Some(SubBatch {
+            generation: buf.generation,
+            header,
+            events: buf.events.drain(..).collect(),
+        })
     }
 }
 
@@ -101,7 +105,11 @@ mod tests {
     use kinora_core::SubtitlePayload;
 
     fn event(start: i64) -> SubtitleEvent {
-        SubtitleEvent { start, end: start + 1, payload: SubtitlePayload::Text("x".into(), false) }
+        SubtitleEvent {
+            start,
+            end: start + 1,
+            payload: SubtitlePayload::Text("x".into(), false),
+        }
     }
 
     #[test]

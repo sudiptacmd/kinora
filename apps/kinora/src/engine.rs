@@ -2,17 +2,21 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kinora_audio::{AudioOutput, AudioProducer, PushOutcome, Resampler, StretchFeeder, remap_channels};
+use kinora_audio::{
+    AudioOutput, AudioProducer, PushOutcome, Resampler, StretchFeeder, remap_channels,
+};
 use kinora_core::{
     AudioChunk, Command, Event, MasterClock, MediaInfo, Micros, PlaybackState, SharedAudioParams,
     TrackKind, VideoFrame,
 };
-use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source};
+use kinora_media::{
+    AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source, open_source_reader,
+};
 
 use crate::subs::{SubBatch, SubFeed};
 
@@ -20,6 +24,15 @@ mod tracks;
 
 pub trait Engine: std::fmt::Debug {
     fn open(&mut self, path: &Path);
+    /// Open a media source that is read through `reader` (Watch Together stream mode). `path` is
+    /// only a display name. `cancel` aborts blocked reads and runs when the media is closed or replaced.
+    fn open_reader(
+        &mut self,
+        _path: &Path,
+        _reader: ReaderSource,
+        _cancel: Option<Box<dyn Fn() + Send>>,
+    ) {
+    }
     fn close(&mut self);
     fn command(&mut self, cmd: Command);
     fn position(&self) -> Micros;
@@ -51,12 +64,16 @@ impl std::hash::Hash for Wake {
     }
 }
 
+/// A seekable byte source and its size, used instead of a file path.
+pub type ReaderSource = (Box<dyn kinora_media::ReadSeek + Send>, Option<u64>);
+
 enum Request {
     Open {
         session: u64,
         revision: u64,
         path: PathBuf,
         interrupt: InterruptHandle,
+        reader: Option<ReaderSource>,
     },
     Close,
     Control {
@@ -120,6 +137,15 @@ pub struct RealEngine {
     revision: u64,
     local_events: Vec<Event>,
     open_interrupt: InterruptHandle,
+    reader_cancel: Option<CancelHook>,
+}
+
+struct CancelHook(Box<dyn Fn() + Send>);
+
+impl std::fmt::Debug for CancelHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancelHook")
+    }
 }
 
 impl RealEngine {
@@ -139,6 +165,13 @@ impl RealEngine {
             revision: 0,
             local_events: Vec::new(),
             open_interrupt: InterruptHandle::new(),
+            reader_cancel: None,
+        }
+    }
+
+    fn cancel_reader(&mut self) {
+        if let Some(CancelHook(cancel)) = self.reader_cancel.take() {
+            cancel();
         }
     }
 
@@ -186,8 +219,15 @@ impl RealEngine {
     }
 }
 
-impl Engine for RealEngine {
-    fn open(&mut self, path: &Path) {
+impl RealEngine {
+    fn open_with(
+        &mut self,
+        path: &Path,
+        reader: Option<ReaderSource>,
+        cancel: Option<Box<dyn Fn() + Send>>,
+    ) {
+        self.cancel_reader();
+        self.reader_cancel = cancel.map(CancelHook);
         self.open_interrupt.interrupt();
         self.open_interrupt = InterruptHandle::new();
         self.session += 1;
@@ -199,11 +239,28 @@ impl Engine for RealEngine {
             revision: self.revision,
             path: path.to_owned(),
             interrupt: self.open_interrupt.clone(),
+            reader,
         });
+    }
+}
+
+impl Engine for RealEngine {
+    fn open(&mut self, path: &Path) {
+        self.open_with(path, None, None);
+    }
+
+    fn open_reader(
+        &mut self,
+        path: &Path,
+        reader: ReaderSource,
+        cancel: Option<Box<dyn Fn() + Send>>,
+    ) {
+        self.open_with(path, Some(reader), cancel);
     }
 
     fn close(&mut self) {
         self.open_interrupt.interrupt();
+        self.cancel_reader();
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
@@ -295,7 +352,11 @@ impl Worker {
                 || self.session.as_ref().is_some_and(|session| session.preview);
             let request = if poll {
                 requests.recv_timeout(Duration::from_millis(4))
-            } else if self.session.as_ref().is_some_and(|session| session.isolated) {
+            } else if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.isolated)
+            {
                 // The child may exit even while paused or after the last frame was delivered.
                 requests.recv_timeout(Duration::from_millis(100))
             } else {
@@ -307,7 +368,8 @@ impl Worker {
                     revision,
                     path,
                     interrupt,
-                }) => self.open(session, revision, &path, interrupt),
+                    reader,
+                }) => self.open(session, revision, &path, interrupt, reader),
                 Ok(Request::Close) => self.reset(),
                 Ok(Request::Control { revision, command }) => self.control(revision, command),
                 Err(RecvTimeoutError::Timeout) if poll => self.update(),
@@ -351,13 +413,20 @@ impl Worker {
         self.state = PlaybackState::Idle;
     }
 
-    fn open(&mut self, id: u64, revision: u64, path: &Path, interrupt: InterruptHandle) {
+    fn open(
+        &mut self,
+        id: u64,
+        revision: u64,
+        path: &Path,
+        interrupt: InterruptHandle,
+        reader: Option<ReaderSource>,
+    ) {
         self.reset();
         self.session_id = id;
         self.revision = revision;
         self.set_state(PlaybackState::Loading);
         self.clock.set_rate(self.params.rate());
-        match Session::open(path, &self.params, &self.clock, interrupt) {
+        match Session::open(path, reader, &self.params, &self.clock, interrupt) {
             Ok((session, info, warning)) => {
                 tracing::info!(path = %path.display(), "media opened");
                 self.session = Some(session);
@@ -483,12 +552,18 @@ impl Worker {
     /// Pauses and moves exactly one frame: forward takes the next decoded frame, backward asks the
     /// pipeline for the frame before the current one (keyframe seek, decode forward, hold).
     fn frame_step(&mut self, forward: bool) {
-        if !self.session.as_ref().is_some_and(|s| s.pipeline.has_video()) {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.pipeline.has_video())
+        {
             return;
         }
         self.pause();
         let clock_now = self.clock.now();
-        let Some(s) = self.session.as_mut() else { return };
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
         if forward {
             match s.step_forward() {
                 Ok(Some(frame)) => {
@@ -609,6 +684,7 @@ struct SessionUpdate {
 impl Session {
     fn open(
         path: &Path,
+        reader: Option<ReaderSource>,
         params: &Arc<SharedAudioParams>,
         clock: &Arc<MasterClock>,
         interrupt: InterruptHandle,
@@ -629,25 +705,37 @@ impl Session {
         };
         let mut target = AudioTarget::default();
         #[cfg(feature = "ffmpeg")]
-        let isolated = kinora_media::remote::enabled()
-            && matches!(kinora_media::classify_uri(&uri), kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. });
+        let isolated = reader.is_none()
+            && kinora_media::remote::enabled()
+            && matches!(
+                kinora_media::classify_uri(&uri),
+                kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. }
+            );
         #[cfg(not(feature = "ffmpeg"))]
         let isolated = false;
-        #[cfg(feature = "ffmpeg")]
-        let source = if isolated {
-            use kinora_media::remote::SandboxedSource;
-            let source = if uri.contains("://") {
-                SandboxedSource::open(&uri, interrupt)
-            } else {
-                SandboxedSource::open_file(path, interrupt)
-            };
-            source.map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>)
+        // Together streams come from an in-memory reader and are decoded in-process.
+        let source = if let Some((reader, size)) = reader {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            open_source_reader(reader, name.as_deref(), size).map_err(|err| err.to_string())?
         } else {
-            open_source(&uri, target)
+            #[cfg(feature = "ffmpeg")]
+            let source = if isolated {
+                use kinora_media::remote::SandboxedSource;
+                let source = if uri.contains("://") {
+                    SandboxedSource::open(&uri, interrupt)
+                } else {
+                    SandboxedSource::open_file(path, interrupt)
+                };
+                source.map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>)
+            } else {
+                open_source(&uri, target)
+            };
+            #[cfg(not(feature = "ffmpeg"))]
+            let source = open_source(&uri, target);
+            source.map_err(|err| err.to_string())?
         };
-        #[cfg(not(feature = "ffmpeg"))]
-        let source = open_source(&uri, target);
-        let source = source.map_err(|err| err.to_string())?;
         let mut warning = None;
         let audio = if source
             .info()
@@ -678,7 +766,8 @@ impl Session {
             queues.video_packets = 2;
             queues.audio_packets = 4;
         }
-        let pipeline = Pipeline::start_with(source, target, queues).map_err(|err| err.to_string())?;
+        let pipeline =
+            Pipeline::start_with(source, target, queues).map_err(|err| err.to_string())?;
         if !pipeline.has_video() && !pipeline.has_audio() {
             return Err("This file contains no playable audio or video.".into());
         }
@@ -889,7 +978,10 @@ impl AudioFeed {
     }
 
     fn is_empty(&self) -> bool {
-        self.finished && self.pending.is_empty() && self.resampler.is_none() && self.feeder.is_idle()
+        self.finished
+            && self.pending.is_empty()
+            && self.resampler.is_none()
+            && self.feeder.is_idle()
     }
 
     fn feed(&mut self, pipeline: &Pipeline, eof: bool) -> Result<(), String> {
@@ -925,7 +1017,11 @@ impl AudioFeed {
     fn convert(&mut self, chunk: AudioChunk) -> Result<(), String> {
         let channels = self.feeder.channels();
         let device_rate = self.feeder.sample_rate();
-        if self.resampler.as_ref().is_some_and(|resampler| resampler.in_rate() != chunk.sample_rate) {
+        if self
+            .resampler
+            .as_ref()
+            .is_some_and(|resampler| resampler.in_rate() != chunk.sample_rate)
+        {
             self.finish_resampler()?;
         }
         let samples = if chunk.channels == channels {
@@ -939,13 +1035,16 @@ impl AudioFeed {
             self.queue(chunk.pts, samples);
         } else {
             if self.resampler.is_none() {
-                let resampler = Resampler::new(chunk.sample_rate, device_rate, channels).map_err(|err| err.to_string())?;
+                let resampler = Resampler::new(chunk.sample_rate, device_rate, channels)
+                    .map_err(|err| err.to_string())?;
                 self.resampler = Some(resampler);
                 self.next_pts = Some(chunk.pts);
             }
             if let Some(resampler) = &mut self.resampler {
                 let mut converted = Vec::new();
-                resampler.process(&samples, &mut converted).map_err(|err| err.to_string())?;
+                resampler
+                    .process(&samples, &mut converted)
+                    .map_err(|err| err.to_string())?;
                 self.queue(self.next_pts.unwrap_or(chunk.pts), converted);
             }
         }
@@ -955,7 +1054,9 @@ impl AudioFeed {
     fn finish_resampler(&mut self) -> Result<(), String> {
         if let Some(mut resampler) = self.resampler.take() {
             let mut converted = Vec::new();
-            resampler.finish(&mut converted).map_err(|err| err.to_string())?;
+            resampler
+                .finish(&mut converted)
+                .map_err(|err| err.to_string())?;
             self.queue(self.next_pts.unwrap_or(0), converted);
             self.next_pts = None;
         }
@@ -969,7 +1070,12 @@ impl AudioFeed {
         let duration = (frames as f64 * 1_000_000.0 / f64::from(sample_rate)).round() as Micros;
         self.next_pts = Some(pts.saturating_add(duration));
         if !samples.is_empty() {
-            self.pending.push_back(AudioChunk { pts, sample_rate, channels, samples });
+            self.pending.push_back(AudioChunk {
+                pts,
+                sample_rate,
+                channels,
+                samples,
+            });
         }
     }
 }
@@ -1008,15 +1114,28 @@ mod tests {
         wait_for_event(&mut engine, |event| matches!(event, Event::Opened(_)));
 
         let target = 1_015_000;
-        engine.command(Command::Seek { to: target, exact: true });
-        let frame = wait_for(|| engine.frames().snapshot().1.filter(|frame| frame.pts >= target));
+        engine.command(Command::Seek {
+            to: target,
+            exact: true,
+        });
+        let frame = wait_for(|| {
+            engine
+                .frames()
+                .snapshot()
+                .1
+                .filter(|frame| frame.pts >= target)
+        });
         assert!((target..target + 34_000).contains(&frame.pts));
         assert_eq!(engine.position(), frame.pts);
 
         engine.command(Command::Play);
-        wait_for_event(&mut engine, |event| *event == Event::StateChanged(PlaybackState::Playing));
+        wait_for_event(&mut engine, |event| {
+            *event == Event::StateChanged(PlaybackState::Playing)
+        });
         engine.command(Command::Pause);
-        wait_for_event(&mut engine, |event| *event == Event::StateChanged(PlaybackState::Paused));
+        wait_for_event(&mut engine, |event| {
+            *event == Event::StateChanged(PlaybackState::Paused)
+        });
         engine.command(Command::SetRate(2.0));
         engine.command(Command::Stop);
         wait_for_event(&mut engine, |event| *event == Event::Position(0));

@@ -33,9 +33,15 @@ struct State {
 }
 
 impl Focusable for State {
-    fn is_focused(&self) -> bool { self.focused }
-    fn focus(&mut self) { self.focused = true; }
-    fn unfocus(&mut self) { self.focused = false; }
+    fn is_focused(&self) -> bool {
+        self.focused
+    }
+    fn focus(&mut self) {
+        self.focused = true;
+    }
+    fn unfocus(&mut self) {
+        self.focused = false;
+    }
 }
 
 fn fraction(bounds: Rectangle, x: f32) -> f32 {
@@ -43,11 +49,18 @@ fn fraction(bounds: Rectangle, x: f32) -> f32 {
 }
 
 impl Widget<Message, Theme, Renderer> for Seek<'_> {
-    fn tag(&self) -> tree::Tag { tree::Tag::of::<State>() }
-    fn state(&self) -> tree::State { tree::State::new(State::default()) }
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(if self.mini { 18.0 } else { 16.0 }))
+        Size::new(
+            Length::Fill,
+            Length::Fixed(if self.mini { 18.0 } else { 16.0 }),
+        )
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
@@ -55,7 +68,13 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
         layout::Node::new(limits.resolve(size.width, size.height, Size::ZERO))
     }
 
-    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
         if self.keyboard {
             operation.focusable(None, layout.bounds(), tree.state.downcast_mut::<State>());
         }
@@ -74,7 +93,9 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
-        let hover = cursor.position_over(bounds).map(|point| fraction(bounds, point.x));
+        let hover = cursor
+            .position_over(bounds)
+            .map(|point| fraction(bounds, point.x));
         let message = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(pos) = hover else {
@@ -93,7 +114,8 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
                 Message::SeekDrag(fraction(bounds, position.x))
             }
             Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
-                let over = hover.is_some() && !matches!(event, Event::Mouse(mouse::Event::CursorLeft));
+                let over =
+                    hover.is_some() && !matches!(event, Event::Mouse(mouse::Event::CursorLeft));
                 if !over && !state.hovering {
                     return;
                 }
@@ -104,7 +126,9 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
                 state.dragging = false;
                 state.hovering = hover.is_some();
                 shell.capture_event();
-                let pos = cursor.position().map_or(self.pos, |p| fraction(bounds, p.x));
+                let pos = cursor
+                    .position()
+                    .map_or(self.pos, |p| fraction(bounds, p.x));
                 Message::SeekEnd(pos, hover)
             }
             Event::Keyboard(KeyEvent::KeyPressed { key, modifiers, .. }) if state.focused => {
@@ -124,25 +148,49 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
         shell.publish(message);
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style,
-        layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle) {
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+    ) {
         use iced::advanced::Renderer as _;
 
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<State>();
         let active = cursor.is_over(bounds) || state.dragging;
         let height = if active { 5.0 } else { 3.0 };
-        let y = if self.mini { bounds.y + bounds.height - height } else { bounds.center_y() - height / 2.0 };
+        let y = if self.mini {
+            bounds.y + bounds.height - height
+        } else {
+            bounds.center_y() - height / 2.0
+        };
         let fill = |renderer: &mut Renderer, bounds: Rectangle, color: Color, border: Border| {
-            renderer.fill_quad(renderer::Quad { bounds, border, ..renderer::Quad::default() }, color);
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border,
+                    ..renderer::Quad::default()
+                },
+                color,
+            );
         };
         let played = self.pos.clamp(0.0, 1.0);
         let buffered = self.buffered.clamp(played, 1.0);
         let mut start = 0.0;
         let mut left_gap = 0.0;
         let duration = self.duration.max(1) as f64;
-        let mut boundaries = self.chapters.iter().map(|&start| (start as f64 / duration) as f32)
-            .filter(|&chapter| chapter > 0.0 && chapter < 1.0).chain(std::iter::once(1.0)).peekable();
+        let mut boundaries = self
+            .chapters
+            .iter()
+            .map(|&start| (start as f64 / duration) as f32)
+            .filter(|&chapter| chapter > 0.0 && chapter < 1.0)
+            .chain(std::iter::once(1.0))
+            .peekable();
         while let Some(end) = boundaries.next() {
             let next = *boundaries.peek().unwrap_or(&1.0);
             let right_gap = if end < 1.0 {
@@ -160,7 +208,17 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
                 let x = (a * bounds.width).max(left);
                 let width = (b * bounds.width).min(right) - x;
                 if width > 0.0 {
-                    fill(renderer, Rectangle { x: bounds.x + x, y, width, height }, color, Border::default());
+                    fill(
+                        renderer,
+                        Rectangle {
+                            x: bounds.x + x,
+                            y,
+                            width,
+                            height,
+                        },
+                        color,
+                        Border::default(),
+                    );
                 }
             }
             start = end;
@@ -168,31 +226,91 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
         }
 
         let mark_h = if self.mini { 10.0 } else { 12.0 };
-        let mark_y = if self.mini { bounds.y + bounds.height - mark_h } else { bounds.center_y() - mark_h / 2.0 };
+        let mark_y = if self.mini {
+            bounds.y + bounds.height - mark_h
+        } else {
+            bounds.center_y() - mark_h / 2.0
+        };
         if let [Some(a), Some(b)] = self.markers {
             let (x0, x1) = (bounds.x + a * bounds.width, bounds.x + b * bounds.width);
-            fill(renderer, Rectangle { x: x0, y, width: (x1 - x0).max(0.0), height }, crate::style::alpha(self.t.accent, 0.55), Border::default());
+            fill(
+                renderer,
+                Rectangle {
+                    x: x0,
+                    y,
+                    width: (x1 - x0).max(0.0),
+                    height,
+                },
+                crate::style::alpha(self.t.accent, 0.55),
+                Border::default(),
+            );
         }
         for marker in self.markers.into_iter().flatten() {
-            let x = (bounds.x + marker * bounds.width - 1.0).clamp(bounds.x, bounds.x + bounds.width - 2.0);
-            fill(renderer, Rectangle { x, y: mark_y, width: 2.0, height: mark_h }, self.t.accent, Border::default().rounded(1.0));
+            let x = (bounds.x + marker * bounds.width - 1.0)
+                .clamp(bounds.x, bounds.x + bounds.width - 2.0);
+            fill(
+                renderer,
+                Rectangle {
+                    x,
+                    y: mark_y,
+                    width: 2.0,
+                    height: mark_h,
+                },
+                self.t.accent,
+                Border::default().rounded(1.0),
+            );
         }
         if active {
-            let x = bounds.x + (played * bounds.width).clamp(6.0, (bounds.width - 6.0).max(6.0)) - 6.0;
-            let y = if self.mini { bounds.y + bounds.height - 12.0 } else { bounds.center_y() - 6.0 };
-            fill(renderer, Rectangle { x, y, width: 12.0, height: 12.0 }, self.t.fill, Border::default().rounded(6.0));
+            let x =
+                bounds.x + (played * bounds.width).clamp(6.0, (bounds.width - 6.0).max(6.0)) - 6.0;
+            let y = if self.mini {
+                bounds.y + bounds.height - 12.0
+            } else {
+                bounds.center_y() - 6.0
+            };
+            fill(
+                renderer,
+                Rectangle {
+                    x,
+                    y,
+                    width: 12.0,
+                    height: 12.0,
+                },
+                self.t.fill,
+                Border::default().rounded(6.0),
+            );
         }
         if state.focused && self.keyboard {
-            fill(renderer, bounds, Color::TRANSPARENT, Border::default().color(self.t.focus).width(2.0).rounded(4.0));
+            fill(
+                renderer,
+                bounds,
+                Color::TRANSPARENT,
+                Border::default()
+                    .color(self.t.focus)
+                    .width(2.0)
+                    .rounded(4.0),
+            );
         }
     }
 
-    fn mouse_interaction(&self, _: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle, _: &Renderer)
-        -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) { mouse::Interaction::Pointer } else { mouse::Interaction::None }
+    fn mouse_interaction(
+        &self,
+        _: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
     }
 }
 
 impl<'a> From<Seek<'a>> for Element<'a, Message> {
-    fn from(seek: Seek<'a>) -> Self { Self::new(seek) }
+    fn from(seek: Seek<'a>) -> Self {
+        Self::new(seek)
+    }
 }
