@@ -86,7 +86,10 @@ impl FfmpegSubtitleDecoder {
         // freed yet; the pointer is valid for reads for the duration of this function.
         let s: &ffi::AVSubtitle = unsafe { &*self.sub.as_ptr() };
 
-        let pkt_pts = pkt.pts().or(pkt.dts()).map(|t| to_micros(t, self.time_base));
+        let pkt_pts = pkt
+            .pts()
+            .or(pkt.dts())
+            .map(|t| to_micros(t, self.time_base));
         let base = (s.pts != ffi::AV_NOPTS_VALUE)
             .then_some(s.pts)
             .or(pkt_pts)
@@ -174,7 +177,11 @@ fn extradata_string(params: &codec::Parameters) -> Option<String> {
         }
         std::slice::from_raw_parts(d, n as usize)
     };
-    Some(String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string())
+    Some(
+        String::from_utf8_lossy(bytes)
+            .trim_end_matches('\0')
+            .to_string(),
+    )
 }
 
 /// Expand a PAL8 bitmap rect to RGBA.
@@ -224,10 +231,7 @@ impl SubtitleDecoder for FfmpegSubtitleDecoder {
         let PacketPayload::Ffmpeg(pkt) = packet.payload else {
             return Err(MediaError::Decode("not an FFmpeg packet".into()));
         };
-        let got = self
-            .dec
-            .decode(&pkt, &mut self.sub)
-            .map_err(super::ff)?;
+        let got = self.dec.decode(&pkt, &mut self.sub).map_err(super::ff)?;
         if got {
             self.convert(&pkt, out);
         }

@@ -50,14 +50,21 @@ impl Rgba {
 
     /// Same color with alpha scaled by `k` (0..=1).
     pub fn scale_alpha(self, k: f32) -> Self {
-        Self { a: (self.a as f32 * k.clamp(0.0, 1.0)).round() as u8, ..self }
+        Self {
+            a: (self.a as f32 * k.clamp(0.0, 1.0)).round() as u8,
+            ..self
+        }
     }
 
     /// WCAG relative luminance (alpha ignored).
     pub fn luminance(self) -> f64 {
         fn ch(c: u8) -> f64 {
             let c = c as f64 / 255.0;
-            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         }
         0.2126 * ch(self.r) + 0.7152 * ch(self.g) + 0.0722 * ch(self.b)
     }
@@ -66,7 +73,12 @@ impl Rgba {
     pub fn over(self, bg: Rgba) -> Rgba {
         let a = self.a as f32 / 255.0;
         let mix = |f: u8, b: u8| (f as f32 * a + b as f32 * (1.0 - a)).round() as u8;
-        Rgba { r: mix(self.r, bg.r), g: mix(self.g, bg.g), b: mix(self.b, bg.b), a: 255 }
+        Rgba {
+            r: mix(self.r, bg.r),
+            g: mix(self.g, bg.g),
+            b: mix(self.b, bg.b),
+            a: 255,
+        }
     }
 }
 
@@ -93,7 +105,11 @@ impl fmt::Display for Rgba {
         if self.a == 255 {
             write!(f, "#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
         } else {
-            write!(f, "#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
+            write!(
+                f,
+                "#{:02X}{:02X}{:02X}{:02X}",
+                self.r, self.g, self.b, self.a
+            )
         }
     }
 }
@@ -159,11 +175,17 @@ pub struct Colors {
 
 impl Colors {
     pub fn title_scrim(&self) -> Rgba {
-        self.scrim_top.unwrap_or(Rgba { a: self.overlay.a.max(0xe6), ..self.overlay })
+        self.scrim_top.unwrap_or(Rgba {
+            a: self.overlay.a.max(0xe6),
+            ..self.overlay
+        })
     }
 
     pub fn transport_scrim(&self) -> Rgba {
-        self.scrim_bottom.unwrap_or(Rgba { a: self.overlay.a.max(0xeb), ..self.overlay })
+        self.scrim_bottom.unwrap_or(Rgba {
+            a: self.overlay.a.max(0xeb),
+            ..self.overlay
+        })
     }
 }
 
@@ -211,7 +233,10 @@ impl Theme {
 
     fn validate(&self) -> Result<(), Error> {
         if !is_kebab(&self.meta.id) {
-            return Err(Error::Invalid(format!("id {:?} is not kebab-case", self.meta.id)));
+            return Err(Error::Invalid(format!(
+                "id {:?} is not kebab-case",
+                self.meta.id
+            )));
         }
         Ok(())
     }
@@ -224,25 +249,61 @@ impl Theme {
             ("text on background", contrast_ratio(c.text, c.background)),
             ("text on surface", contrast_ratio(c.text, c.surface)),
             ("text on surface_alt", contrast_ratio(c.text, c.surface_alt)),
-            ("text_muted on background", contrast_ratio(c.text_muted, c.background)),
-            ("text_muted on surface", contrast_ratio(c.text_muted, c.surface)),
-            ("accent_text on accent", contrast_ratio(c.accent_text, c.accent)),
+            (
+                "text_muted on background",
+                contrast_ratio(c.text_muted, c.background),
+            ),
+            (
+                "text_muted on surface",
+                contrast_ratio(c.text_muted, c.surface),
+            ),
+            (
+                "accent_text on accent",
+                contrast_ratio(c.accent_text, c.accent),
+            ),
         ];
         let white = Rgba::new(255, 255, 255, 255);
         let black = Rgba::new(0, 0, 0, 255);
         for (backing, labels) in [
-            (c.overlay, ["text on overlay over white", "text on overlay over black",
-                "text_muted on overlay over white", "text_muted on overlay over black"]),
-            (c.title_scrim(), ["text on top scrim over white", "text on top scrim over black",
-                "text_muted on top scrim over white", "text_muted on top scrim over black"]),
-            (c.transport_scrim(), ["text on bottom scrim over white", "text on bottom scrim over black",
-                "text_muted on bottom scrim over white", "text_muted on bottom scrim over black"]),
+            (
+                c.overlay,
+                [
+                    "text on overlay over white",
+                    "text on overlay over black",
+                    "text_muted on overlay over white",
+                    "text_muted on overlay over black",
+                ],
+            ),
+            (
+                c.title_scrim(),
+                [
+                    "text on top scrim over white",
+                    "text on top scrim over black",
+                    "text_muted on top scrim over white",
+                    "text_muted on top scrim over black",
+                ],
+            ),
+            (
+                c.transport_scrim(),
+                [
+                    "text on bottom scrim over white",
+                    "text on bottom scrim over black",
+                    "text_muted on bottom scrim over white",
+                    "text_muted on bottom scrim over black",
+                ],
+            ),
         ] {
-            for (label, (foreground, frame)) in labels.into_iter()
-                .zip([(c.text, white), (c.text, black), (c.text_muted, white), (c.text_muted, black)])
-            {
+            for (label, (foreground, frame)) in labels.into_iter().zip([
+                (c.text, white),
+                (c.text, black),
+                (c.text_muted, white),
+                (c.text_muted, black),
+            ]) {
                 let background = backing.over(frame);
-                report.push((label, contrast_ratio(foreground.over(background), background)));
+                report.push((
+                    label,
+                    contrast_ratio(foreground.over(background), background),
+                ));
             }
         }
         report
@@ -250,7 +311,10 @@ impl Theme {
 
     /// Smallest ratio from [`Theme::contrast_report`].
     pub fn min_contrast(&self) -> f64 {
-        self.contrast_report().into_iter().map(|(_, r)| r).fold(f64::INFINITY, f64::min)
+        self.contrast_report()
+            .into_iter()
+            .map(|(_, r)| r)
+            .fold(f64::INFINITY, f64::min)
     }
 }
 
@@ -258,7 +322,8 @@ fn is_kebab(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
         && !s.ends_with('-')
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -357,7 +422,10 @@ impl Layout {
     pub fn parse(src: &str) -> Result<Self, Error> {
         let l: Layout = toml::from_str(src)?;
         if !is_kebab(&l.meta.id) {
-            return Err(Error::Invalid(format!("id {:?} is not kebab-case", l.meta.id)));
+            return Err(Error::Invalid(format!(
+                "id {:?} is not kebab-case",
+                l.meta.id
+            )));
         }
         Ok(l)
     }
@@ -383,12 +451,18 @@ pub const DEFAULT_LAYOUT: &str = "cinema";
 
 /// Built-in themes (parsed on call; cheap, ~4 tiny TOML files).
 pub fn builtin_themes() -> Vec<Theme> {
-    BUILTIN_THEMES.iter().map(|s| Theme::parse(s).expect("built-in theme is valid")).collect()
+    BUILTIN_THEMES
+        .iter()
+        .map(|s| Theme::parse(s).expect("built-in theme is valid"))
+        .collect()
 }
 
 /// Built-in layouts.
 pub fn builtin_layouts() -> Vec<Layout> {
-    BUILTIN_LAYOUTS.iter().map(|s| Layout::parse(s).expect("built-in layout is valid")).collect()
+    BUILTIN_LAYOUTS
+        .iter()
+        .map(|s| Layout::parse(s).expect("built-in layout is valid"))
+        .collect()
 }
 
 /// All themes and layouts available to the user.
@@ -400,7 +474,10 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn builtin() -> Self {
-        Self { themes: builtin_themes(), layouts: builtin_layouts() }
+        Self {
+            themes: builtin_themes(),
+            layouts: builtin_layouts(),
+        }
     }
 
     /// Built-ins plus user files from `<dir>/themes/*.toml` and `<dir>/layouts/*.toml`.
@@ -445,7 +522,11 @@ impl Catalog {
         self.layouts
             .iter()
             .position(|l| l.meta.id == id)
-            .or_else(|| self.layouts.iter().position(|l| l.meta.id == DEFAULT_LAYOUT))
+            .or_else(|| {
+                self.layouts
+                    .iter()
+                    .position(|l| l.meta.id == DEFAULT_LAYOUT)
+            })
             .unwrap_or(0)
     }
 }
@@ -455,14 +536,19 @@ fn load_dir<T>(
     parse: fn(&str) -> Result<T, Error>,
     warnings: &mut Vec<String>,
 ) -> Vec<T> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
             continue;
         }
-        match std::fs::read_to_string(&path).map_err(Error::from).and_then(|s| parse(&s)) {
+        match std::fs::read_to_string(&path)
+            .map_err(Error::from)
+            .and_then(|s| parse(&s))
+        {
             Ok(v) => out.push(v),
             Err(e) => warnings.push(format!("{}: {e}", path.display())),
         }
@@ -476,7 +562,10 @@ mod tests {
 
     #[test]
     fn parses_colors() {
-        assert_eq!("#FF8000".parse::<Rgba>().unwrap(), Rgba::new(255, 128, 0, 255));
+        assert_eq!(
+            "#FF8000".parse::<Rgba>().unwrap(),
+            Rgba::new(255, 128, 0, 255)
+        );
         assert_eq!("#ff800080".parse::<Rgba>().unwrap().a, 0x80);
         for bad in ["FF8000", "#FFF", "#GG0000", "#12345", "", "#1234567é"] {
             assert!(bad.parse::<Rgba>().is_err(), "{bad}");
@@ -521,10 +610,26 @@ mod tests {
 
     #[test]
     fn older_tokens_get_scrim_and_layout_defaults() {
-        let src = BUILTIN_THEMES[0].lines().filter(|line| !line.starts_with("scrim_")).collect::<Vec<_>>().join("\n");
+        let src = BUILTIN_THEMES[0]
+            .lines()
+            .filter(|line| !line.starts_with("scrim_"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let c = Theme::parse(&src).unwrap().color;
-        assert_eq!(c.title_scrim(), Rgba { a: 0xe6, ..c.overlay });
-        assert_eq!(c.transport_scrim(), Rgba { a: 0xeb, ..c.overlay });
+        assert_eq!(
+            c.title_scrim(),
+            Rgba {
+                a: 0xe6,
+                ..c.overlay
+            }
+        );
+        assert_eq!(
+            c.transport_scrim(),
+            Rgba {
+                a: 0xeb,
+                ..c.overlay
+            }
+        );
         let classic = Layout::parse(BUILTIN_LAYOUTS[1]).unwrap();
         assert_eq!(classic.window.snap_margin, 16);
         assert!(!classic.window.remember_geometry);

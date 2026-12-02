@@ -15,9 +15,15 @@ pub fn detect_format(bytes: &[u8], ext_hint: Option<&str>) -> Option<Format> {
     if trimmed.starts_with("webvtt") {
         return Some(Format::WebVtt);
     }
-    if lower.contains("[script info]") || lower.contains("[v4+ styles]") || lower.contains("[v4 styles]") || lower.contains("[events]") {
+    if lower.contains("[script info]")
+        || lower.contains("[v4+ styles]")
+        || lower.contains("[v4 styles]")
+        || lower.contains("[events]")
+    {
         let ssa = by_ext == Some(Format::Ssa)
-            || (lower.contains("[v4 styles]") && !lower.contains("[v4+ styles]") && by_ext != Some(Format::Ass))
+            || (lower.contains("[v4 styles]")
+                && !lower.contains("[v4+ styles]")
+                && by_ext != Some(Format::Ass))
             || lower.contains("scripttype: v4.00\n")
             || lower.contains("scripttype: v4.00\r");
         return Some(if ssa { Format::Ssa } else { Format::Ass });
@@ -40,7 +46,10 @@ pub fn detect_format(bytes: &[u8], ext_hint: Option<&str>) -> Option<Format> {
 /// [`Error::InputTooLarge`] over [`MAX_INPUT_BYTES`].
 pub fn parse_any(bytes: &[u8], ext_hint: Option<&str>) -> Result<Track> {
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(Error::InputTooLarge { size: bytes.len(), max: MAX_INPUT_BYTES });
+        return Err(Error::InputTooLarge {
+            size: bytes.len(),
+            max: MAX_INPUT_BYTES,
+        });
     }
     match detect_format(bytes, ext_hint).ok_or(Error::UnknownFormat)? {
         Format::Srt => crate::srt::parse(bytes),
@@ -55,31 +64,68 @@ mod tests {
 
     #[test]
     fn detects_by_content() {
-        assert_eq!(detect_format(b"\xEF\xBB\xBFWEBVTT\n\n", None), Some(Format::WebVtt));
-        assert_eq!(detect_format(b"[Script Info]\nScriptType: v4.00+\n", None), Some(Format::Ass));
-        assert_eq!(detect_format(b"[Script Info]\nScriptType: v4.00\n", None), Some(Format::Ssa));
-        assert_eq!(detect_format(b"1\n00:00:01,000 --> 00:00:02,000\nx", None), Some(Format::Srt));
-        assert_eq!(detect_format(b"00:00:01.000 --> 00:00:02.000\nx", None), Some(Format::WebVtt));
-        assert_eq!(detect_format(b"00:00:01.000 --> 00:00:02.000\nx", Some("srt")), Some(Format::Srt));
+        assert_eq!(
+            detect_format(b"\xEF\xBB\xBFWEBVTT\n\n", None),
+            Some(Format::WebVtt)
+        );
+        assert_eq!(
+            detect_format(b"[Script Info]\nScriptType: v4.00+\n", None),
+            Some(Format::Ass)
+        );
+        assert_eq!(
+            detect_format(b"[Script Info]\nScriptType: v4.00\n", None),
+            Some(Format::Ssa)
+        );
+        assert_eq!(
+            detect_format(b"1\n00:00:01,000 --> 00:00:02,000\nx", None),
+            Some(Format::Srt)
+        );
+        assert_eq!(
+            detect_format(b"00:00:01.000 --> 00:00:02.000\nx", None),
+            Some(Format::WebVtt)
+        );
+        assert_eq!(
+            detect_format(b"00:00:01.000 --> 00:00:02.000\nx", Some("srt")),
+            Some(Format::Srt)
+        );
     }
 
     #[test]
     fn falls_back_to_extension() {
-        assert_eq!(detect_format(b"nothing here", Some(".SRT")), Some(Format::Srt));
+        assert_eq!(
+            detect_format(b"nothing here", Some(".SRT")),
+            Some(Format::Srt)
+        );
         assert_eq!(detect_format(b"nothing here", Some("txt")), None);
         assert_eq!(detect_format(b"", None), None);
     }
 
     #[test]
     fn content_beats_extension() {
-        assert_eq!(detect_format(b"WEBVTT\n\n", Some("srt")), Some(Format::WebVtt));
+        assert_eq!(
+            detect_format(b"WEBVTT\n\n", Some("srt")),
+            Some(Format::WebVtt)
+        );
     }
 
     #[test]
     fn parse_any_dispatch() {
-        assert_eq!(parse_any(b"1\n00:00:01,000 --> 00:00:02,000\nx\n", None).unwrap().len(), 1);
-        assert_eq!(parse_any(b"WEBVTT\n\n00:01.000 --> 00:02.000\nx\n", None).unwrap().len(), 1);
-        assert!(matches!(parse_any(b"garbage", None), Err(Error::UnknownFormat)));
+        assert_eq!(
+            parse_any(b"1\n00:00:01,000 --> 00:00:02,000\nx\n", None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            parse_any(b"WEBVTT\n\n00:01.000 --> 00:02.000\nx\n", None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(matches!(
+            parse_any(b"garbage", None),
+            Err(Error::UnknownFormat)
+        ));
         assert!(parse_any(b"garbage", Some("ass")).unwrap().is_empty());
     }
 }

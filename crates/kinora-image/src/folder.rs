@@ -36,13 +36,23 @@ pub fn list_media(dir: impl AsRef<Path>) -> std::io::Result<Vec<MediaEntry>> {
 
 /// Photo-only convenience over [`list_media`].
 pub fn list_photos(dir: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>> {
-    Ok(list_media(dir)?.into_iter().filter(|e| e.kind == MediaKind::Photo).map(|e| e.path).collect())
+    Ok(list_media(dir)?
+        .into_iter()
+        .filter(|e| e.kind == MediaKind::Photo)
+        .map(|e| e.path)
+        .collect())
 }
 
 /// Natural ordering of file names (`file2 < file10`, case-insensitive, leading zeros tolerated).
 pub fn natural_cmp_path(a: &Path, b: &Path) -> Ordering {
-    let an = a.file_name().map(|s| s.to_string_lossy()).unwrap_or_default();
-    let bn = b.file_name().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let an = a
+        .file_name()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let bn = b
+        .file_name()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
     natural_cmp(&an, &bn)
 }
 
@@ -94,27 +104,61 @@ mod tests {
 
     #[test]
     fn natural_order() {
-        let mut v = vec!["file10.jpg", "file2.jpg", "File1.jpg", "file02.jpg", "a.jpg", "file1b.jpg", "file1.jpg"];
+        let mut v = vec![
+            "file10.jpg",
+            "file2.jpg",
+            "File1.jpg",
+            "file02.jpg",
+            "a.jpg",
+            "file1b.jpg",
+            "file1.jpg",
+        ];
         v.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(v, ["a.jpg", "File1.jpg", "file1.jpg", "file1b.jpg", "file02.jpg", "file2.jpg", "file10.jpg"]);
+        assert_eq!(
+            v,
+            [
+                "a.jpg",
+                "File1.jpg",
+                "file1.jpg",
+                "file1b.jpg",
+                "file02.jpg",
+                "file2.jpg",
+                "file10.jpg"
+            ]
+        );
         assert_eq!(natural_cmp("img9", "img10"), Ordering::Less);
         assert_eq!(natural_cmp("img10", "img9"), Ordering::Greater);
         assert_eq!(natural_cmp("x", "x"), Ordering::Equal);
-        assert_eq!(natural_cmp("a99999999999999999999999", "a100000000000000000000000"), Ordering::Less);
+        assert_eq!(
+            natural_cmp("a99999999999999999999999", "a100000000000000000000000"),
+            Ordering::Less
+        );
     }
 
     #[test]
     fn lists_mixed_media_sorted() {
         let dir = std::env::temp_dir().join(format!("kinora-image-folder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for n in ["b10.jpg", "b2.PNG", "clip1.mp4", "notes.txt", ".hidden.jpg", "a.webp"] {
+        for n in [
+            "b10.jpg",
+            "b2.PNG",
+            "clip1.mp4",
+            "notes.txt",
+            ".hidden.jpg",
+            "a.webp",
+        ] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
         std::fs::create_dir_all(dir.join("sub.jpg")).unwrap(); // directories are skipped
         let names: Vec<_> = list_media(&dir)
             .unwrap()
             .iter()
-            .map(|e| (e.path.file_name().unwrap().to_string_lossy().into_owned(), e.kind))
+            .map(|e| {
+                (
+                    e.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    e.kind,
+                )
+            })
             .collect();
         assert_eq!(
             names,

@@ -45,7 +45,10 @@ pub struct HttpResponse {
 impl HttpResponse {
     /// Case-insensitive header lookup.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -76,14 +79,18 @@ impl UreqTransport {
             .https_only(true)
             .user_agent(USER_AGENT)
             .build();
-        Self { agent: config.into() }
+        Self {
+            agent: config.into(),
+        }
     }
 }
 
 impl HttpTransport for UreqTransport {
     fn execute(&self, req: &HttpRequest) -> Result<HttpResponse> {
         let map = |e: ureq::Error| match e {
-            ureq::Error::BodyExceedsLimit(_) => Error::ResponseTooLarge { max: MAX_RESPONSE_BYTES },
+            ureq::Error::BodyExceedsLimit(_) => Error::ResponseTooLarge {
+                max: MAX_RESPONSE_BYTES,
+            },
             other => Error::Http(other.to_string()),
         };
         let mut resp = match req.method {
@@ -114,6 +121,10 @@ impl HttpTransport for UreqTransport {
             .limit(MAX_RESPONSE_BYTES as u64)
             .read_to_vec()
             .map_err(map)?;
-        Ok(HttpResponse { status, headers, body })
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
     }
 }

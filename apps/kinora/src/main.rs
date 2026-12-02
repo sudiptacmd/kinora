@@ -31,14 +31,24 @@ use std::time::Instant;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> iced::Result {
+    let started = Instant::now();
     #[cfg(feature = "ffmpeg")]
     kinora_media::remote::run_if_requested();
-    let started = Instant::now();
+    let startup = Startup {
+        started,
+        enabled: std::env::var_os("KINORA_TRACE_STARTUP").as_deref() == Some("1".as_ref()),
+    };
+    let mut filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "kinora=info".into());
+    if startup.enabled {
+        filter = filter.add_directive(
+            "kinora::startup=info"
+                .parse()
+                .expect("valid startup filter"),
+        );
+    }
     let log = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "kinora=info".into()),
-        )
+        .with_env_filter(filter)
         .with_ansi(false);
     if let Some(path) = std::env::var_os("KINORA_LOG_FILE")
         && let Ok(file) = std::fs::File::create(path)
@@ -53,16 +63,19 @@ fn main() -> iced::Result {
         default_hook(report);
     }));
     tracing::info!(pid = std::process::id(), "starting Kinora");
+    startup.phase("logging initialized");
     // Tiny TOML read; needed to size/position the first window correctly.
     let cfg = Config::load();
+    startup.phase("settings read");
     let catalog = kinora_theme::Catalog::builtin();
     let layout = catalog
         .layout(&cfg.layout)
         .unwrap_or(&catalog.layouts[0])
         .clone();
     let ws = window_settings(&cfg, &layout);
+    startup.phase("window settings ready");
     iced::application(
-        move || App::boot(cfg.clone(), started),
+        move || App::boot(cfg.clone(), catalog.clone(), startup),
         App::update,
         App::view,
     )
@@ -74,7 +87,28 @@ fn main() -> iced::Result {
         text_color: theme.palette().text,
     })
     .window(ws)
+    .font(include_bytes!("../assets/fonts/Manrope-Medium.ttf").as_slice())
+    .font(include_bytes!("../assets/fonts/Manrope-Bold.ttf").as_slice())
     .default_font(style::FONT)
     .antialiasing(false)
     .run()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Startup {
+    started: Instant,
+    enabled: bool,
+}
+
+impl Startup {
+    fn phase(self, phase: &'static str) {
+        if self.enabled {
+            tracing::info!(
+                target: "kinora::startup",
+                phase,
+                elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0,
+                "startup"
+            );
+        }
+    }
 }

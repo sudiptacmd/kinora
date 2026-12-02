@@ -33,7 +33,11 @@ pub struct ImageInfo {
 impl ImageInfo {
     /// Dimensions as displayed (after orientation).
     pub fn display_size(&self) -> (u32, u32) {
-        if self.orientation.swaps_axes() { (self.height, self.width) } else { (self.width, self.height) }
+        if self.orientation.swaps_axes() {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
     }
 }
 
@@ -75,7 +79,9 @@ fn info_from_bytes(data: &[u8], file_size: u64) -> Result<ImageInfo> {
 
 fn jxl_dimensions(data: &[u8]) -> Result<(u32, u32)> {
     let img = jxl_oxide::JxlImage::builder()
-        .alloc_tracker(jxl_oxide::AllocTracker::with_limit(crate::limits::MAX_ALLOC_BYTES as usize))
+        .alloc_tracker(jxl_oxide::AllocTracker::with_limit(
+            crate::limits::MAX_ALLOC_BYTES as usize,
+        ))
         .read(std::io::Cursor::new(data))
         .map_err(Error::decode)?;
     crate::limits::check_dimensions(img.width(), img.height())?;
@@ -92,7 +98,9 @@ pub fn is_animated(format: ImageFormat, data: &[u8]) -> bool {
         ImageFormat::Png => {
             let mut pos = 8usize;
             while pos + 8 <= data.len() {
-                let len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+                let len =
+                    u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                        as usize;
                 match &data[pos + 4..pos + 8] {
                     b"acTL" => return true,
                     b"IDAT" | b"IEND" => return false,
@@ -127,7 +135,8 @@ pub fn quick_preview_bytes(head: &[u8]) -> Option<Image> {
         if sniff(head) != Some(ImageFormat::Jpeg) {
             return Err(Error::UnsupportedFormat);
         }
-        let block = ExifBlock::from_file_bytes(ImageFormat::Jpeg, head).ok_or(Error::UnsupportedFormat)?;
+        let block =
+            ExifBlock::from_file_bytes(ImageFormat::Jpeg, head).ok_or(Error::UnsupportedFormat)?;
         let thumb = block.thumbnail().ok_or(Error::UnsupportedFormat)?;
         let img = decode_jpeg(thumb)?;
         Ok(block.orientation().apply(img))
@@ -145,7 +154,13 @@ pub fn thumbnail(path: impl AsRef<Path>, max: (u32, u32)) -> Result<Image> {
     {
         return crate::decode::resize_fit(p, max, false);
     }
-    crate::decode::decode(path, &crate::DecodeOptions { max_size: Some(max), ..Default::default() })
+    crate::decode::decode(
+        path,
+        &crate::DecodeOptions {
+            max_size: Some(max),
+            ..Default::default()
+        },
+    )
 }
 
 #[cfg(test)]

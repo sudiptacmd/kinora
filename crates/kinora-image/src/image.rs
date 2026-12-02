@@ -28,7 +28,11 @@ impl fmt::Debug for Image {
 impl Image {
     /// Wrap a buffer; returns `None` if the length does not match the dimensions.
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
-        (rgba.len() as u64 == u64::from(width) * u64::from(height) * 4).then_some(Self { width, height, rgba })
+        (rgba.len() as u64 == u64::from(width) * u64::from(height) * 4).then_some(Self {
+            width,
+            height,
+            rgba,
+        })
     }
 
     /// Size of the pixel buffer in bytes (used for cache accounting).
@@ -90,7 +94,10 @@ impl Orientation {
 
     /// Whether width and height are exchanged by this transform.
     pub fn swaps_axes(self) -> bool {
-        matches!(self, Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270)
+        matches!(
+            self,
+            Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270
+        )
     }
 
     /// Apply the transform to an RGBA image, returning the display-oriented image.
@@ -119,7 +126,11 @@ impl Orientation {
                 *px = src[sy * w + sx];
             }
         }
-        Image { width: ow as u32, height: oh as u32, rgba: out }
+        Image {
+            width: ow as u32,
+            height: oh as u32,
+            rgba: out,
+        }
     }
 }
 

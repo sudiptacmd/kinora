@@ -11,7 +11,10 @@ use crate::text::{
 /// Parse WebVTT bytes. Only fails on oversized input.
 pub fn parse(bytes: &[u8]) -> Result<Track> {
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(Error::InputTooLarge { size: bytes.len(), max: MAX_INPUT_BYTES });
+        return Err(Error::InputTooLarge {
+            size: bytes.len(),
+            max: MAX_INPUT_BYTES,
+        });
     }
     Ok(parse_str(&decode_text(bytes)))
 }
@@ -20,7 +23,10 @@ pub fn parse(bytes: &[u8]) -> Result<Track> {
 pub fn parse_str(text: &str) -> Track {
     let norm = normalize_newlines(text);
     let mut lines = norm.split('\n').peekable();
-    if lines.peek().is_some_and(|l| l.trim_start().starts_with("WEBVTT")) {
+    if lines
+        .peek()
+        .is_some_and(|l| l.trim_start().starts_with("WEBVTT"))
+    {
         // Skip the header block up to the first blank line.
         for l in lines.by_ref() {
             if l.trim().is_empty() {
@@ -72,7 +78,11 @@ fn parse_block(block: &[&str]) -> Option<Cue> {
     if spans.is_empty() {
         return None;
     }
-    Some(Cue { start, end, content: CueContent::Text(TextCue { spans, alignment }) })
+    Some(Cue {
+        start,
+        end,
+        content: CueContent::Text(TextCue { spans, alignment }),
+    })
 }
 
 #[cfg(test)]
@@ -94,13 +104,15 @@ mod tests {
 
     #[test]
     fn crlf_and_bytes_bom() {
-        let tr = parse(b"\xEF\xBB\xBFWEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nA\r\n\r\n").unwrap();
+        let tr =
+            parse(b"\xEF\xBB\xBFWEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nA\r\n\r\n").unwrap();
         assert_eq!(tr.len(), 1);
     }
 
     #[test]
     fn no_header_and_overlap_and_negative() {
-        let tr = parse_str("00:00:01.000 --> 00:00:05.000\nA\n\n-00:00:01.000 --> 00:00:03.000\nB\n");
+        let tr =
+            parse_str("00:00:01.000 --> 00:00:05.000\nA\n\n-00:00:01.000 --> 00:00:03.000\nB\n");
         assert_eq!(tr.len(), 2);
         assert_eq!(tr.active_at(2_000_000).count(), 2);
         assert_eq!(tr.cues()[0].start, -1_000_000);
@@ -109,8 +121,15 @@ mod tests {
     #[test]
     fn malformed_never_panics() {
         for s in [
-            "", "WEBVTT", "WEBVTT\n\n-->", "WEBVTT\n\n00:00:01.000 -->\nx", "00:00:02.000 --> 00:00:01.000\nx",
-            "WEBVTT\n\n99999999999999999999:00:00.000 --> 1:00:00.000\nx", "NOTE", "<<<", "\0\0\0",
+            "",
+            "WEBVTT",
+            "WEBVTT\n\n-->",
+            "WEBVTT\n\n00:00:01.000 -->\nx",
+            "00:00:02.000 --> 00:00:01.000\nx",
+            "WEBVTT\n\n99999999999999999999:00:00.000 --> 1:00:00.000\nx",
+            "NOTE",
+            "<<<",
+            "\0\0\0",
         ] {
             let _ = parse_str(s);
         }
@@ -129,6 +148,9 @@ mod tests {
         for u in src.encode_utf16() {
             bytes.extend_from_slice(&u.to_be_bytes());
         }
-        assert_eq!(parse(&bytes).unwrap().cues()[0].plain_text(), "\u{4f60}\u{597d}");
+        assert_eq!(
+            parse(&bytes).unwrap().cues()[0].plain_text(),
+            "\u{4f60}\u{597d}"
+        );
     }
 }

@@ -1,8 +1,9 @@
 //! SubDL API (`api.subdl.com/api/v1/subtitles`). Subtitles are served as zip archives.
 
 use super::{
-    HttpRequest, HttpTransport, Method, Query, Quota, SubtitleProvider, SubtitleResult, USER_AGENT, UreqTransport,
-    check_status, extract_subtitle_from_zip, json_str, json_u32, quota_from_headers, query_string,
+    HttpRequest, HttpTransport, Method, Query, Quota, SubtitleProvider, SubtitleResult, USER_AGENT,
+    UreqTransport, check_status, extract_subtitle_from_zip, json_str, json_u32, query_string,
+    quota_from_headers,
 };
 use crate::error::{Error, Result};
 use serde_json::Value;
@@ -49,7 +50,9 @@ impl SubDl {
     /// Remove the API key from text that may be shown to users or logged (it travels in the URL).
     fn redact(&self, e: Error) -> Error {
         match e {
-            Error::Http(m) if !self.api_key.is_empty() => Error::Http(m.replace(&self.api_key, "***")),
+            Error::Http(m) if !self.api_key.is_empty() => {
+                Error::Http(m.replace(&self.api_key, "***"))
+            }
             other => other,
         }
     }
@@ -72,11 +75,21 @@ impl SubtitleProvider for SubDl {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or(Error::InvalidQuery("SubDL needs a title query (it has no hash search)"))?;
+            .ok_or(Error::InvalidQuery(
+                "SubDL needs a title query (it has no hash search)",
+            ))?;
         let mut params: Vec<(&str, String)> = vec![
             ("api_key", self.api_key.clone()),
             ("film_name", title.to_owned()),
-            ("type", if q.season.is_some() || q.episode.is_some() { "tv" } else { "movie" }.to_owned()),
+            (
+                "type",
+                if q.season.is_some() || q.episode.is_some() {
+                    "tv"
+                } else {
+                    "movie"
+                }
+                .to_owned(),
+            ),
         ];
         if let Some(s) = q.season {
             params.push(("season_number", s.to_string()));
@@ -118,7 +131,9 @@ impl SubtitleProvider for SubDl {
         let ok_path = r.id.starts_with("/subtitle/")
             && r.id.ends_with(".zip")
             && !r.id.contains("..")
-            && r.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'));
+            && r.id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'));
         if !ok_path {
             return Err(Error::InvalidQuery("unexpected SubDL download path"));
         }
@@ -144,7 +159,9 @@ fn parse_search(body: &[u8]) -> Result<Vec<SubtitleResult>> {
     if v.get("status").and_then(Value::as_bool) == Some(false) {
         let msg = json_str(&v, "error");
         // "can't find any subtitles" style answers are an empty result, not a failure.
-        if msg.to_ascii_lowercase().contains("find") || msg.to_ascii_lowercase().contains("no subtitles") {
+        if msg.to_ascii_lowercase().contains("find")
+            || msg.to_ascii_lowercase().contains("no subtitles")
+        {
             return Ok(Vec::new());
         }
         return Err(Error::Auth(msg.to_owned()));
@@ -194,7 +211,11 @@ mod tests {
 
     #[test]
     fn search_builds_request_and_parses_fixture() {
-        let mock = MockTransport::new(vec![MockTransport::json(200, &[("X-RateLimit-Remaining", "250")], SEARCH)]);
+        let mock = MockTransport::new(vec![MockTransport::json(
+            200,
+            &[("X-RateLimit-Remaining", "250")],
+            SEARCH,
+        )]);
         let p = SubDl::with_transport("SECRETKEY", mock.clone());
         let q = Query {
             query: Some("The Show".into()),
@@ -205,7 +226,9 @@ mod tests {
         };
         let res = p.search(&q).unwrap();
         let url = &mock.requests()[0].url;
-        assert!(url.starts_with("https://api.subdl.com/api/v1/subtitles?api_key=SECRETKEY&film_name=The%20Show&type=tv"));
+        assert!(url.starts_with(
+            "https://api.subdl.com/api/v1/subtitles?api_key=SECRETKEY&film_name=The%20Show&type=tv"
+        ));
         assert!(url.contains("season_number=1&episode_number=2"));
         assert!(url.contains("languages=EN%2CPT"));
         assert_eq!(res.len(), 2, "entry without url skipped");
@@ -222,16 +245,29 @@ mod tests {
     #[test]
     fn search_errors_and_empty() {
         let mock = MockTransport::new(vec![
-            MockTransport::json(200, &[], r#"{"status":false,"error":"can't find any subtitles for this movie"}"#),
+            MockTransport::json(
+                200,
+                &[],
+                r#"{"status":false,"error":"can't find any subtitles for this movie"}"#,
+            ),
             MockTransport::json(200, &[], r#"{"status":false,"error":"Invalid API key"}"#),
             MockTransport::json(500, &[], "oops"),
         ]);
         let p = SubDl::with_transport("k", mock);
-        let q = Query { query: Some("x".into()), ..Default::default() };
+        let q = Query {
+            query: Some("x".into()),
+            ..Default::default()
+        };
         assert!(p.search(&q).unwrap().is_empty());
         assert!(matches!(p.search(&q), Err(Error::Auth(_))));
-        assert!(matches!(p.search(&q), Err(Error::Status { status: 500, .. })));
-        assert!(matches!(p.search(&Query::default()), Err(Error::InvalidQuery(_))));
+        assert!(matches!(
+            p.search(&q),
+            Err(Error::Status { status: 500, .. })
+        ));
+        assert!(matches!(
+            p.search(&Query::default()),
+            Err(Error::InvalidQuery(_))
+        ));
     }
 
     #[test]
@@ -244,7 +280,12 @@ mod tests {
             }
         }
         let p = SubDl::with_transport("SECRETKEY", Arc::new(Failing));
-        let e = p.search(&Query { query: Some("x".into()), ..Default::default() }).unwrap_err();
+        let e = p
+            .search(&Query {
+                query: Some("x".into()),
+                ..Default::default()
+            })
+            .unwrap_err();
         assert!(!e.to_string().contains("SECRETKEY"), "{e}");
     }
 
@@ -261,22 +302,54 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(p.download(&r).unwrap(), b"BODY");
-        assert_eq!(mock.requests()[0].url, "https://dl.subdl.com/subtitle/1-2.zip");
-        assert!(!mock.requests()[0].headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+        assert_eq!(
+            mock.requests()[0].url,
+            "https://dl.subdl.com/subtitle/1-2.zip"
+        );
+        assert!(
+            !mock.requests()[0]
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        );
     }
 
     #[test]
     fn download_rejects_bad_paths_and_traversal_zip() {
-        let mock = MockTransport::new(vec![MockTransport::raw(200, &[], &test_zip::build(&[("../x.srt", b"y")]))]);
+        let mock = MockTransport::new(vec![MockTransport::raw(
+            200,
+            &[],
+            &test_zip::build(&[("../x.srt", b"y")]),
+        )]);
         let p = SubDl::with_transport("k", mock.clone());
-        for bad in ["https://evil.example/x.zip", "/subtitle/../x.zip", "/other/1.zip", "/subtitle/1.zip?x=1", "/subtitle/1.exe"] {
-            let r = SubtitleResult { provider: "subdl".into(), id: bad.into(), ..Default::default() };
-            assert!(matches!(p.download(&r), Err(Error::InvalidQuery(_))), "{bad}");
+        for bad in [
+            "https://evil.example/x.zip",
+            "/subtitle/../x.zip",
+            "/other/1.zip",
+            "/subtitle/1.zip?x=1",
+            "/subtitle/1.exe",
+        ] {
+            let r = SubtitleResult {
+                provider: "subdl".into(),
+                id: bad.into(),
+                ..Default::default()
+            };
+            assert!(
+                matches!(p.download(&r), Err(Error::InvalidQuery(_))),
+                "{bad}"
+            );
         }
         assert!(mock.requests().is_empty());
-        let r = SubtitleResult { provider: "subdl".into(), id: "/subtitle/1-1.zip".into(), ..Default::default() };
+        let r = SubtitleResult {
+            provider: "subdl".into(),
+            id: "/subtitle/1-1.zip".into(),
+            ..Default::default()
+        };
         assert!(matches!(p.download(&r), Err(Error::UnsafeArchive(_))));
-        let other = SubtitleResult { provider: "opensubtitles".into(), ..Default::default() };
+        let other = SubtitleResult {
+            provider: "opensubtitles".into(),
+            ..Default::default()
+        };
         assert!(matches!(p.download(&other), Err(Error::WrongProvider)));
     }
 
@@ -285,7 +358,11 @@ mod tests {
     fn live_search() {
         let key = std::env::var("KINORA_SUBDL_KEY").expect("KINORA_SUBDL_KEY");
         let p = SubDl::new(key);
-        let q = Query { query: Some("breakdance".into()), languages: vec!["en".into()], ..Default::default() };
+        let q = Query {
+            query: Some("breakdance".into()),
+            languages: vec!["en".into()],
+            ..Default::default()
+        };
         println!("{} results", p.search(&q).expect("live search").len());
     }
 }

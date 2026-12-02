@@ -58,8 +58,16 @@ impl Animation {
     /// Open from memory.
     pub fn from_bytes(data: Arc<[u8]>, max_size: Option<(u32, u32)>) -> Result<Self> {
         let format = sniff(&data).ok_or(Error::UnsupportedFormat)?;
-        let (source, width, height) = crate::decode::guard(|| make_source(format, &data, max_size))?;
-        Ok(Self { data, format, width, height, max_size, source })
+        let (source, width, height) =
+            crate::decode::guard(|| make_source(format, &data, max_size))?;
+        Ok(Self {
+            data,
+            format,
+            width,
+            height,
+            max_size,
+            source,
+        })
     }
 
     /// Canvas width in pixels (before any `max_size` downscale).
@@ -79,12 +87,17 @@ impl Animation {
 
     /// Rewind to the first frame (for looping).
     pub fn restart(&mut self) -> Result<()> {
-        self.source = crate::decode::guard(|| make_source(self.format, &self.data, self.max_size))?.0;
+        self.source =
+            crate::decode::guard(|| make_source(self.format, &self.data, self.max_size))?.0;
         Ok(())
     }
 }
 
-fn make_source(format: ImageFormat, data: &Arc<[u8]>, max_size: Option<(u32, u32)>) -> Result<(Source, u32, u32)> {
+fn make_source(
+    format: ImageFormat,
+    data: &Arc<[u8]>,
+    max_size: Option<(u32, u32)>,
+) -> Result<(Source, u32, u32)> {
     let cur = || Cursor::new(Arc::clone(data));
     macro_rules! frames {
         ($dec:expr) => {{
@@ -96,7 +109,9 @@ fn make_source(format: ImageFormat, data: &Arc<[u8]>, max_size: Option<(u32, u32
     }
     let animated = is_animated(format, data);
     let out = match format {
-        ImageFormat::Gif => frames!(image::codecs::gif::GifDecoder::new(cur()).map_err(Error::decode)?),
+        ImageFormat::Gif => {
+            frames!(image::codecs::gif::GifDecoder::new(cur()).map_err(Error::decode)?)
+        }
         ImageFormat::WebP if animated => {
             frames!(image::codecs::webp::WebPDecoder::new(cur()).map_err(Error::decode)?)
         }
@@ -108,7 +123,13 @@ fn make_source(format: ImageFormat, data: &Arc<[u8]>, max_size: Option<(u32, u32
             (Source::Frames(apng.into_frames()), w, h)
         }
         _ => {
-            let img = decode_bytes(data, &DecodeOptions { max_size, ..Default::default() })?;
+            let img = decode_bytes(
+                data,
+                &DecodeOptions {
+                    max_size,
+                    ..Default::default()
+                },
+            )?;
             let (w, h) = (img.width, img.height);
             (Source::Single(Some(img)), w, h)
         }
@@ -121,7 +142,12 @@ impl Iterator for Animation {
 
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.source {
-            Source::Single(slot) => slot.take().map(|image| Ok(AnimFrame { image, delay: Duration::ZERO })),
+            Source::Single(slot) => slot.take().map(|image| {
+                Ok(AnimFrame {
+                    image,
+                    delay: Duration::ZERO,
+                })
+            }),
             Source::Frames(frames) => {
                 let max_size = self.max_size;
                 let frame = match crate::decode::guard(|| match frames.next() {
@@ -154,7 +180,10 @@ impl Iterator for Animation {
                     },
                     None => img,
                 };
-                Some(Ok(AnimFrame { image: img, delay: Duration::from_millis(ms) }))
+                Some(Ok(AnimFrame {
+                    image: img,
+                    delay: Duration::from_millis(ms),
+                }))
             }
         }
     }
@@ -200,7 +229,11 @@ mod tests {
 
     #[test]
     fn frames_can_be_downscaled() {
-        let f = Animation::from_bytes(gif(2).into(), Some((4, 4))).unwrap().next().unwrap().unwrap();
+        let f = Animation::from_bytes(gif(2).into(), Some((4, 4)))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
         assert!(f.image.width <= 4 && f.image.height <= 4);
     }
 }

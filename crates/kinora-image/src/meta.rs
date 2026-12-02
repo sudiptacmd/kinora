@@ -46,14 +46,23 @@ impl ExifBlock {
 
     /// Parse a bare TIFF-structured EXIF block (RAW containers, HEIF Exif items).
     pub(crate) fn from_tiff(tiff: &[u8]) -> Option<Self> {
-        Some(Self { exif: exif::Reader::new().read_raw(tiff.to_vec()).ok()? })
+        Some(Self {
+            exif: exif::Reader::new().read_raw(tiff.to_vec()).ok()?,
+        })
     }
 
     /// Byte range of the IFD1 JPEG thumbnail inside the TIFF buffer.
     pub(crate) fn thumbnail_range(&self) -> Option<(usize, usize)> {
-        let off = self.exif.get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?.value.get_uint(0)? as usize;
-        let len =
-            self.exif.get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)?.value.get_uint(0)? as usize;
+        let off = self
+            .exif
+            .get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?
+            .value
+            .get_uint(0)? as usize;
+        let len = self
+            .exif
+            .get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)?
+            .value
+            .get_uint(0)? as usize;
         Some((off, off.checked_add(len)?))
     }
 
@@ -67,9 +76,16 @@ impl ExifBlock {
 
     /// The embedded JPEG thumbnail (IFD1), if any and if it looks like a JPEG.
     pub(crate) fn thumbnail(&self) -> Option<&[u8]> {
-        let off = self.exif.get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?.value.get_uint(0)? as usize;
-        let len =
-            self.exif.get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)?.value.get_uint(0)? as usize;
+        let off = self
+            .exif
+            .get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?
+            .value
+            .get_uint(0)? as usize;
+        let len = self
+            .exif
+            .get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)?
+            .value
+            .get_uint(0)? as usize;
         let end = off.checked_add(len)?;
         let t = self.exif.buf().get(off..end)?;
         t.starts_with(&[0xFF, 0xD8]).then_some(t)
@@ -80,7 +96,9 @@ impl ExifBlock {
             let f = self.exif.get_field(tag, In::PRIMARY)?;
             match &f.value {
                 Value::Ascii(v) => {
-                    let s = String::from_utf8_lossy(v.first()?).trim_matches(['\0', ' ']).to_string();
+                    let s = String::from_utf8_lossy(v.first()?)
+                        .trim_matches(['\0', ' '])
+                        .to_string();
                     (!s.is_empty()).then_some(s)
                 }
                 _ => None,
@@ -107,20 +125,33 @@ impl ExifBlock {
             } else if n >= d {
                 Some(format!("{} s", trim_float(f64::from(n) / f64::from(d))))
             } else {
-                Some(format!("1/{} s", (f64::from(d) / f64::from(n)).round() as u64))
+                Some(format!(
+                    "1/{} s",
+                    (f64::from(d) / f64::from(n)).round() as u64
+                ))
             }
         });
-        let ratio = |t: Tag| rational(t).filter(|&(_, d)| d != 0).map(|(n, d)| (f64::from(n) / f64::from(d)) as f32);
+        let ratio = |t: Tag| {
+            rational(t)
+                .filter(|&(_, d)| d != 0)
+                .map(|(n, d)| (f64::from(n) / f64::from(d)) as f32)
+        };
         ExifSummary {
             camera,
             lens: ascii(Tag::LensModel),
             exposure,
             f_number: ratio(Tag::FNumber),
-            iso: self.exif.get_field(Tag::PhotographicSensitivity, In::PRIMARY).and_then(|f| f.value.get_uint(0)),
+            iso: self
+                .exif
+                .get_field(Tag::PhotographicSensitivity, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0)),
             focal_length_mm: ratio(Tag::FocalLength),
             date: ascii(Tag::DateTimeOriginal).or_else(|| ascii(Tag::DateTime)),
             has_gps: self.exif.get_field(Tag::GPSLatitude, In::PRIMARY).is_some()
-                || self.exif.get_field(Tag::GPSLongitude, In::PRIMARY).is_some(),
+                || self
+                    .exif
+                    .get_field(Tag::GPSLongitude, In::PRIMARY)
+                    .is_some(),
             gps: self.gps(),
             orientation: self.orientation(),
         }
@@ -173,7 +204,10 @@ fn find_tiff(format: ImageFormat, data: &[u8]) -> Option<&[u8]> {
 }
 
 /// Walk JPEG marker segments until `f` returns `Some` or the scan data starts.
-pub(crate) fn jpeg_segments<'a, T>(data: &'a [u8], mut f: impl FnMut(u8, &'a [u8]) -> Option<T>) -> Option<T> {
+pub(crate) fn jpeg_segments<'a, T>(
+    data: &'a [u8],
+    mut f: impl FnMut(u8, &'a [u8]) -> Option<T>,
+) -> Option<T> {
     if !data.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
@@ -212,16 +246,24 @@ pub(crate) fn jpeg_segments<'a, T>(data: &'a [u8], mut f: impl FnMut(u8, &'a [u8
 pub(crate) fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     jpeg_segments(data, |m, p| {
         let is_sof = matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC);
-        (is_sof && p.len() >= 5)
-            .then(|| (u32::from(u16::from_be_bytes([p[3], p[4]])), u32::from(u16::from_be_bytes([p[1], p[2]]))))
+        (is_sof && p.len() >= 5).then(|| {
+            (
+                u32::from(u16::from_be_bytes([p[3], p[4]])),
+                u32::from(u16::from_be_bytes([p[1], p[2]])),
+            )
+        })
     })
 }
 
 /// Like [`jpeg_dimensions`] but only for frames our decoder handles (baseline, extended, progressive).
 pub(crate) fn jpeg_dimensions_checked(data: &[u8]) -> Option<(u32, u32)> {
     jpeg_segments(data, |m, p| {
-        (matches!(m, 0xC0..=0xC2) && p.len() >= 5)
-            .then(|| (u32::from(u16::from_be_bytes([p[3], p[4]])), u32::from(u16::from_be_bytes([p[1], p[2]]))))
+        (matches!(m, 0xC0..=0xC2) && p.len() >= 5).then(|| {
+            (
+                u32::from(u16::from_be_bytes([p[3], p[4]])),
+                u32::from(u16::from_be_bytes([p[1], p[2]])),
+            )
+        })
     })
 }
 
@@ -273,7 +315,10 @@ mod tests {
 
     #[test]
     fn garbage_is_none_not_panic() {
-        assert!(ExifBlock::from_file_bytes(ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF, 1]).is_none());
+        assert!(
+            ExifBlock::from_file_bytes(ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF, 1])
+                .is_none()
+        );
         assert!(ExifBlock::from_file_bytes(ImageFormat::Jpeg, &[]).is_none());
         assert!(ExifBlock::from_file_bytes(ImageFormat::Tiff, b"II*\0\xff\xff\xff\xff").is_none());
         assert_eq!(jpeg_dimensions(&synth::jpeg(40, 30, 50)), Some((40, 30)));

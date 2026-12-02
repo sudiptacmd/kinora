@@ -25,7 +25,7 @@ pub use engine::{
     AudioProducer, DEFAULT_BUFFER_MS, EngineHandle, OutputEngine, PushOutcome, Shared, engine_pair,
 };
 pub use error::{AudioError, Result};
+pub use feeder::StretchFeeder;
 pub use output::{AudioOutput, OutputOptions};
 pub use resample::{Resampler, remap_channels};
-pub use feeder::StretchFeeder;
 pub use stretch::{MediaSpan, TimeStretcher};

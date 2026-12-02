@@ -1,21 +1,19 @@
 //! Kinora video renderer.
 //!
-//! A small wgpu pipeline that uploads decoded [`VideoFrame`]s (NV12, I420, P010, RGBA8) into
+//! A small wgpu pipeline that uploads decoded [`VideoFrame`]s (NV12, I420, I010, P010, RGBA8) into
 //! reusable GPU textures and converts YUV->RGB in a fragment shader, honouring BT.601/709/2020 and
 //! limited/full range, with aspect-correct letterboxing and optional bicubic scaling.
 //!
-//! The renderer is generic over the `wgpu::Device`/`Queue` it is given. `wgpu` is taken from iced's
-//! re-export so versions always match the host UI. The [`widget`] module contains the glue for
-//! iced's `shader` widget.
+//! The renderer uses the `wgpu::Device` and `wgpu::Queue` supplied by iced's shader widget.
+//! The [`widget`] module connects the decoder's frame feed to that widget.
 //!
-//! Notes: P010 (10-bit) is rendered as SDR (no tone mapping yet).
+//! Ten-bit inputs are rendered as SDR.
 
 pub mod widget;
 
 use std::num::NonZeroU32;
 
 use bytemuck::{Pod, Zeroable};
-use iced::wgpu;
 use kinora_core::{ColorRange, ColorSpace, PixelFormat, VideoFrame};
 
 /// Scaling filter used when the video is not shown 1:1.
@@ -108,7 +106,12 @@ pub fn letterbox(video_w: f32, video_h: f32, view_w: f32, view_h: f32) -> [f32; 
     } else {
         (video_aspect / view_aspect, 1.0)
     };
-    [(1.0 - w) * 0.5, (1.0 - h) * 0.5, (1.0 + w) * 0.5, (1.0 + h) * 0.5]
+    [
+        (1.0 - w) * 0.5,
+        (1.0 - h) * 0.5,
+        (1.0 + w) * 0.5,
+        (1.0 + h) * 0.5,
+    ]
 }
 
 #[repr(C)]
@@ -126,6 +129,7 @@ const MODE_NV12: u32 = 0;
 const MODE_I420: u32 = 1;
 const MODE_RGBA: u32 = 2;
 const MODE_P010: u32 = 3;
+const MODE_I010: u32 = 4;
 
 struct Targets {
     format: PixelFormat,
@@ -154,13 +158,20 @@ pub struct VideoRenderer {
 impl std::fmt::Debug for VideoRenderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VideoRenderer")
-            .field("frame", &self.targets.as_ref().map(|t| (t.format, t.width, t.height)))
+            .field(
+                "frame",
+                &self.targets.as_ref().map(|t| (t.format, t.width, t.height)),
+            )
             .finish_non_exhaustive()
     }
 }
 
 impl VideoRenderer {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("kinora-video"),
             source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
@@ -248,12 +259,26 @@ impl VideoRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let dummy_tex = create_texture(device, "kinora-video-dummy", 1, 1, wgpu::TextureFormat::R8Unorm);
+        let dummy_tex = create_texture(
+            device,
+            "kinora-video-dummy",
+            1,
+            1,
+            wgpu::TextureFormat::R8Unorm,
+        );
         queue.write_texture(
             dummy_tex.as_image_copy(),
             &[0],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: Some(1) },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         let dummy = dummy_tex.create_view(&Default::default());
         Self {
@@ -279,6 +304,11 @@ impl VideoRenderer {
     /// Hide the video (e.g. when playback stops); keeps textures allocated.
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+    }
+
+    fn clear_frame(&mut self) {
+        self.visible = false;
+        self.targets = None;
     }
 
     /// Upload a frame into the (reused) textures. Textures are recreated only if the size or
@@ -312,11 +342,18 @@ impl VideoRenderer {
                 (wgpu::TextureFormat::Rg8Unorm, w, h, 2),
                 (wgpu::TextureFormat::Rgba8Unorm, cw, ch, 4),
             ],
+            PixelFormat::I010 => &[
+                (wgpu::TextureFormat::Rg8Unorm, w, h, 2),
+                (wgpu::TextureFormat::Rg8Unorm, cw, ch, 2),
+                (wgpu::TextureFormat::Rg8Unorm, cw, ch, 2),
+            ],
             PixelFormat::Rgba8 => &[(wgpu::TextureFormat::Rgba8Unorm, w, h, 4)],
         };
         // Validate before touching GPU state.
         if frame.planes.len() < specs.len() {
-            return Err(UploadError::BadPlane { plane: frame.planes.len() });
+            return Err(UploadError::BadPlane {
+                plane: frame.planes.len(),
+            });
         }
         for (i, &(_, pw, ph, bpp)) in specs.iter().enumerate() {
             let p = &frame.planes[i];
@@ -332,25 +369,57 @@ impl VideoRenderer {
             let tex: Vec<wgpu::Texture> = specs
                 .iter()
                 .enumerate()
-                .map(|(i, &(f, pw, ph, _))| create_texture(device, ["kinora-p0", "kinora-p1", "kinora-p2"][i], pw, ph, f))
+                .map(|(i, &(f, pw, ph, _))| {
+                    create_texture(
+                        device,
+                        ["kinora-p0", "kinora-p1", "kinora-p2"][i],
+                        pw,
+                        ph,
+                        f,
+                    )
+                })
                 .collect();
-            let views: Vec<wgpu::TextureView> = tex.iter().map(|t| t.create_view(&Default::default())).collect();
+            let views: Vec<wgpu::TextureView> = tex
+                .iter()
+                .map(|t| t.create_view(&Default::default()))
+                .collect();
             let v = |i: usize| views.get(i).unwrap_or(&self.dummy);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("kinora-video-bg"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.params_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(v(0)) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(v(1)) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(v(2)) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.params_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(v(0)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(v(1)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(v(2)),
+                    },
                 ],
             });
-            self.targets = Some(Targets { format: frame.format, width: w, height: h, tex, bind_group });
+            self.targets = Some(Targets {
+                format: frame.format,
+                width: w,
+                height: h,
+                tex,
+                bind_group,
+            });
         }
         let targets = self.targets.as_ref().expect("targets just created");
-        for (i, &(_, pw, ph, bpp)) in specs.iter().enumerate() {
+        for (i, &(_, pw, ph, _)) in specs.iter().enumerate() {
             let p = &frame.planes[i];
             queue.write_texture(
                 targets.tex[i].as_image_copy(),
@@ -360,14 +429,18 @@ impl VideoRenderer {
                     bytes_per_row: Some(p.stride),
                     rows_per_image: NonZeroU32::new(ph).map(NonZeroU32::get),
                 },
-                wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: pw,
+                    height: ph,
+                    depth_or_array_layers: 1,
+                },
             );
-            let _ = bpp;
         }
         self.mode = match frame.format {
             PixelFormat::Nv12 => MODE_NV12,
             PixelFormat::I420 => MODE_I420,
             PixelFormat::P010 => MODE_P010,
+            PixelFormat::I010 => MODE_I010,
             PixelFormat::Rgba8 => MODE_RGBA,
         };
         self.yuv = YuvParams::new(frame.color_space, frame.color_range);
@@ -418,10 +491,20 @@ impl VideoRenderer {
     }
 }
 
-fn create_texture(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+fn create_texture(
+    device: &wgpu::Device,
+    label: &str,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -443,8 +526,14 @@ mod tests {
     fn limited_range_black_and_white() {
         for cs in [ColorSpace::Bt601, ColorSpace::Bt709, ColorSpace::Bt2020] {
             let p = YuvParams::new(cs, ColorRange::Limited);
-            assert!(close(p.convert(16.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0), [0.0; 3]));
-            assert!(close(p.convert(235.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0), [1.0; 3]));
+            assert!(close(
+                p.convert(16.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0),
+                [0.0; 3]
+            ));
+            assert!(close(
+                p.convert(235.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0),
+                [1.0; 3]
+            ));
         }
     }
 

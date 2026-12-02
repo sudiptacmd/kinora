@@ -143,6 +143,12 @@ impl App {
                 .style(style::fill(t.bg, radius))
                 .clip(true)
         ];
+        if self.prewarm_video && self.view != View::Player {
+            // Prepare the retained shader pipeline without a frame or plane textures.
+            let video =
+                kinora_render::widget::VideoProgram::new(None, 0, kinora_render::Scaling::Linear);
+            layers = layers.push(iced::widget::shader(video).width(1).height(1));
+        }
         if self.decoder_failed() && !self.settings_open {
             let retry = button(txt("Retry", t.md, t.text))
                 .padding([8, 16])

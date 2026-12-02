@@ -26,11 +26,15 @@ pub(crate) struct Preview<'a> {
 
 /// True when `data` is a TIFF-structured camera RAW rather than a plain TIFF.
 pub(crate) fn is_raw_tiff(data: &[u8]) -> bool {
-    let Some(t) = Tiff::new(data) else { return false };
+    let Some(t) = Tiff::new(data) else {
+        return false;
+    };
     if t.raw_magic || data.get(8..10) == Some(b"CR") {
         return true;
     }
-    let Some(ifd) = t.ifd(t.u32(4).unwrap_or(0) as usize) else { return false };
+    let Some(ifd) = t.ifd(t.u32(4).unwrap_or(0) as usize) else {
+        return false;
+    };
     ifd.find(0xC612).is_some() || (ifd.find(0x14A).is_some() && ifd.find(0x010F).is_some())
 }
 
@@ -96,7 +100,11 @@ impl<'a> Tiff<'a> {
             _ => return None,
         };
         let m: [u8; 2] = d.get(2..4)?.try_into().ok()?;
-        let magic = if le { u16::from_le_bytes(m) } else { u16::from_be_bytes(m) };
+        let magic = if le {
+            u16::from_le_bytes(m)
+        } else {
+            u16::from_be_bytes(m)
+        };
         // 42 = TIFF, 0x4F52/0x5352 = Olympus ORF, 0x55 = Panasonic RW2.
         let raw_magic = matches!(magic, 0x4F52 | 0x5352 | 0x55);
         (magic == 42 || raw_magic).then_some(Self { d, le, raw_magic })
@@ -104,12 +112,20 @@ impl<'a> Tiff<'a> {
 
     fn u16(&self, off: usize) -> Option<u16> {
         let b: [u8; 2] = self.d.get(off..off.checked_add(2)?)?.try_into().ok()?;
-        Some(if self.le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+        Some(if self.le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
     }
 
     fn u32(&self, off: usize) -> Option<u32> {
         let b: [u8; 4] = self.d.get(off..off.checked_add(4)?)?.try_into().ok()?;
-        Some(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Some(if self.le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     }
 
     fn ifd<'s>(&'s self, off: usize) -> Option<Ifd<'s, 'a>> {
@@ -123,10 +139,19 @@ impl<'a> Tiff<'a> {
         let mut entries = Vec::with_capacity(n);
         for i in 0..n {
             let e = off.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
-            entries.push(Entry { tag: self.u16(e)?, typ: self.u16(e + 2)?, count: self.u32(e + 4)?, field: e + 8 });
+            entries.push(Entry {
+                tag: self.u16(e)?,
+                typ: self.u16(e + 2)?,
+                count: self.u32(e + 4)?,
+                field: e + 8,
+            });
         }
         let next = self.u32(off + 2 + n * 12).unwrap_or(0);
-        Some(Ifd { t: self, entries, next })
+        Some(Ifd {
+            t: self,
+            entries,
+            next,
+        })
     }
 
     /// First integer value (SHORT/LONG) of an entry.
@@ -144,9 +169,15 @@ impl<'a> Tiff<'a> {
             return Vec::new();
         }
         let n = (e.count as usize).min(max);
-        let base = if n <= 1 { Some(e.field) } else { self.u32(e.field).map(|o| o as usize) };
+        let base = if n <= 1 {
+            Some(e.field)
+        } else {
+            self.u32(e.field).map(|o| o as usize)
+        };
         let Some(base) = base else { return Vec::new() };
-        (0..n).filter_map(|i| self.u32(base.checked_add(i.checked_mul(4)?)?)).collect()
+        (0..n)
+            .filter_map(|i| self.u32(base.checked_add(i.checked_mul(4)?)?))
+            .collect()
     }
 }
 
@@ -188,7 +219,9 @@ fn tiff_preview(data: &[u8]) -> Option<Preview<'_>> {
         }
         let Some(ifd) = t.ifd(off) else { continue };
         for (o, l) in ifd.jpeg_ranges() {
-            let Some(end) = o.checked_add(l) else { continue };
+            let Some(end) = o.checked_add(l) else {
+                continue;
+            };
             if let Some(slice) = data.get(o..end)
                 && let Some(area) = valid_jpeg(slice)
                 && best.is_none_or(|(a, _)| area > a)
@@ -205,7 +238,10 @@ fn tiff_preview(data: &[u8]) -> Option<Preview<'_>> {
             todo.extend(t.longs(sub, 8).into_iter().map(|o| (o as usize, depth + 1)));
         }
     }
-    best.map(|(_, jpeg)| Preview { jpeg, exif: Some(data) })
+    best.map(|(_, jpeg)| Preview {
+        jpeg,
+        exif: Some(data),
+    })
 }
 
 // ---- Fujifilm RAF ------------------------------------------------------------------------
@@ -235,7 +271,9 @@ fn boxes(d: &[u8]) -> Vec<BoxRef<'_>> {
         let (hdr, size) = match size32 {
             0 => (8usize, (d.len() - pos) as u64),
             1 => {
-                let Some(b) = d.get(pos + 8..pos + 16) else { break };
+                let Some(b) = d.get(pos + 8..pos + 16) else {
+                    break;
+                };
                 (16, u64::from_be_bytes(b.try_into().expect("8 bytes")))
             }
             n => (8, n),
@@ -243,10 +281,17 @@ fn boxes(d: &[u8]) -> Vec<BoxRef<'_>> {
         if size < hdr as u64 {
             break;
         }
-        let Some(end) = usize::try_from(size).ok().and_then(|s| pos.checked_add(s)).filter(|&e| e <= d.len()) else {
+        let Some(end) = usize::try_from(size)
+            .ok()
+            .and_then(|s| pos.checked_add(s))
+            .filter(|&e| e <= d.len())
+        else {
             break;
         };
-        out.push(BoxRef { kind, body: &d[pos + hdr..end] });
+        out.push(BoxRef {
+            kind,
+            body: &d[pos + hdr..end],
+        });
         pos = end;
     }
     out
@@ -269,7 +314,11 @@ fn bmff_raw_preview(data: &[u8]) -> Option<Preview<'_>> {
 }
 
 fn walk_cr3<'a>(
-    d: &'a [u8], depth: usize, budget: &mut usize, best: &mut Option<(u64, &'a [u8])>, exif: &mut Option<&'a [u8]>,
+    d: &'a [u8],
+    depth: usize,
+    budget: &mut usize,
+    best: &mut Option<(u64, &'a [u8])>,
+    exif: &mut Option<&'a [u8]>,
 ) {
     if depth > MAX_BOX_DEPTH {
         return;
@@ -335,20 +384,23 @@ fn heic_exif(data: &[u8]) -> Option<&[u8]> {
     let ver = c.uint(1)?;
     c.take(3)?;
     let count = if ver == 0 { c.uint(2)? } else { c.uint(4)? };
-    let item_id = boxes(c.0).into_iter().take(count.min(4096) as usize).find_map(|infe| {
-        if &infe.kind != b"infe" {
-            return None;
-        }
-        let mut c = Cur(infe.body);
-        let v = c.uint(1)?;
-        c.take(3)?;
-        if v < 2 {
-            return None;
-        }
-        let id = if v == 2 { c.uint(2)? } else { c.uint(4)? };
-        c.take(2)?; // protection index
-        (c.take(4)? == b"Exif").then_some(id)
-    })?;
+    let item_id = boxes(c.0)
+        .into_iter()
+        .take(count.min(4096) as usize)
+        .find_map(|infe| {
+            if &infe.kind != b"infe" {
+                return None;
+            }
+            let mut c = Cur(infe.body);
+            let v = c.uint(1)?;
+            c.take(3)?;
+            if v < 2 {
+                return None;
+            }
+            let id = if v == 2 { c.uint(2)? } else { c.uint(4)? };
+            c.take(2)?; // protection index
+            (c.take(4)? == b"Exif").then_some(id)
+        })?;
 
     // Resolve it through iloc.
     let mut c = Cur(iloc.body);
@@ -358,11 +410,19 @@ fn heic_exif(data: &[u8]) -> Option<&[u8]> {
     let (off_sz, len_sz) = (((sizes >> 4) & 0xF) as usize, (sizes & 0xF) as usize);
     let sizes2 = c.uint(1)?;
     let base_sz = ((sizes2 >> 4) & 0xF) as usize;
-    let idx_sz = if ver == 1 || ver == 2 { (sizes2 & 0xF) as usize } else { 0 };
+    let idx_sz = if ver == 1 || ver == 2 {
+        (sizes2 & 0xF) as usize
+    } else {
+        0
+    };
     let items = if ver < 2 { c.uint(2)? } else { c.uint(4)? };
     for _ in 0..items.min(65_536) {
         let id = if ver < 2 { c.uint(2)? } else { c.uint(4)? };
-        let method = if ver == 1 || ver == 2 { c.uint(2)? & 0xF } else { 0 };
+        let method = if ver == 1 || ver == 2 {
+            c.uint(2)? & 0xF
+        } else {
+            0
+        };
         c.take(2)?; // data reference index
         let base = c.uint(base_sz)?;
         let extents = c.uint(2)?;
@@ -394,7 +454,10 @@ fn heic_preview(data: &[u8]) -> Option<Preview<'_>> {
     let thumb = block.thumbnail_range()?;
     let jpeg = exif.get(thumb.0..thumb.1)?;
     valid_jpeg(jpeg)?;
-    Some(Preview { jpeg, exif: Some(exif) })
+    Some(Preview {
+        jpeg,
+        exif: Some(exif),
+    })
 }
 
 #[cfg(test)]
@@ -456,7 +519,10 @@ pub(crate) mod tests {
     fn plain_tiff_is_not_raw() {
         let mut buf = Vec::new();
         image::RgbaImage::new(4, 4)
-            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Tiff)
+            .write_to(
+                &mut std::io::Cursor::new(&mut buf),
+                image::ImageFormat::Tiff,
+            )
             .unwrap();
         assert!(!is_raw_tiff(&buf));
     }
@@ -509,7 +575,10 @@ pub(crate) mod tests {
         let thumb = synth::jpeg(32, 24, 70);
         let jpg = synth::with_exif(&synth::jpeg(64, 48, 80), 1, Some(&thumb));
         // Pull the TIFF block back out of the synthetic JPEG and wrap it as a HEIF Exif item.
-        let tiff = jpeg_segments(&jpg, |m, p| (m == 0xE1 && p.starts_with(b"Exif\0\0")).then(|| p[6..].to_vec())).unwrap();
+        let tiff = jpeg_segments(&jpg, |m, p| {
+            (m == 0xE1 && p.starts_with(b"Exif\0\0")).then(|| p[6..].to_vec())
+        })
+        .unwrap();
         let mut item = 0u32.to_be_bytes().to_vec();
         item.extend_from_slice(&tiff);
 

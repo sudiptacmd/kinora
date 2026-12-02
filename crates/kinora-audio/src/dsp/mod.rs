@@ -275,7 +275,9 @@ mod tests {
     fn eq_no_nan_extreme_and_low_sample_rate() {
         for sr in [8_000u32, 22_050, 48_000, 192_000] {
             let mut eq = Equalizer::new(sr, 2);
-            eq.set_gains(&[12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, 12.0]);
+            eq.set_gains(&[
+                12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, -12.0, 12.0, 12.0,
+            ]);
             let mut buf = noise(20_000);
             eq.process(&mut buf);
             assert!(buf.iter().all(|x| x.is_finite()), "sr {sr}");
@@ -332,7 +334,10 @@ mod tests {
     #[test]
     fn night_limiter_ceiling_holds() {
         let mut n = NightMode::new(SR, 2);
-        n.set_params(NightParams { makeup_db: 24.0, ..NightParams::default() });
+        n.set_params(NightParams {
+            makeup_db: 24.0,
+            ..NightParams::default()
+        });
         let mut buf = sine(440.0, 1.0, 48_000, 2);
         // Add loud bursts to stress the limiter.
         for x in buf.iter_mut().step_by(777) {
@@ -371,7 +376,10 @@ mod tests {
         assert!(z.iter().all(|x| *x == 0.0));
         let mut r = noise(60_000);
         n.process(&mut r);
-        assert!(r.iter().all(|x| x.is_finite() && x.abs() <= n.ceiling() + 1e-5));
+        assert!(
+            r.iter()
+                .all(|x| x.is_finite() && x.abs() <= n.ceiling() + 1e-5)
+        );
     }
 
     #[test]

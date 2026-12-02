@@ -141,7 +141,11 @@ impl TimeStretcher {
         self.nominal = 0.0;
         self.prev_nat = None;
         self.cur_rate = self.target_rate;
-        self.mode = if self.target_rate == 1.0 { Mode::Bypass } else { Mode::Stretch };
+        self.mode = if self.target_rate == 1.0 {
+            Mode::Bypass
+        } else {
+            Mode::Stretch
+        };
     }
 
     fn in_end(&self) -> u64 {
@@ -164,13 +168,16 @@ impl TimeStretcher {
                 out.extend(input.iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
                 self.bypass_pos += frames as u64;
                 self.in_total = self.bypass_pos;
-                return Some(MediaSpan { start, end: self.bypass_pos as f64 });
+                return Some(MediaSpan {
+                    start,
+                    end: self.bypass_pos as f64,
+                });
             }
             self.mode = Mode::Stretch;
             self.in_start = self.bypass_pos;
             self.in_total = self.bypass_pos;
             self.inbuf.clear();
-                self.ola.fill(0.0);
+            self.ola.fill(0.0);
             self.prev_nat = None;
             self.nominal = self.bypass_pos as f64;
             // The first frame has a flat start, so entering at the target rate is seamless.
@@ -206,7 +213,11 @@ impl TimeStretcher {
         // Frames the analysis grid jumps over (rates > 1) are never needed.
         let skip = self.in_start.saturating_sub(self.in_total).min(frames) as usize;
         self.in_total += frames;
-        self.inbuf.extend(input[skip * ch..].iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
+        self.inbuf.extend(
+            input[skip * ch..]
+                .iter()
+                .map(|&s| if s.is_finite() { s } else { 0.0 }),
+        );
     }
 
     /// Drop input no longer reachable by the next search.
@@ -224,7 +235,12 @@ impl TimeStretcher {
     }
 
     /// Produce one synthesis hop. Returns `false` when more input is needed (or finished).
-    fn hop(&mut self, out: &mut Vec<f32>, span: &mut Option<MediaSpan>, limit: Option<f64>) -> bool {
+    fn hop(
+        &mut self,
+        out: &mut Vec<f32>,
+        span: &mut Option<MediaSpan>,
+        limit: Option<f64>,
+    ) -> bool {
         if self.mode != Mode::Stretch {
             return false;
         }
@@ -271,7 +287,11 @@ impl TimeStretcher {
         self.place(c, first);
 
         let start = self.nominal;
-        let end = if to_bypass { (c + hs as u64) as f64 } else { start + hs as f64 * cur };
+        let end = if to_bypass {
+            (c + hs as u64) as f64
+        } else {
+            start + hs as f64 * cur
+        };
         let mut emit = hs;
         let mut last = false;
         let mut end_out = end;
@@ -284,12 +304,19 @@ impl TimeStretcher {
             last = true;
         }
         let ch = self.ch;
-        out.extend(self.ola[..emit * ch].iter().map(|&x| if x.abs() < 1e-20 { 0.0 } else { x }));
+        out.extend(
+            self.ola[..emit * ch]
+                .iter()
+                .map(|&x| if x.abs() < 1e-20 { 0.0 } else { x }),
+        );
         self.ola.copy_within(hs * ch.., 0);
         let tail = (self.n - hs) * ch;
         self.ola[tail..].fill(0.0);
         let s = span.map_or(start, |s: MediaSpan| s.start);
-        *span = Some(MediaSpan { start: s, end: end_out });
+        *span = Some(MediaSpan {
+            start: s,
+            end: end_out,
+        });
         self.prev_nat = Some(c + hs as u64);
         self.nominal = end;
 
@@ -309,7 +336,10 @@ impl TimeStretcher {
         let end = self.in_end();
         if end as f64 > start {
             let s = span.map_or(start, |s: MediaSpan| s.start);
-            *span = Some(MediaSpan { start: s, end: end as f64 });
+            *span = Some(MediaSpan {
+                start: s,
+                end: end as f64,
+            });
         }
         self.bypass_pos = self.in_total;
         self.mode = Mode::Bypass;
@@ -327,7 +357,12 @@ impl TimeStretcher {
         let off = (c - self.in_start) as usize;
         let src = &self.inbuf[off * ch..(off + self.n) * ch];
         let hs = self.hs;
-        for (i, (dst, s)) in self.ola.chunks_exact_mut(ch).zip(src.chunks_exact(ch)).enumerate() {
+        for (i, (dst, s)) in self
+            .ola
+            .chunks_exact_mut(ch)
+            .zip(src.chunks_exact(ch))
+            .enumerate()
+        {
             let w = if first && i < hs { 1.0 } else { self.window[i] };
             for (d, x) in dst.iter_mut().zip(s) {
                 *d += x * w;
@@ -343,7 +378,10 @@ impl TimeStretcher {
         let off = (c - self.in_start as i64) as usize;
         let cand = &self.inbuf[off * ch..(off + self.hs) * ch];
         let (mut dot, mut e, mut er) = (0.0f32, 0.0f32, 0.0f32);
-        for (a, b) in refseg.chunks_exact(ch * stride).zip(cand.chunks_exact(ch * stride)) {
+        for (a, b) in refseg
+            .chunks_exact(ch * stride)
+            .zip(cand.chunks_exact(ch * stride))
+        {
             for (x, y) in a[..ch].iter().zip(&b[..ch]) {
                 dot += x * y;
                 e += y * y;
@@ -363,7 +401,9 @@ impl TimeStretcher {
         if hi <= lo {
             return lo.min(hi).max(in_start) as u64;
         }
-        let Some(p) = self.prev_nat else { return center as u64 };
+        let Some(p) = self.prev_nat else {
+            return center as u64;
+        };
         let r0 = (p as i64 - in_start) as usize;
         let refseg = &self.inbuf[r0 * self.ch..(r0 + self.hs) * self.ch];
         let mid = center.clamp(lo, hi);
@@ -404,7 +444,8 @@ mod tests {
         let frames = (secs * f64::from(SR)) as usize;
         let mut v = Vec::with_capacity(frames * ch);
         for i in 0..frames {
-            let s = (amp as f64 * (std::f64::consts::TAU * freq * i as f64 / f64::from(SR)).sin()) as f32;
+            let s = (amp as f64 * (std::f64::consts::TAU * freq * i as f64 / f64::from(SR)).sin())
+                as f32;
             for c in 0..ch {
                 v.push(if c % 2 == 0 { s } else { -s });
             }
@@ -412,7 +453,11 @@ mod tests {
         v
     }
 
-    fn run(st: &mut TimeStretcher, input: &[f32], chunk_frames: usize) -> (Vec<f32>, Vec<MediaSpan>) {
+    fn run(
+        st: &mut TimeStretcher,
+        input: &[f32],
+        chunk_frames: usize,
+    ) -> (Vec<f32>, Vec<MediaSpan>) {
         let ch = st.ch;
         let mut out = Vec::new();
         let mut spans = Vec::new();
@@ -450,14 +495,20 @@ mod tests {
     fn bypass_is_bit_exact() {
         let mut st = TimeStretcher::new(SR, 2);
         st.set_rate(1.0);
-        let input: Vec<f32> = (0..2 * 20_000).map(|i| ((i * 7919 % 2003) as f32 / 1001.5) - 1.0).collect();
+        let input: Vec<f32> = (0..2 * 20_000)
+            .map(|i| ((i * 7919 % 2003) as f32 / 1001.5) - 1.0)
+            .collect();
         let mut out = Vec::new();
         for c in input.chunks(2 * 777) {
             st.process(c, &mut out).unwrap();
         }
         assert!(st.is_bypass());
         assert_eq!(out.len(), input.len());
-        assert!(out.iter().zip(&input).all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(
+            out.iter()
+                .zip(&input)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
         assert!(st.finish(&mut out).is_none());
     }
 
@@ -482,13 +533,19 @@ mod tests {
                 assert!(out.iter().all(|x| x.abs() <= 0.56), "overshoot at {rate}");
                 // Spans are contiguous and cover the whole input.
                 for w in spans.windows(2) {
-                    assert!((w[1].start - w[0].end).abs() < 1e-6, "gap {:?} {:?}", w[0], w[1]);
+                    assert!(
+                        (w[1].start - w[0].end).abs() < 1e-6,
+                        "gap {:?} {:?}",
+                        w[0],
+                        w[1]
+                    );
                 }
                 assert_eq!(spans[0].start, 0.0);
                 assert!((spans.last().unwrap().end - in_frames).abs() < 1.0);
                 // Level is preserved (sine rms = 0.5 / sqrt 2).
                 let mid = &out[out.len() / 4..out.len() * 3 / 4];
-                let rms = (mid.iter().map(|x| f64::from(x * x)).sum::<f64>() / mid.len() as f64).sqrt();
+                let rms =
+                    (mid.iter().map(|x| f64::from(x * x)).sum::<f64>() / mid.len() as f64).sqrt();
                 assert!((rms - 0.3536).abs() < 0.03, "rate {rate}: rms {rms}");
             }
         }
@@ -530,7 +587,10 @@ mod tests {
         assert!(out.iter().all(|x| x.is_finite() && !x.is_subnormal()));
         // Max sample step of a 220 Hz / 0.5 sine is ~0.014; allow generous slack, but a click
         // (phase jump) would show a step of >0.3.
-        let max_step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let max_step = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
         assert!(max_step < 0.12, "max step {max_step}");
         // No dropouts: every 20 ms window keeps most of the amplitude.
         for w in out[2000..out.len() - 2000].chunks(960) {
@@ -538,7 +598,12 @@ mod tests {
             assert!(peak > 0.35, "dropout, peak {peak}");
         }
         for w in spans.windows(2) {
-            assert!((w[1].start - w[0].end).abs() < 1.0, "span gap {:?} {:?}", w[0], w[1]);
+            assert!(
+                (w[1].start - w[0].end).abs() < 1.0,
+                "span gap {:?} {:?}",
+                w[0],
+                w[1]
+            );
         }
     }
 
@@ -568,7 +633,10 @@ mod tests {
         let tail = &input[input.len() - 1920..];
         assert!(out.ends_with(tail));
         let left: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
-        let max_step = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let max_step = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
         assert!(max_step < 0.12, "max step {max_step}");
     }
 
@@ -599,7 +667,10 @@ mod tests {
         out.clear();
         let s = st.process(&input[..20_000], &mut out).unwrap();
         assert_eq!(s.start, 0.0);
-        assert!((out[0] - input[0]).abs() < 1e-6, "no fade-in artefact after reset");
+        assert!(
+            (out[0] - input[0]).abs() < 1e-6,
+            "no fade-in artefact after reset"
+        );
     }
 
     #[test]

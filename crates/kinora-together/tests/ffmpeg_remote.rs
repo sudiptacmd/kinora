@@ -15,7 +15,12 @@ fn guest_decodes_video_frames_from_the_remote_reader() {
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i"])
         .arg("testsrc2=size=320x240:rate=25:duration=3")
-        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+        ])
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"])
         .args(["-movflags", "+faststart"])
         .arg(&path)
@@ -41,8 +46,7 @@ fn guest_decodes_video_frames_from_the_remote_reader() {
 
     let meta = guest.file_meta().clone();
     let reader = guest.take_remote_reader().unwrap();
-    let source =
-        open_source_reader(Box::new(reader), Some(&meta.name), Some(meta.size)).unwrap();
+    let source = open_source_reader(Box::new(reader), Some(&meta.name), Some(meta.size)).unwrap();
     let pipeline = Pipeline::start(source, AudioTarget::default()).unwrap();
     assert_eq!(pipeline.info().width, 320);
     let mut frames = 0;

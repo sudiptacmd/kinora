@@ -1,6 +1,7 @@
 //! cpal output: device/config selection and stream construction.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -8,7 +9,9 @@ use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use kinora_core::{MasterClock, SharedAudioParams};
 
 use crate::dsp::DspControls;
-use crate::engine::{AudioProducer, DEFAULT_BUFFER_MS, EngineHandle, OutputEngine, Shared, engine_pair};
+use crate::engine::{
+    AudioProducer, DEFAULT_BUFFER_MS, EngineHandle, OutputEngine, Shared, engine_pair,
+};
 use crate::error::{AudioError, Result};
 
 /// Options for [`AudioOutput::open_with`].
@@ -22,17 +25,20 @@ pub struct OutputOptions {
 
 impl Default for OutputOptions {
     fn default() -> Self {
-        Self { buffer_ms: DEFAULT_BUFFER_MS, dsp: None }
+        Self {
+            buffer_ms: DEFAULT_BUFFER_MS,
+            dsp: None,
+        }
     }
 }
 
 /// Handle to the running output stream. Keep it alive for as long as audio should play.
 ///
-/// Like `cpal::Stream` it is not `Send` on every platform: create and drop it on one thread
-/// (normally the thread that owns the player engine). The [`AudioProducer`] returned by
-/// `open` *is* `Send` and belongs to the decode thread.
+/// The player thread owns stream control. The [`AudioProducer`] returned by `open` can be
+/// passed to the thread that feeds decoded samples.
 pub struct AudioOutput {
-    _stream: Stream,
+    stream: Stream,
+    suspended: AtomicBool,
     handle: EngineHandle,
     controls: Arc<DspControls>,
     sample_rate: u32,
@@ -68,12 +74,19 @@ fn choose_config(device: &cpal::Device) -> Result<(StreamConfig, SampleFormat)> 
         }
     }
     match default.sample_format() {
-        f @ (SampleFormat::I16 | SampleFormat::U16 | SampleFormat::I32) => Ok((default.config(), f)),
+        f @ (SampleFormat::I16 | SampleFormat::U16 | SampleFormat::I32) => {
+            Ok((default.config(), f))
+        }
         _ => Err(AudioError::NoUsableConfig),
     }
 }
 
-fn build_stream<T>(device: &cpal::Device, config: &StreamConfig, mut engine: OutputEngine, shared: Arc<Shared>) -> Result<Stream>
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    mut engine: OutputEngine,
+    shared: Arc<Shared>,
+) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
@@ -81,7 +94,10 @@ where
         *config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             let ts = info.timestamp();
-            let latency = ts.playback.saturating_duration_since(ts.callback).min(Duration::from_millis(500));
+            let latency = ts
+                .playback
+                .saturating_duration_since(ts.callback)
+                .min(Duration::from_millis(500));
             engine.render(data, latency);
         },
         move |err| {
@@ -95,8 +111,19 @@ where
 
 impl AudioOutput {
     /// Open the default output device with default options.
-    pub fn open(params: Arc<SharedAudioParams>, clock: Arc<MasterClock>) -> Result<(Self, AudioProducer)> {
+    pub fn open(
+        params: Arc<SharedAudioParams>,
+        clock: Arc<MasterClock>,
+    ) -> Result<(Self, AudioProducer)> {
         Self::open_with(params, clock, OutputOptions::default())
+    }
+
+    /// Open the device while playback is being prepared, with the callback gated to silence.
+    pub fn open_paused(
+        params: Arc<SharedAudioParams>,
+        clock: Arc<MasterClock>,
+    ) -> Result<(Self, AudioProducer)> {
+        Self::open_stream(params, clock, OutputOptions::default(), true)
     }
 
     /// Open the default output device. Returns the output handle and the producer to feed.
@@ -109,9 +136,21 @@ impl AudioOutput {
         clock: Arc<MasterClock>,
         options: OutputOptions,
     ) -> Result<(Self, AudioProducer)> {
+        Self::open_stream(params, clock, options, false)
+    }
+
+    fn open_stream(
+        params: Arc<SharedAudioParams>,
+        clock: Arc<MasterClock>,
+        options: OutputOptions,
+        paused: bool,
+    ) -> Result<(Self, AudioProducer)> {
         let host = cpal::default_host();
         let device = host.default_output_device().ok_or(AudioError::NoDevice)?;
-        let device_name = device.description().map(|d| d.name().to_string()).unwrap_or_default();
+        let device_name = device
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_default();
         let (config, format) = choose_config(&device)?;
         let controls = options.dsp.unwrap_or_default();
         let (producer, engine, shared) = engine_pair(
@@ -123,18 +162,29 @@ impl AudioOutput {
             Arc::clone(&controls),
         )?;
         let stream = match format {
-            SampleFormat::F32 => build_stream::<f32>(&device, &config, engine, Arc::clone(&shared))?,
-            SampleFormat::I16 => build_stream::<i16>(&device, &config, engine, Arc::clone(&shared))?,
-            SampleFormat::U16 => build_stream::<u16>(&device, &config, engine, Arc::clone(&shared))?,
-            SampleFormat::I32 => build_stream::<i32>(&device, &config, engine, Arc::clone(&shared))?,
+            SampleFormat::F32 => {
+                build_stream::<f32>(&device, &config, engine, Arc::clone(&shared))?
+            }
+            SampleFormat::I16 => {
+                build_stream::<i16>(&device, &config, engine, Arc::clone(&shared))?
+            }
+            SampleFormat::U16 => {
+                build_stream::<u16>(&device, &config, engine, Arc::clone(&shared))?
+            }
+            SampleFormat::I32 => {
+                build_stream::<i32>(&device, &config, engine, Arc::clone(&shared))?
+            }
             _ => return Err(AudioError::NoUsableConfig),
         };
+        let handle = EngineHandle::new(shared);
+        handle.set_paused(paused);
         stream.play()?;
         tracing::info!(device = %device_name, rate = config.sample_rate, channels = config.channels, ?format, "audio output opened");
         Ok((
             Self {
-                _stream: stream,
-                handle: EngineHandle::new(shared),
+                stream,
+                suspended: AtomicBool::new(false),
+                handle,
                 controls,
                 sample_rate: config.sample_rate,
                 channels: config.channels,
@@ -160,9 +210,27 @@ impl AudioOutput {
     pub fn pause(&self) {
         self.handle.set_paused(true);
     }
+
+    /// Stop device callbacks once the fade has completed. Backends that cannot
+    /// suspend keep using the engine's silent callback.
+    pub fn suspend_if_silent(&self) {
+        if self.is_paused()
+            && self.handle.shared.pause_silent.load(Ordering::Acquire)
+            && self.stream.pause().is_ok()
+        {
+            self.suspended.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Fade back in and continue from where playback paused.
     pub fn resume(&self) {
         self.handle.set_paused(false);
+        if self.suspended.swap(false, Ordering::Relaxed)
+            && let Err(error) = self.stream.play()
+        {
+            self.handle.shared.set_failed();
+            tracing::warn!(%error, "could not resume audio output");
+        }
     }
     pub fn is_paused(&self) -> bool {
         self.handle.is_paused()
@@ -218,7 +286,8 @@ mod tests {
             let frames = step.min(total - pos);
             let mut samples = Vec::with_capacity(frames * usize::from(ch));
             for i in 0..frames {
-                let s = (std::f32::consts::TAU * 440.0 * (pos + i) as f32 / rate as f32).sin() * 0.5;
+                let s =
+                    (std::f32::consts::TAU * 440.0 * (pos + i) as f32 / rate as f32).sin() * 0.5;
                 samples.extend(std::iter::repeat_n(s, usize::from(ch)));
             }
             let mut chunk = AudioChunk {
@@ -247,7 +316,8 @@ mod tests {
     #[test]
     #[ignore = "requires an audio output device"]
     fn reports_format() {
-        let (out, _p) = AudioOutput::open(SharedAudioParams::new(), Arc::new(MasterClock::new())).unwrap();
+        let (out, _p) =
+            AudioOutput::open(SharedAudioParams::new(), Arc::new(MasterClock::new())).unwrap();
         assert!(out.sample_rate() >= 8000);
         assert!(out.channels() >= 1);
         assert!(!out.is_failed());

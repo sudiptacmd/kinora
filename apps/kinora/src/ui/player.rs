@@ -38,7 +38,7 @@ impl App {
             .and_then(|info| info.frame_rate)
             .unwrap_or(30.0)
             * self.rate;
-        let interval = (self.playing() && self.frame.is_some())
+        let interval = (self.playing() && self.frame_size.is_some())
             .then(|| Duration::from_secs_f64(1.0 / hz.clamp(15.0, 144.0)));
         shader(VideoStream {
             frames: self.engine.frames().clone(),

@@ -50,7 +50,11 @@ pub struct Query {
 
 impl Query {
     /// Build a query from a video file name using [`parse_release_name`].
-    pub fn from_file_name(file_name: &str, moviehash: Option<String>, languages: Vec<String>) -> Self {
+    pub fn from_file_name(
+        file_name: &str,
+        moviehash: Option<String>,
+        languages: Vec<String>,
+    ) -> Self {
         let r = parse_release_name(file_name);
         Self {
             moviehash,
@@ -143,7 +147,12 @@ fn leading_int(s: &str) -> Option<u64> {
 /// Extract a [`Quota`] from rate-limit headers (`X-RateLimit-Remaining`, `RateLimit-Limit`,
 /// `X-RateLimit-Reset`, `Retry-After`, ...). `None` if no relevant header is present.
 pub(crate) fn quota_from_headers(resp: &HttpResponse) -> Option<Quota> {
-    let get = |names: &[&str]| names.iter().find_map(|n| resp.header(n)).and_then(leading_int);
+    let get = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| resp.header(n))
+            .and_then(leading_int)
+    };
     let q = Quota {
         remaining: get(&["x-ratelimit-remaining", "ratelimit-remaining"])
             .map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
@@ -162,9 +171,13 @@ pub(crate) fn check_status(resp: &HttpResponse) -> Result<()> {
     let message = serde_json::from_slice::<serde_json::Value>(&resp.body)
         .ok()
         .and_then(|v| {
-            ["message", "error"].iter().find_map(|k| v.get(k).and_then(|m| m.as_str()).map(str::to_owned))
+            ["message", "error"]
+                .iter()
+                .find_map(|k| v.get(k).and_then(|m| m.as_str()).map(str::to_owned))
         })
-        .unwrap_or_else(|| String::from_utf8_lossy(&resp.body[..resp.body.len().min(200)]).into_owned());
+        .unwrap_or_else(|| {
+            String::from_utf8_lossy(&resp.body[..resp.body.len().min(200)]).into_owned()
+        });
     Err(match resp.status {
         401 | 403 => Error::Auth(message),
         406 => Error::QuotaExceeded(message),
@@ -193,7 +206,10 @@ mod tests {
     fn resp(status: u16, headers: &[(&str, &str)], body: &str) -> HttpResponse {
         HttpResponse {
             status,
-            headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
             body: body.as_bytes().to_vec(),
         }
     }
@@ -201,15 +217,30 @@ mod tests {
     #[test]
     fn encoding() {
         assert_eq!(url_encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
-        assert_eq!(query_string(&[("q", "x y".into()), ("n", "1".into())]), "q=x%20y&n=1");
+        assert_eq!(
+            query_string(&[("q", "x y".into()), ("n", "1".into())]),
+            "q=x%20y&n=1"
+        );
     }
 
     #[test]
     fn quota_headers() {
-        let r = resp(200, &[("X-RateLimit-Remaining", "17"), ("ratelimit-limit", "100, 100;w=60"), ("Retry-After", "30")], "");
+        let r = resp(
+            200,
+            &[
+                ("X-RateLimit-Remaining", "17"),
+                ("ratelimit-limit", "100, 100;w=60"),
+                ("Retry-After", "30"),
+            ],
+            "",
+        );
         assert_eq!(
             quota_from_headers(&r),
-            Some(Quota { remaining: Some(17), limit: Some(100), reset_secs: Some(30) })
+            Some(Quota {
+                remaining: Some(17),
+                limit: Some(100),
+                reset_secs: Some(30)
+            })
         );
         assert_eq!(quota_from_headers(&resp(200, &[("x", "y")], "")), None);
     }
@@ -217,18 +248,32 @@ mod tests {
     #[test]
     fn status_mapping() {
         assert!(check_status(&resp(200, &[], "")).is_ok());
-        assert!(matches!(check_status(&resp(401, &[], r#"{"message":"bad key"}"#)), Err(Error::Auth(m)) if m == "bad key"));
-        assert!(matches!(check_status(&resp(406, &[], "{}")), Err(Error::QuotaExceeded(_))));
+        assert!(
+            matches!(check_status(&resp(401, &[], r#"{"message":"bad key"}"#)), Err(Error::Auth(m)) if m == "bad key")
+        );
+        assert!(matches!(
+            check_status(&resp(406, &[], "{}")),
+            Err(Error::QuotaExceeded(_))
+        ));
         assert!(matches!(
             check_status(&resp(429, &[("retry-after", "7")], "")),
-            Err(Error::RateLimited { retry_after_secs: Some(7) })
+            Err(Error::RateLimited {
+                retry_after_secs: Some(7)
+            })
         ));
-        assert!(matches!(check_status(&resp(500, &[], "boom")), Err(Error::Status { status: 500, .. })));
+        assert!(matches!(
+            check_status(&resp(500, &[], "boom")),
+            Err(Error::Status { status: 500, .. })
+        ));
     }
 
     #[test]
     fn query_from_file_name() {
-        let q = Query::from_file_name("The.Show.S02E05.1080p.WEB.x264-GRP.mkv", Some("abc".into()), vec!["en".into()]);
+        let q = Query::from_file_name(
+            "The.Show.S02E05.1080p.WEB.x264-GRP.mkv",
+            Some("abc".into()),
+            vec!["en".into()],
+        );
         assert_eq!(q.query.as_deref(), Some("The Show"));
         assert_eq!((q.season, q.episode), (Some(2), Some(5)));
     }

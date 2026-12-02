@@ -99,7 +99,11 @@ pub fn png_header_only(width: u32, height: u32) -> Vec<u8> {
     for &b in &v[12..] {
         crc ^= u32::from(b);
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     v.extend_from_slice(&(!crc).to_be_bytes());

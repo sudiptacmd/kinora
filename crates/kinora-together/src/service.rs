@@ -285,7 +285,8 @@ impl Drop for PromptGuard {
             .remove(&self.peer)
             .is_some();
         if unanswered {
-            self.bus.send(HostUiEvent::JoinCancelled { peer: self.peer });
+            self.bus
+                .send(HostUiEvent::JoinCancelled { peer: self.peer });
         }
     }
 }

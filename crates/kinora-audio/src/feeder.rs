@@ -74,7 +74,9 @@ impl StretchFeeder {
             return Ok(PushOutcome::WouldBlock(chunk));
         }
         // Validate the format before touching any state.
-        if chunk.sample_rate != self.producer.sample_rate() || chunk.channels != self.producer.channels() {
+        if chunk.sample_rate != self.producer.sample_rate()
+            || chunk.channels != self.producer.channels()
+        {
             return self.producer.push(chunk);
         }
         let ch = usize::from(chunk.channels);
@@ -157,18 +159,28 @@ impl StretchFeeder {
         // `origin` is the pts of the stretcher's frame 0; after drain_tail the stretcher
         // restarted, so spans from here on are relative to the *current* origin.
         let rate = span.len() / out_frames as f64;
-        let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
+        let rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
         let pts0 = origin.saturating_add((span.start * 1e6 / sr).round() as Micros);
         let cap = self.producer.capacity_frames();
         let samples = std::mem::take(&mut self.scratch);
         if out_frames <= cap {
             self.pending.push_back((
-                AudioChunk { pts: pts0, sample_rate: self.producer.sample_rate(), channels: self.producer.channels(), samples },
+                AudioChunk {
+                    pts: pts0,
+                    sample_rate: self.producer.sample_rate(),
+                    channels: self.producer.channels(),
+                    samples,
+                },
                 rate,
             ));
         } else {
             for (i, piece) in samples.chunks(cap * ch).enumerate() {
-                let pts = pts0.saturating_add(((i * cap) as f64 * rate * 1e6 / sr).round() as Micros);
+                let pts =
+                    pts0.saturating_add(((i * cap) as f64 * rate * 1e6 / sr).round() as Micros);
                 self.pending.push_back((
                     AudioChunk {
                         pts,
@@ -209,8 +221,15 @@ mod tests {
     fn rig(ch: u16) -> Rig {
         let params = SharedAudioParams::new();
         let clock = Arc::new(MasterClock::new());
-        let (prod, eng, shared) =
-            engine_pair(SR, ch, 250, Arc::clone(&params), Arc::clone(&clock), DspControls::new()).unwrap();
+        let (prod, eng, shared) = engine_pair(
+            SR,
+            ch,
+            250,
+            Arc::clone(&params),
+            Arc::clone(&clock),
+            DspControls::new(),
+        )
+        .unwrap();
         Rig {
             feeder: StretchFeeder::new(prod, Arc::clone(&params)),
             eng,
@@ -231,7 +250,12 @@ mod tests {
                 samples.push(v as f32);
             }
         }
-        AudioChunk { pts: (start_frame as i64) * 1_000_000 / i64::from(SR), sample_rate: SR, channels: ch, samples }
+        AudioChunk {
+            pts: (start_frame as i64) * 1_000_000 / i64::from(SR),
+            sample_rate: SR,
+            channels: ch,
+            samples,
+        }
     }
 
     fn top_up(r: &mut Rig, next_in: &mut usize, ch: u16) {
@@ -261,7 +285,10 @@ mod tests {
                     // The clock holds the media time of the first sample of this callback.
                     let expect_us = f64::from(k - 1) * 480.0 * rate / f64::from(SR) * 1e6;
                     let clock = r.clock.now() as f64;
-                    assert!((clock - expect_us).abs() < 1_000.0, "rate {rate} cb {k}: clock {clock} expected {expect_us}");
+                    assert!(
+                        (clock - expect_us).abs() < 1_000.0,
+                        "rate {rate} cb {k}: clock {clock} expected {expect_us}"
+                    );
                     checked += 1;
                 }
             }
@@ -294,7 +321,8 @@ mod tests {
                 // Mean over the callback removes the 300 Hz tone (3 whole periods per 480).
                 let mean: f64 = out.iter().map(|x| f64::from(*x)).sum::<f64>() / 480.0;
                 let content_us = mean / 0.6 * LEN_S * 1e6;
-                let clock_mid = r.clock.now() as f64 + 240.0 / f64::from(SR) * 1e6 * r.params.rate();
+                let clock_mid =
+                    r.clock.now() as f64 + 240.0 / f64::from(SR) * 1e6 * r.params.rate();
                 worst = worst.max((content_us - clock_mid).abs());
                 checks += 1;
             }
@@ -337,7 +365,11 @@ mod tests {
         let v = first_new.expect("new audio plays");
         assert!(v < 0.05, "starts from near silence: {v}");
         assert!(max_step < 0.05, "smooth transitions, step {max_step}");
-        assert!(r.clock.now() >= 7_000_000, "clock re-anchored: {}", r.clock.now());
+        assert!(
+            r.clock.now() >= 7_000_000,
+            "clock re-anchored: {}",
+            r.clock.now()
+        );
     }
 
     #[test]

@@ -4,34 +4,44 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use kinora_image::{Animation, DecodeOptions, Error, ImageFormat, decode_bytes, is_animated, sniff_refined, synth};
+use kinora_image::{
+    Animation, DecodeOptions, Error, ImageFormat, decode_bytes, is_animated, sniff_refined, synth,
+};
 
 const W: u32 = 48;
 const H: u32 = 32;
 
 fn rgba() -> image::RgbaImage {
-    image::RgbaImage::from_fn(W, H, |x, y| image::Rgba([(x * 5) as u8, (y * 7) as u8, 128, 255]))
+    image::RgbaImage::from_fn(W, H, |x, y| {
+        image::Rgba([(x * 5) as u8, (y * 7) as u8, 128, 255])
+    })
 }
 
 fn encode(fmt: image::ImageFormat) -> Vec<u8> {
     let mut buf = Vec::new();
     match fmt {
         // JPEG/ICO-with-alpha quirks: go through RGB where the encoder insists.
-        image::ImageFormat::Jpeg => {
-            image::DynamicImage::ImageRgba8(rgba()).to_rgb8().write_to(&mut Cursor::new(&mut buf), fmt).unwrap()
-        }
+        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(rgba())
+            .to_rgb8()
+            .write_to(&mut Cursor::new(&mut buf), fmt)
+            .unwrap(),
         _ => rgba().write_to(&mut Cursor::new(&mut buf), fmt).unwrap(),
     }
     buf
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 fn check_dims(bytes: &[u8], fmt: ImageFormat) {
     assert_eq!(sniff_refined(bytes), Some(fmt));
-    let img = decode_bytes(bytes, &DecodeOptions::default()).unwrap_or_else(|e| panic!("{fmt:?}: {e}"));
+    let img =
+        decode_bytes(bytes, &DecodeOptions::default()).unwrap_or_else(|e| panic!("{fmt:?}: {e}"));
     assert_eq!((img.width, img.height), (W, H), "{fmt:?}");
     assert_eq!(img.rgba.len(), (W * H * 4) as usize);
 }
@@ -50,7 +60,12 @@ fn still_formats_decode() {
 
 #[test]
 fn pixels_survive_lossless_roundtrips() {
-    for fmt in [image::ImageFormat::Png, image::ImageFormat::Bmp, image::ImageFormat::Tiff, image::ImageFormat::Qoi] {
+    for fmt in [
+        image::ImageFormat::Png,
+        image::ImageFormat::Bmp,
+        image::ImageFormat::Tiff,
+        image::ImageFormat::Qoi,
+    ] {
         let img = decode_bytes(&encode(fmt), &DecodeOptions::default()).unwrap();
         assert_eq!(img.rgba, rgba().into_raw(), "{fmt:?}");
     }
@@ -84,7 +99,10 @@ fn frames(name: &str, fmt: ImageFormat) -> Vec<kinora_image::AnimFrame> {
     let data: Arc<[u8]> = fixture(name).into();
     assert_eq!(sniff_refined(&data), Some(fmt));
     assert!(is_animated(fmt, &data), "{name} should be flagged animated");
-    Animation::from_bytes(data, None).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    Animation::from_bytes(data, None)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
 }
 
 fn dominant(p: &[u8]) -> usize {
@@ -93,7 +111,11 @@ fn dominant(p: &[u8]) -> usize {
 
 #[test]
 fn animated_formats_yield_all_frames_in_order() {
-    for (name, fmt) in [("anim.gif", ImageFormat::Gif), ("anim.apng", ImageFormat::Png), ("anim.webp", ImageFormat::WebP)] {
+    for (name, fmt) in [
+        ("anim.gif", ImageFormat::Gif),
+        ("anim.apng", ImageFormat::Png),
+        ("anim.webp", ImageFormat::WebP),
+    ] {
         let f = frames(name, fmt);
         assert_eq!(f.len(), 3, "{name}");
         // red, green, blue
@@ -116,7 +138,14 @@ fn animation_restart_loops() {
 
 #[test]
 fn truncated_and_garbled_fixtures_never_panic() {
-    for name in ["anim.gif", "anim.apng", "anim.webp", "still.jxl", "still.avif", "still.heic"] {
+    for name in [
+        "anim.gif",
+        "anim.apng",
+        "anim.webp",
+        "still.jxl",
+        "still.avif",
+        "still.heic",
+    ] {
         let data = fixture(name);
         for cut in (0..data.len()).step_by(7) {
             let _ = decode_bytes(&data[..cut], &DecodeOptions::default());

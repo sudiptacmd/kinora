@@ -5,8 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::model::{
-    AssEvent, AssStyle, Cue, CueContent, DEFAULT_CUE_DURATION, Format, Rgba, TextStyle,
-    Track,
+    AssEvent, AssStyle, Cue, CueContent, DEFAULT_CUE_DURATION, Format, Rgba, TextStyle, Track,
 };
 use crate::text::{
     MAX_CUES, MAX_INPUT_BYTES, SpanBuilder, decode_text, normalize_newlines, parse_timestamp,
@@ -15,7 +14,10 @@ use crate::text::{
 /// Parse ASS/SSA bytes. Only fails on oversized input.
 pub fn parse(bytes: &[u8]) -> Result<Track> {
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(Error::InputTooLarge { size: bytes.len(), max: MAX_INPUT_BYTES });
+        return Err(Error::InputTooLarge {
+            size: bytes.len(),
+            max: MAX_INPUT_BYTES,
+        });
     }
     Ok(parse_str(&decode_text(bytes)))
 }
@@ -33,7 +35,9 @@ const DEFAULT_STYLE_FORMAT: &str = "Name,Fontname,Fontsize,PrimaryColour,Seconda
 const DEFAULT_EVENT_FORMAT: &str = "Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text";
 
 fn split_format(s: &str) -> Vec<String> {
-    s.split(',').map(|f| f.trim().to_ascii_lowercase()).collect()
+    s.split(',')
+        .map(|f| f.trim().to_ascii_lowercase())
+        .collect()
 }
 
 /// Parse already-decoded ASS/SSA text.
@@ -66,7 +70,9 @@ pub fn parse_str(text: &str) -> Track {
             };
             continue;
         }
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let key = key.trim().to_ascii_lowercase();
         let value = value.trim_start();
         match section {
@@ -93,10 +99,20 @@ pub fn parse_str(text: &str) -> Track {
     }
 
     let col = |name: &str| event_fmt.iter().position(|f| f == name);
-    let (c_layer, c_start, c_end, c_style, c_name) =
-        (col("layer").or(col("marked")), col("start"), col("end"), col("style"), col("name"));
-    let (c_ml, c_mr, c_mv, c_eff, c_text) =
-        (col("marginl"), col("marginr"), col("marginv"), col("effect"), col("text"));
+    let (c_layer, c_start, c_end, c_style, c_name) = (
+        col("layer").or(col("marked")),
+        col("start"),
+        col("end"),
+        col("style"),
+        col("name"),
+    );
+    let (c_ml, c_mr, c_mv, c_eff, c_text) = (
+        col("marginl"),
+        col("marginr"),
+        col("marginv"),
+        col("effect"),
+        col("text"),
+    );
     let (Some(c_start), Some(c_text)) = (c_start, c_text) else {
         return Track::new(if ssa { Format::Ssa } else { Format::Ass }, Vec::new())
             .with_ass_info(styles, res_x.zip(res_y));
@@ -117,11 +133,19 @@ pub fn parse_str(text: &str) -> Track {
             continue;
         }
         let style_name = get(c_style).trim_start_matches('*');
-        let style_name = if style_name.is_empty() { "Default" } else { style_name };
+        let style_name = if style_name.is_empty() {
+            "Default"
+        } else {
+            style_name
+        };
         let base = styles
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(style_name))
-            .or_else(|| styles.iter().find(|s| s.name.eq_ignore_ascii_case("Default")))
+            .or_else(|| {
+                styles
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case("Default"))
+            })
             .cloned()
             .unwrap_or_default();
         let parsed = parse_ass_text(text, &base, &styles);
@@ -213,7 +237,11 @@ fn parse_style(value: &str, fmt: &[String], ssa: bool) -> AssStyle {
             "shadow" => st.shadow = num().unwrap_or(st.shadow),
             "alignment" => {
                 if let Ok(a) = v.parse::<i32>() {
-                    let n = if ssa { ssa_alignment(a) } else { u8::try_from(a).ok() };
+                    let n = if ssa {
+                        ssa_alignment(a)
+                    } else {
+                        u8::try_from(a).ok()
+                    };
                     if let Some(n) = n.filter(|n| (1..=9).contains(n)) {
                         st.alignment = n;
                     }
@@ -238,7 +266,13 @@ struct ParsedText {
 }
 
 fn base_text_style(s: &AssStyle) -> TextStyle {
-    TextStyle { bold: s.bold, italic: s.italic, underline: s.underline, strike: s.strike, color: None }
+    TextStyle {
+        bold: s.bold,
+        italic: s.italic,
+        underline: s.underline,
+        strike: s.strike,
+        color: None,
+    }
 }
 
 /// Split an override block body into tags at top-level backslashes (parentheses are respected so
@@ -269,7 +303,12 @@ fn split_tags(block: &str) -> Vec<&str> {
 fn tag_args(tag: &str) -> Option<Vec<f32>> {
     let open = tag.find('(')?;
     let inner = tag[open + 1..].trim_end().trim_end_matches(')');
-    Some(inner.split(',').filter_map(|a| a.trim().parse::<f32>().ok()).collect())
+    Some(
+        inner
+            .split(',')
+            .filter_map(|a| a.trim().parse::<f32>().ok())
+            .collect(),
+    )
 }
 
 fn parse_ass_text(text: &str, base: &AssStyle, styles: &[AssStyle]) -> ParsedText {
@@ -290,7 +329,15 @@ fn parse_ass_text(text: &str, base: &AssStyle, styles: &[AssStyle]) -> ParsedTex
             }
             buf.clear();
             for tag in split_tags(&rest[1..end]) {
-                apply_override(tag, base, styles, &mut cur, &mut alignment, &mut pos, &mut drawing);
+                apply_override(
+                    tag,
+                    base,
+                    styles,
+                    &mut cur,
+                    &mut alignment,
+                    &mut pos,
+                    &mut drawing,
+                );
             }
             i += end + 1;
             continue;
@@ -319,7 +366,11 @@ fn parse_ass_text(text: &str, base: &AssStyle, styles: &[AssStyle]) -> ParsedTex
     if !drawing {
         out.push(&buf, cur);
     }
-    ParsedText { spans: out.finish(), alignment, pos }
+    ParsedText {
+        spans: out.finish(),
+        alignment,
+        pos,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -333,7 +384,11 @@ fn apply_override(
     drawing: &mut bool,
 ) {
     let tag = tag.trim();
-    let digits = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<i64>().ok()).flatten();
+    let digits = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<i64>().ok())
+            .flatten()
+    };
     if let Some(rest) = tag.strip_prefix("pos") {
         if pos.is_none()
             && rest.starts_with('(')
@@ -349,26 +404,45 @@ fn apply_override(
             *pos = Some((x, y));
         }
     } else if let Some(rest) = tag.strip_prefix("an") {
-        if let Some(n) = digits(rest).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=9).contains(n)) {
+        if let Some(n) = digits(rest)
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| (1..=9).contains(n))
+        {
             alignment.get_or_insert(n);
         }
     } else if let Some(rest) = tag.strip_prefix('a').filter(|r| digits(r).is_some()) {
-        if let Some(n) = digits(rest).and_then(|n| i32::try_from(n).ok()).and_then(ssa_alignment) {
+        if let Some(n) = digits(rest)
+            .and_then(|n| i32::try_from(n).ok())
+            .and_then(ssa_alignment)
+        {
             alignment.get_or_insert(n);
         }
-    } else if let Some(rest) = tag.strip_prefix('b').filter(|r| r.is_empty() || digits(r).is_some()) {
+    } else if let Some(rest) = tag
+        .strip_prefix('b')
+        .filter(|r| r.is_empty() || digits(r).is_some())
+    {
         cur.bold = digits(rest).map_or(base.bold, |n| n > 0);
-    } else if let Some(rest) = tag.strip_prefix('i').filter(|r| r.is_empty() || digits(r).is_some()) {
+    } else if let Some(rest) = tag
+        .strip_prefix('i')
+        .filter(|r| r.is_empty() || digits(r).is_some())
+    {
         cur.italic = digits(rest).map_or(base.italic, |n| n > 0);
-    } else if let Some(rest) = tag.strip_prefix('u').filter(|r| r.is_empty() || digits(r).is_some()) {
+    } else if let Some(rest) = tag
+        .strip_prefix('u')
+        .filter(|r| r.is_empty() || digits(r).is_some())
+    {
         cur.underline = digits(rest).map_or(base.underline, |n| n > 0);
-    } else if let Some(rest) = tag.strip_prefix('s').filter(|r| r.is_empty() || digits(r).is_some()) {
+    } else if let Some(rest) = tag
+        .strip_prefix('s')
+        .filter(|r| r.is_empty() || digits(r).is_some())
+    {
         cur.strike = digits(rest).map_or(base.strike, |n| n > 0);
     } else if let Some(rest) = tag.strip_prefix("1c").or_else(|| tag.strip_prefix('c')) {
         if rest.is_empty() {
             cur.color = None;
         } else if rest.starts_with(['&', 'H', 'h'])
-            && let Some(c) = parse_ass_color(&rest.replacen(['H', 'h'], "&H", 1).replace("&&H", "&H"))
+            && let Some(c) =
+                parse_ass_color(&rest.replacen(['H', 'h'], "&H", 1).replace("&&H", "&H"))
         {
             cur.color = Some(c);
         }
@@ -376,7 +450,10 @@ fn apply_override(
         let style = if rest.is_empty() {
             base
         } else {
-            styles.iter().find(|s| s.name.eq_ignore_ascii_case(rest.trim())).unwrap_or(base)
+            styles
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(rest.trim()))
+                .unwrap_or(base)
         };
         *cur = base_text_style(style);
     } else if let Some(rest) = tag.strip_prefix('p').filter(|r| digits(r).is_some()) {
@@ -413,17 +490,28 @@ mod tests {
         let c0 = &tr.cues()[0];
         assert_eq!((c0.start, c0.end), (1_000_000, 3_500_000));
         assert_eq!(c0.plain_text(), "Hello, world!\nline two");
-        assert!(c0.spans().iter().any(|s| s.style.italic && s.text == "world"));
-        let CueContent::Ass(e0) = &c0.content else { panic!() };
+        assert!(
+            c0.spans()
+                .iter()
+                .any(|s| s.style.italic && s.text == "world")
+        );
+        let CueContent::Ass(e0) = &c0.content else {
+            panic!()
+        };
         assert_eq!(e0.name, "Bob");
         assert!(c0.spans()[0].style.bold, "inherits bold from style");
 
-        let CueContent::Ass(e1) = &tr.cues()[1].content else { panic!() };
+        let CueContent::Ass(e1) = &tr.cues()[1].content else {
+            panic!()
+        };
         assert_eq!(e1.alignment, Some(7));
         assert_eq!(e1.pos, Some((100.0, 200.0)));
         assert_eq!(e1.layer, 1);
         assert_eq!(tr.cues()[1].plain_text(), "Sign text");
-        assert_eq!(tr.cues()[1].spans()[0].style.color, Some(Rgba::rgb(255, 0, 0)));
+        assert_eq!(
+            tr.cues()[1].spans()[0].style.color,
+            Some(Rgba::rgb(255, 0, 0))
+        );
         assert_eq!(tr.cues()[1].spans()[1].style.color, None);
     }
 
@@ -434,7 +522,10 @@ mod tests {
         let tr = parse_str(src);
         assert_eq!(tr.format(), Format::Ssa);
         assert_eq!(tr.style("Default").unwrap().alignment, 8);
-        assert_eq!(tr.style("Default").unwrap().primary, Rgba::rgb(255, 255, 255));
+        assert_eq!(
+            tr.style("Default").unwrap().primary,
+            Rgba::rgb(255, 255, 255)
+        );
         let _ = tr.len();
 
         let src2 = "[Events]\nFormat: Start, End, Style, Text\nDialogue: 0:00:01.00,0:00:02.00,Default,a,b,c\n";
@@ -456,18 +547,36 @@ mod tests {
     fn legacy_a_tag_and_move() {
         let src = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,X,,0,0,0,,{\\a6\\move(1,2,3,4)}x\n";
         let tr = parse_str(src);
-        let CueContent::Ass(e) = &tr.cues()[0].content else { panic!() };
+        let CueContent::Ass(e) = &tr.cues()[0].content else {
+            panic!()
+        };
         assert_eq!(e.alignment, Some(8));
         assert_eq!(e.pos, Some((1.0, 2.0)));
     }
 
     #[test]
     fn colors() {
-        assert_eq!(parse_ass_color("&H00FF8000"), Some(Rgba { r: 0, g: 0x80, b: 0xFF, a: 255 }));
+        assert_eq!(
+            parse_ass_color("&H00FF8000"),
+            Some(Rgba {
+                r: 0,
+                g: 0x80,
+                b: 0xFF,
+                a: 255
+            })
+        );
         assert_eq!(parse_ass_color("&H80000000").unwrap().a, 127);
         assert_eq!(parse_ass_color("&HFF&"), Some(Rgba::rgb(255, 0, 0)));
         assert_eq!(parse_ass_color("16711680"), Some(Rgba::rgb(0, 0, 255)));
-        assert_eq!(parse_ass_color("-1"), Some(Rgba { r: 255, g: 255, b: 255, a: 0 }));
+        assert_eq!(
+            parse_ass_color("-1"),
+            Some(Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 0
+            })
+        );
         assert_eq!(parse_ass_color("&H"), None);
         assert_eq!(parse_ass_color("&HZZ"), None);
         assert_eq!(parse_ass_color("&H123456789"), None);
@@ -484,9 +593,17 @@ mod tests {
     #[test]
     fn malformed_never_panics() {
         for s in [
-            "", "[Events]", "[Events]\nDialogue:", "[Events]\nFormat:\nDialogue: x", "[Script Info]\nPlayResX: abc\nPlayResY: -5",
-            "[V4+ Styles]\nStyle: ,,,,,,", "[V4+ Styles]\nFormat:\nStyle:", "[Events]\nFormat: Start,End,Text\nDialogue: 99999999999999999999:00:00.00,1,x",
-            "[Events]\nFormat: Text\nDialogue: x", "{{{{\\\\\\", "[Events]\nFormat: Start,End,Text\nDialogue: 0:00:01.00,0:00:02.00,{\\pos(}x{\\t(\\}",
+            "",
+            "[Events]",
+            "[Events]\nDialogue:",
+            "[Events]\nFormat:\nDialogue: x",
+            "[Script Info]\nPlayResX: abc\nPlayResY: -5",
+            "[V4+ Styles]\nStyle: ,,,,,,",
+            "[V4+ Styles]\nFormat:\nStyle:",
+            "[Events]\nFormat: Start,End,Text\nDialogue: 99999999999999999999:00:00.00,1,x",
+            "[Events]\nFormat: Text\nDialogue: x",
+            "{{{{\\\\\\",
+            "[Events]\nFormat: Start,End,Text\nDialogue: 0:00:01.00,0:00:02.00,{\\pos(}x{\\t(\\}",
             "[V4+ Styles]\nFormat: Name,Alignment\nStyle: a,99999999999",
         ] {
             let _ = parse_str(s);

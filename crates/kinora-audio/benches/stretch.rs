@@ -8,7 +8,8 @@ fn stereo_tone(secs: f64) -> Vec<f32> {
     let mut v = Vec::with_capacity(frames * 2);
     for i in 0..frames {
         let t = i as f64 / f64::from(SR);
-        let s = 0.3 * (std::f64::consts::TAU * 220.0 * t).sin() + 0.2 * (std::f64::consts::TAU * 1760.0 * t).sin();
+        let s = 0.3 * (std::f64::consts::TAU * 220.0 * t).sin()
+            + 0.2 * (std::f64::consts::TAU * 1760.0 * t).sin();
         v.push(s as f32);
         v.push((s * 0.8) as f32);
     }

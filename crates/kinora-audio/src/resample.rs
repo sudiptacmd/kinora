@@ -39,14 +39,22 @@ impl std::fmt::Debug for Resampler {
 impl Resampler {
     pub fn new(in_rate: u32, out_rate: u32, channels: u16) -> Result<Self> {
         if in_rate == 0 || out_rate == 0 || channels == 0 {
-            return Err(AudioError::InvalidArgument("rates and channels must be non-zero"));
+            return Err(AudioError::InvalidArgument(
+                "rates and channels must be non-zero",
+            ));
         }
         let ch = usize::from(channels);
         let (inner, scratch, delay_left) = if in_rate == out_rate {
             (None, Vec::new(), 0)
         } else {
-            let r = Fft::<f32>::new(in_rate as usize, out_rate as usize, CHUNK_FRAMES, ch, FixedSync::Input)
-                .map_err(|e| AudioError::Resample(e.to_string()))?;
+            let r = Fft::<f32>::new(
+                in_rate as usize,
+                out_rate as usize,
+                CHUNK_FRAMES,
+                ch,
+                FixedSync::Input,
+            )
+            .map_err(|e| AudioError::Resample(e.to_string()))?;
             let scratch = vec![0.0; r.output_frames_max() * ch];
             let delay = r.output_delay();
             (Some(r), scratch, delay)
@@ -81,7 +89,9 @@ impl Resampler {
     /// Convert `input` (interleaved) and append to `out`.
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) -> Result<()> {
         if !input.len().is_multiple_of(self.channels) {
-            return Err(AudioError::InvalidArgument("input is not a whole number of frames"));
+            return Err(AudioError::InvalidArgument(
+                "input is not a whole number of frames",
+            ));
         }
         if self.inner.is_none() {
             out.extend_from_slice(input);
@@ -94,7 +104,9 @@ impl Resampler {
 
     fn run_full_chunks(&mut self, out: &mut Vec<f32>) -> Result<()> {
         let ch = self.channels;
-        let Some(inner) = self.inner.as_mut() else { return Ok(()) };
+        let Some(inner) = self.inner.as_mut() else {
+            return Ok(());
+        };
         let mut consumed = 0usize;
         loop {
             let need = inner.input_frames_next();
@@ -102,8 +114,9 @@ impl Resampler {
                 break;
             }
             let out_max = self.scratch.len() / ch;
-            let input = InterleavedSlice::new(&self.pending[consumed..consumed + need * ch], ch, need)
-                .map_err(|e| AudioError::Resample(e.to_string()))?;
+            let input =
+                InterleavedSlice::new(&self.pending[consumed..consumed + need * ch], ch, need)
+                    .map_err(|e| AudioError::Resample(e.to_string()))?;
             let mut output = InterleavedSlice::new_mut(&mut self.scratch[..], ch, out_max)
                 .map_err(|e| AudioError::Resample(e.to_string()))?;
             let (nin, nout) = inner
@@ -125,12 +138,16 @@ impl Resampler {
         if self.inner.is_none() {
             return Ok(());
         }
-        let expected = ((self.in_frames as f64) * f64::from(self.out_rate) / f64::from(self.in_rate)).round() as u64;
+        let expected = ((self.in_frames as f64) * f64::from(self.out_rate)
+            / f64::from(self.in_rate))
+        .round() as u64;
         let start_len = out.len();
         let mut guard = 0;
         while self.out_frames < expected && guard < 64 {
             guard += 1;
-            let Some(inner) = self.inner.as_mut() else { break };
+            let Some(inner) = self.inner.as_mut() else {
+                break;
+            };
             let need = inner.input_frames_next();
             let have = (self.pending.len() / ch).min(need);
             self.pending.resize(need * ch, 0.0);

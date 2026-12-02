@@ -9,10 +9,9 @@
 
 use std::sync::Arc;
 
-use iced::mouse;
-use iced::wgpu;
-use iced::widget::shader::{self, Viewport};
 use iced::Rectangle;
+use iced::mouse;
+use iced::widget::shader::{self, Viewport};
 use kinora_core::VideoFrame;
 
 use crate::{Scaling, VideoRenderer};
@@ -34,7 +33,12 @@ impl VideoProgram {
     }
 
     pub fn new(frame: Option<Arc<VideoFrame>>, serial: u64, scaling: Scaling) -> Self {
-        Self { frame, serial, scaling, corner_radius: 0.0 }
+        Self {
+            frame,
+            serial,
+            scaling,
+            corner_radius: 0.0,
+        }
     }
 }
 
@@ -42,8 +46,18 @@ impl<Message> shader::Program<Message> for VideoProgram {
     type State = ();
     type Primitive = VideoPrimitive;
 
-    fn draw(&self, _state: &Self::State, _cursor: mouse::Cursor, _bounds: Rectangle) -> VideoPrimitive {
-        VideoPrimitive { frame: self.frame.clone(), serial: self.serial, scaling: self.scaling, corner_radius: self.corner_radius }
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> VideoPrimitive {
+        VideoPrimitive {
+            frame: self.frame.clone(),
+            serial: self.serial,
+            scaling: self.scaling,
+            corner_radius: self.corner_radius,
+        }
     }
 }
 
@@ -61,11 +75,25 @@ pub struct VideoPrimitive {
 pub struct VideoPipeline {
     renderer: VideoRenderer,
     uploaded: Option<u64>,
+    prepared: bool,
 }
 
 impl shader::Pipeline for VideoPipeline {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        Self { renderer: VideoRenderer::new(device, queue, format), uploaded: None }
+        Self {
+            renderer: VideoRenderer::new(device, queue, format),
+            uploaded: None,
+            prepared: false,
+        }
+    }
+
+    fn trim(&mut self) {
+        // Iced retains the pipeline when its widget goes away. Release the plane
+        // textures when the window paints Home, Photos, or another view without video.
+        if !std::mem::take(&mut self.prepared) {
+            self.renderer.clear_frame();
+            self.uploaded = None;
+        }
     }
 }
 
@@ -85,6 +113,7 @@ impl shader::Primitive for VideoPrimitive {
             pipeline.uploaded = None;
             return;
         };
+        pipeline.prepared = true;
         if pipeline.uploaded != Some(self.serial) {
             match pipeline.renderer.upload(device, queue, frame) {
                 Ok(()) => pipeline.uploaded = Some(self.serial),

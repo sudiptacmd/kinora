@@ -32,7 +32,12 @@ fn sniff_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
     }
     let pairs = sample.len() / 2;
     let even_zero = sample.iter().step_by(2).filter(|&&b| b == 0).count();
-    let odd_zero = sample.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+    let odd_zero = sample
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter(|&&b| b == 0)
+        .count();
     if odd_zero * 3 > pairs && even_zero == 0 {
         Some(UTF_16LE)
     } else if even_zero * 3 > pairs && odd_zero == 0 {
@@ -112,7 +117,12 @@ pub(crate) fn parse_html_color(s: &str) -> Option<Rgba> {
                 Some(Rgba::rgb(d(0)?, d(1)?, d(2)?))
             }
             6 => Some(Rgba::rgb(h(0)?, h(2)?, h(4)?)),
-            8 => Some(Rgba { r: h(0)?, g: h(2)?, b: h(4)?, a: h(6)? }),
+            8 => Some(Rgba {
+                r: h(0)?,
+                g: h(2)?,
+                b: h(4)?,
+                a: h(6)?,
+            }),
             _ => None,
         };
     }
@@ -153,7 +163,10 @@ impl SpanBuilder {
             last.text.push_str(text);
             return;
         }
-        self.spans.push(Span { text: text.to_owned(), style });
+        self.spans.push(Span {
+            text: text.to_owned(),
+            style,
+        });
     }
 
     /// Finish: trim surrounding whitespace/newlines of the whole text, drop empty spans.
@@ -306,12 +319,7 @@ pub(crate) fn parse_markup(input: &str, mode: Markup) -> (Vec<Span>, Option<u8>)
     (out.finish(), alignment)
 }
 
-fn apply_tag(
-    body: &str,
-    mode: Markup,
-    stack: &mut Vec<(String, TextStyle)>,
-    cur: &mut TextStyle,
-) {
+fn apply_tag(body: &str, mode: Markup, stack: &mut Vec<(String, TextStyle)>, cur: &mut TextStyle) {
     if let Some(close) = body.strip_prefix('/') {
         let name = tag_name(close);
         if let Some(pos) = stack.iter().rposition(|(n, _)| *n == name) {
@@ -377,8 +385,19 @@ mod tests {
     #[test]
     fn timestamps_reject_garbage() {
         for bad in [
-            "", "abc", "1", "1:2:3:4", "00:00:xx", "99999999999999999999:00:00", "99999:00:00,000",
-            "00:00:01,x", "--1:00", "+1:00", ":", "::", "1::2",
+            "",
+            "abc",
+            "1",
+            "1:2:3:4",
+            "00:00:xx",
+            "99999999999999999999:00:00",
+            "99999:00:00,000",
+            "00:00:01,x",
+            "--1:00",
+            "+1:00",
+            ":",
+            "::",
+            "1::2",
         ] {
             assert_eq!(parse_timestamp(bad), None, "{bad}");
         }
@@ -403,7 +422,10 @@ mod tests {
         let text: String = s.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(text, "bold ital & x");
         assert!(s[0].style.bold);
-        assert!(s.iter().any(|x| x.style.italic && x.style.underline && x.text == "al"));
+        assert!(
+            s.iter()
+                .any(|x| x.style.italic && x.style.underline && x.text == "al")
+        );
     }
 
     #[test]
@@ -416,7 +438,10 @@ mod tests {
 
     #[test]
     fn markup_vtt() {
-        let (s, _) = parse_markup("<v Bob><c.yellow>hey</c> <00:00:01.000>you</v>", Markup::Vtt);
+        let (s, _) = parse_markup(
+            "<v Bob><c.yellow>hey</c> <00:00:01.000>you</v>",
+            Markup::Vtt,
+        );
         assert_eq!(s[0].style.color, Some(Rgba::rgb(255, 255, 0)));
         let text: String = s.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(text, "hey you");
@@ -425,7 +450,10 @@ mod tests {
     #[test]
     fn markup_literal_angle_and_unclosed() {
         let (s, _) = parse_markup("1 < 2 and <3 <b>unclosed", Markup::Srt);
-        assert_eq!(s.iter().map(|x| x.text.as_str()).collect::<String>(), "1 < 2 and <3 unclosed");
+        assert_eq!(
+            s.iter().map(|x| x.text.as_str()).collect::<String>(),
+            "1 < 2 and <3 unclosed"
+        );
         let (s, _) = parse_markup("a & b &bogus; &#65;&#x42;", Markup::Srt);
         assert_eq!(s[0].text, "a & b &bogus; AB");
         assert!(parse_markup("   \n ", Markup::Srt).0.is_empty());

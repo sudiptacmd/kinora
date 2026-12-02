@@ -53,6 +53,7 @@ struct Marker {
 #[derive(Debug, Default)]
 pub struct Shared {
     paused: AtomicBool,
+    pub(crate) pause_silent: AtomicBool,
     epoch: AtomicU32,
     failed: AtomicBool,
     underruns: AtomicU64,
@@ -137,7 +138,9 @@ impl AudioProducer {
     /// Queue device-format samples already converted to `rate` media seconds per output second.
     pub fn push_at_rate(&mut self, chunk: AudioChunk, rate: f64) -> Result<PushOutcome> {
         if !rate.is_finite() || rate <= 0.0 {
-            return Err(AudioError::InvalidArgument("playback rate must be finite and positive"));
+            return Err(AudioError::InvalidArgument(
+                "playback rate must be finite and positive",
+            ));
         }
         if chunk.sample_rate != self.sample_rate || chunk.channels != self.channels {
             return Err(AudioError::FormatMismatch {
@@ -153,10 +156,16 @@ impl AudioProducer {
             return Ok(PushOutcome::Pushed);
         }
         if !len.is_multiple_of(ch) {
-            return Err(AudioError::PartialFrame { samples: len, channels: self.channels });
+            return Err(AudioError::PartialFrame {
+                samples: len,
+                channels: self.channels,
+            });
         }
         if len > self.capacity {
-            return Err(AudioError::ChunkTooLarge { samples: len, capacity: self.capacity });
+            return Err(AudioError::ChunkTooLarge {
+                samples: len,
+                capacity: self.capacity,
+            });
         }
         if self.samples.vacant_len() < len || self.markers.vacant_len() == 0 {
             return Ok(PushOutcome::WouldBlock(chunk));
@@ -229,7 +238,9 @@ pub fn engine_pair(
     controls: Arc<DspControls>,
 ) -> Result<(AudioProducer, OutputEngine, Arc<Shared>)> {
     if sample_rate == 0 || channels == 0 {
-        return Err(AudioError::InvalidArgument("sample rate and channels must be non-zero"));
+        return Err(AudioError::InvalidArgument(
+            "sample rate and channels must be non-zero",
+        ));
     }
     let ch = usize::from(channels);
     let frames = (u64::from(sample_rate) * u64::from(buffer_ms.max(10)) / 1000) as usize;
@@ -282,10 +293,25 @@ impl OutputEngine {
         let epoch = self.shared.epoch.load(Ordering::Acquire);
         let mut flushing = epoch != self.epoch_seen;
         let paused = self.shared.paused.load(Ordering::Relaxed);
+        if paused && self.gate <= 0.0 {
+            if flushing {
+                self.complete_flush(epoch);
+            } else {
+                self.discard_stale();
+            }
+            out.fill(T::from_sample(0.0));
+            self.shared.pause_silent.store(true, Ordering::Release);
+            return;
+        }
+        self.shared.pause_silent.store(false, Ordering::Relaxed);
         let gate_target = if paused || flushing { 0.0 } else { 1.0 };
         let vol_target = {
             let v = self.params.volume();
-            if self.params.muted() || !v.is_finite() { 0.0 } else { v.clamp(0.0, 2.0) }
+            if self.params.muted() || !v.is_finite() {
+                0.0
+            } else {
+                v.clamp(0.0, 2.0)
+            }
         };
         let latency_us = latency.as_micros() as Micros;
         self.shared.latency_us.store(latency_us, Ordering::Relaxed);
@@ -336,7 +362,9 @@ impl OutputEngine {
                     );
                     clock_set = true;
                 }
-                self.shared.played_frames.fetch_add(got as u64, Ordering::Relaxed);
+                self.shared
+                    .played_frames
+                    .fetch_add(got as u64, Ordering::Relaxed);
             }
             done_frames += frames as u64;
 
@@ -347,7 +375,12 @@ impl OutputEngine {
         }
     }
 
-    fn apply_gain_and_convert<T: Sample + FromSample<f32>>(&mut self, block: &mut [T], vol_target: f32, gate_target: f32) {
+    fn apply_gain_and_convert<T: Sample + FromSample<f32>>(
+        &mut self,
+        block: &mut [T],
+        vol_target: f32,
+        gate_target: f32,
+    ) {
         let ch = self.channels;
         let settled = self.vol == vol_target && self.gate == gate_target;
         if settled {
@@ -358,7 +391,10 @@ impl OutputEngine {
             return;
         }
         let (vs, gs) = (self.vol_step, self.gate_step);
-        for (of, sf) in block.chunks_exact_mut(ch).zip(self.scratch.chunks_exact(ch)) {
+        for (of, sf) in block
+            .chunks_exact_mut(ch)
+            .zip(self.scratch.chunks_exact(ch))
+        {
             let g = self.vol * self.gate;
             for (o, s) in of.iter_mut().zip(sf) {
                 *o = T::from_sample((s * g).clamp(-1.0, 1.0));
@@ -380,7 +416,9 @@ impl OutputEngine {
                 break;
             }
             if self.chunk_remaining == 0 {
-                let Some(m) = self.markers.try_peek().copied() else { break };
+                let Some(m) = self.markers.try_peek().copied() else {
+                    break;
+                };
                 if m.epoch != self.epoch_seen {
                     break; // belongs to a flush we have not completed yet
                 }
@@ -396,10 +434,15 @@ impl OutputEngine {
             if take == 0 {
                 break;
             }
-            self.samples.pop_slice(&mut self.scratch[got * ch..(got + take) * ch]);
+            self.samples
+                .pop_slice(&mut self.scratch[got * ch..(got + take) * ch]);
             if first.is_none() {
-                let elapsed = self.chunk_off as f64 * (1_000_000.0 * self.chunk_rate / f64::from(self.sample_rate));
-                first = Some((self.chunk_pts0.saturating_add(elapsed.round() as Micros), self.chunk_rate));
+                let elapsed = self.chunk_off as f64
+                    * (1_000_000.0 * self.chunk_rate / f64::from(self.sample_rate));
+                first = Some((
+                    self.chunk_pts0.saturating_add(elapsed.round() as Micros),
+                    self.chunk_rate,
+                ));
             }
             self.chunk_off += take as u64;
             self.chunk_remaining -= take as u64;
@@ -497,11 +540,23 @@ mod tests {
             Arc::clone(&controls),
         )
         .unwrap();
-        Rig { prod, eng, handle: EngineHandle::new(shared), clock, params, controls }
+        Rig {
+            prod,
+            eng,
+            handle: EngineHandle::new(shared),
+            clock,
+            params,
+            controls,
+        }
     }
 
     fn chunk(pts: Micros, value: f32, frames: usize, ch: u16) -> AudioChunk {
-        AudioChunk { pts, sample_rate: SR, channels: ch, samples: vec![value; frames * usize::from(ch)] }
+        AudioChunk {
+            pts,
+            sample_rate: SR,
+            channels: ch,
+            samples: vec![value; frames * usize::from(ch)],
+        }
     }
 
     fn render(r: &mut Rig, frames: usize, ch: usize, latency: Duration) -> Vec<f32> {
@@ -547,10 +602,16 @@ mod tests {
         let mut r = rig(2, 100);
         let mut c = chunk(0, 0.0, 10, 2);
         c.sample_rate = 44_100;
-        assert!(matches!(r.prod.push(c), Err(AudioError::FormatMismatch { .. })));
+        assert!(matches!(
+            r.prod.push(c),
+            Err(AudioError::FormatMismatch { .. })
+        ));
         let mut c = chunk(0, 0.0, 10, 2);
         c.samples.push(0.0);
-        assert!(matches!(r.prod.push(c), Err(AudioError::PartialFrame { .. })));
+        assert!(matches!(
+            r.prod.push(c),
+            Err(AudioError::PartialFrame { .. })
+        ));
         assert!(matches!(
             r.prod.push(chunk(0, 0.0, 100_000, 2)),
             Err(AudioError::ChunkTooLarge { .. })
@@ -574,7 +635,9 @@ mod tests {
     #[test]
     fn clock_scales_sample_offsets_and_device_latency_at_faster_rate() {
         let mut r = rig(2, 250);
-        r.prod.push_at_rate(chunk(1_000_000, 0.3, 2400, 2), 2.0).unwrap();
+        r.prod
+            .push_at_rate(chunk(1_000_000, 0.3, 2400, 2), 2.0)
+            .unwrap();
         let latency = Duration::from_millis(20);
         let _ = render(&mut r, 1200, 2, latency);
         assert_eq!(r.clock.now(), 960_000);
@@ -613,10 +676,17 @@ mod tests {
         r.handle.set_paused(true);
         let out = render(&mut r, 1000, 2, Duration::ZERO);
         assert!(out[0] > 0.4, "still audible at start of fade");
-        assert!(out[2 * 600..].iter().all(|x| *x == 0.0), "silent after ramp");
+        assert!(
+            out[2 * 600..].iter().all(|x| *x == 0.0),
+            "silent after ramp"
+        );
         let queued = r.prod.queued_frames();
         let _ = render(&mut r, 1000, 2, Duration::ZERO);
-        assert_eq!(r.prod.queued_frames(), queued, "paused callback must not drain the ring");
+        assert_eq!(
+            r.prod.queued_frames(),
+            queued,
+            "paused callback must not drain the ring"
+        );
         r.handle.set_paused(false);
         let out = render(&mut r, 1000, 2, Duration::ZERO);
         assert!(out[2 * 999] > 0.49);
@@ -629,7 +699,12 @@ mod tests {
         let _ = render(&mut r, 1000, 2, Duration::ZERO);
         r.prod.flush();
         // New data of the new epoch queued right away (old data still in the ring).
-        assert!(r.prod.push(chunk(5_000_000, 0.25, 4800, 2)).unwrap().is_pushed());
+        assert!(
+            r.prod
+                .push(chunk(5_000_000, 0.25, 4800, 2))
+                .unwrap()
+                .is_pushed()
+        );
         let mut seen_new = false;
         for _ in 0..20 {
             let out = render(&mut r, 480, 2, Duration::ZERO);
@@ -659,7 +734,11 @@ mod tests {
         r.prod.push(chunk(2_000_000, 0.1, 1000, 2)).unwrap();
         let _ = render(&mut r, 480, 2, Duration::ZERO);
         let _ = render(&mut r, 480, 2, Duration::ZERO);
-        assert_eq!(r.prod.queued_frames(), 1000, "only the new epoch remains queued");
+        assert_eq!(
+            r.prod.queued_frames(),
+            1000,
+            "only the new epoch remains queued"
+        );
         r.handle.set_paused(false);
         let out = render(&mut r, 2000, 2, Duration::ZERO);
         assert!(out[2 * 1500..].iter().all(|x| *x <= 0.1001));
@@ -747,7 +826,10 @@ mod tests {
         let t = std::thread::spawn(move || {
             let mut sent = 0u32;
             while sent < 40 {
-                match prod.push(chunk(i64::from(sent) * 10_000, 0.1, 480, 2)).unwrap() {
+                match prod
+                    .push(chunk(i64::from(sent) * 10_000, 0.1, 480, 2))
+                    .unwrap()
+                {
                     PushOutcome::Pushed => sent += 1,
                     PushOutcome::WouldBlock(_) => std::thread::yield_now(),
                 }

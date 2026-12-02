@@ -20,7 +20,12 @@ pub struct NightParams {
 
 impl Default for NightParams {
     fn default() -> Self {
-        Self { threshold_db: -30.0, ratio: 3.0, makeup_db: 6.0, ceiling_db: -1.0 }
+        Self {
+            threshold_db: -30.0,
+            ratio: 3.0,
+            makeup_db: 6.0,
+            ceiling_db: -1.0,
+        }
     }
 }
 
@@ -113,7 +118,11 @@ impl NightMode {
             self.mean_square += self.rms_c * (energy - self.mean_square);
             let level_db = 10.0 * (self.mean_square + 1e-12).log10();
             let target_gr = ((level_db - self.params.threshold_db) * slope).max(0.0);
-            let c = if target_gr > self.gr_db { self.att_c } else { self.rel_c };
+            let c = if target_gr > self.gr_db {
+                self.att_c
+            } else {
+                self.rel_c
+            };
             self.gr_db += c * (target_gr - self.gr_db);
             let gain = db_to_lin(self.params.makeup_db - self.gr_db);
 
@@ -123,7 +132,11 @@ impl NightMode {
                 peak = peak.max(x.abs());
             }
             // Limiter: instant attack, smooth release => output never exceeds the ceiling.
-            let needed = if peak > self.ceiling_lin { self.ceiling_lin / peak } else { 1.0 };
+            let needed = if peak > self.ceiling_lin {
+                self.ceiling_lin / peak
+            } else {
+                1.0
+            };
             if needed < self.limiter_gain {
                 self.limiter_gain = needed;
             } else {

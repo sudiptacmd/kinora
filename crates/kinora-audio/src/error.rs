@@ -10,9 +10,18 @@ pub enum AudioError {
     NoUsableConfig,
     #[error("audio backend error: {0}")]
     Backend(#[from] cpal::Error),
-    #[error("chunk format {got_rate} Hz / {got_channels} ch does not match output {rate} Hz / {channels} ch")]
-    FormatMismatch { rate: u32, channels: u16, got_rate: u32, got_channels: u16 },
-    #[error("chunk has {samples} samples, which is not a whole number of {channels}-channel frames")]
+    #[error(
+        "chunk format {got_rate} Hz / {got_channels} ch does not match output {rate} Hz / {channels} ch"
+    )]
+    FormatMismatch {
+        rate: u32,
+        channels: u16,
+        got_rate: u32,
+        got_channels: u16,
+    },
+    #[error(
+        "chunk has {samples} samples, which is not a whole number of {channels}-channel frames"
+    )]
     PartialFrame { samples: usize, channels: u16 },
     #[error("chunk of {samples} samples exceeds the ring capacity of {capacity} samples")]
     ChunkTooLarge { samples: usize, capacity: usize },

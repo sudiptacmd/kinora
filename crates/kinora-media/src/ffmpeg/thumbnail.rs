@@ -8,10 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ffmpeg_next::{
-    self as ffmpeg, codec, color, ffi, format, frame, media,
-    software::scaling,
-};
+use ffmpeg_next::{self as ffmpeg, codec, color, ffi, format, frame, media, software::scaling};
 use kinora_core::{Micros, RgbaImage};
 
 use super::net::{IoState, OpenOptions, open_url};
@@ -43,7 +40,15 @@ pub struct ThumbnailExtractor {
 }
 
 struct ScalerSlot {
-    key: (format::Pixel, u32, u32, u32, u32, color::Space, color::Range),
+    key: (
+        format::Pixel,
+        u32,
+        u32,
+        u32,
+        u32,
+        color::Space,
+        color::Range,
+    ),
     ctx: SendScaler,
 }
 
@@ -112,7 +117,10 @@ impl ThumbnailExtractor {
             }
         }
 
-        let tb = input.stream(index).map(|s| s.time_base()).unwrap_or(ffmpeg::Rational(1, 1_000_000));
+        let tb = input
+            .stream(index)
+            .map(|s| s.time_base())
+            .unwrap_or(ffmpeg::Rational(1, 1_000_000));
         let ctx = codec::Context::from_parameters(params).map_err(ff)?;
         let mut dec = ctx.decoder();
         dec.skip_frame(ffmpeg::Discard::NonKey);
@@ -128,7 +136,11 @@ impl ThumbnailExtractor {
             input,
             dec,
             index,
-            start_offset: if start_time == i64::MIN { 0 } else { start_time },
+            start_offset: if start_time == i64::MIN {
+                0
+            } else {
+                start_time
+            },
             duration: (duration > 0).then_some(duration),
             max_width: max_width.max(1),
             scaler: None,
@@ -259,7 +271,8 @@ impl ThumbnailExtractor {
             return Err(MediaError::Decode("empty frame".into()));
         }
         let dw = sw.min(self.max_width);
-        let dh = ((u64::from(sh) * u64::from(dw) + u64::from(sw) / 2) / u64::from(sw)).max(1) as u32;
+        let dh =
+            ((u64::from(sh) * u64::from(dw) + u64::from(sw) / 2) / u64::from(sw)).max(1) as u32;
         let space = f.color_space();
         let range = f.color_range();
         let key = (f.format(), sw, sh, dw, dh, space, range);
@@ -277,7 +290,10 @@ impl ThumbnailExtractor {
             set_colorspace(&mut ctx, space, range, sh);
             self.scaler = Some(ScalerSlot {
                 key,
-                ctx: SendScaler { key: (f.format(), sw, sh), ctx },
+                ctx: SendScaler {
+                    key: (f.format(), sw, sh),
+                    ctx,
+                },
             });
             self.rgba = Some(frame::Video::new(format::Pixel::RGBA, dw, dh));
         }
@@ -301,7 +317,12 @@ impl ThumbnailExtractor {
 }
 
 /// Tell swscale which YUV matrix/range the source uses (its default is BT.601 limited).
-fn set_colorspace(ctx: &mut scaling::Context, space: color::Space, range: color::Range, height: u32) {
+fn set_colorspace(
+    ctx: &mut scaling::Context,
+    space: color::Space,
+    range: color::Range,
+    height: u32,
+) {
     let cs = match space {
         color::Space::BT709 => ffi::SWS_CS_ITU709,
         color::Space::BT470BG | color::Space::SMPTE170M => ffi::SWS_CS_ITU601,
@@ -335,12 +356,17 @@ fn dark_fraction(img: &RgbaImage) -> f64 {
     for y in (0..h).step_by(2) {
         for x in (0..w).step_by(2) {
             let p = &img.data[(y * w + x) * 4..(y * w + x) * 4 + 3];
-            let luma = (u32::from(p[0]) * 2126 + u32::from(p[1]) * 7152 + u32::from(p[2]) * 722) / 10_000;
+            let luma =
+                (u32::from(p[0]) * 2126 + u32::from(p[1]) * 7152 + u32::from(p[2]) * 722) / 10_000;
             dark += u32::from(luma < 24);
             total += 1;
         }
     }
-    if total == 0 { 1.0 } else { f64::from(dark) / f64::from(total) }
+    if total == 0 {
+        1.0
+    } else {
+        f64::from(dark) / f64::from(total)
+    }
 }
 
 /// Whether `img` is (almost) entirely black, e.g. a fade-in.

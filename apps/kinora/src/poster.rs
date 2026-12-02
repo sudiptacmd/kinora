@@ -4,7 +4,7 @@
 //! `<cache dir>/posters/<blake3 hex of the path's bytes>/poster.png`. This module only *reads* them;
 //! when a file is missing the UI keeps rendering its placeholder.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use iced::widget::image::Handle;
@@ -37,16 +37,23 @@ pub fn poster_path(cache: &Path, media: &Path) -> PathBuf {
 /// Decoded-on-demand poster handles, keyed by media path.
 #[derive(Debug, Default)]
 pub struct PosterCache {
-    posters: HashMap<PathBuf, Handle>,
+    posters: VecDeque<(PathBuf, Handle)>,
 }
 
 impl PosterCache {
     pub fn get(&self, media: &Path) -> Option<&Handle> {
-        self.posters.get(media)
+        self.posters
+            .iter()
+            .find(|(path, _)| path == media)
+            .map(|(_, handle)| handle)
     }
 
     pub fn insert_all(&mut self, found: Vec<(PathBuf, Handle)>) {
-        self.posters.extend(found);
+        for (path, handle) in found {
+            self.posters.retain(|(cached, _)| cached != &path);
+            self.posters.push_front((path, handle));
+        }
+        self.posters.truncate(32);
     }
 
     /// Looks up which of `media` already have a poster on disk (blocking IO; run off the UI thread).

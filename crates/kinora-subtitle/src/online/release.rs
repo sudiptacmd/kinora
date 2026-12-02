@@ -16,14 +16,52 @@ pub struct ReleaseInfo {
 }
 
 const EXTS: &[&str] = &[
-    "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "m2ts", "mpg", "mpeg", "ogv", "srt", "ass", "ssa",
-    "vtt", "sub", "idx", "nfo",
+    "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "m2ts", "mpg", "mpeg", "ogv",
+    "srt", "ass", "ssa", "vtt", "sub", "idx", "nfo",
 ];
 
 const MARKERS: &[&str] = &[
-    "480p", "576p", "720p", "1080p", "1080i", "2160p", "4k", "uhd", "bluray", "bdrip", "brrip", "webrip", "web", "webdl",
-    "hdtv", "dvdrip", "dvd", "hdrip", "remux", "x264", "x265", "h264", "h265", "hevc", "xvid", "divx", "proper", "repack",
-    "internal", "extended", "unrated", "remastered", "hdr", "hdr10", "dv", "amzn", "nf", "hmax", "dsnp", "atvp", "hulu",
+    "480p",
+    "576p",
+    "720p",
+    "1080p",
+    "1080i",
+    "2160p",
+    "4k",
+    "uhd",
+    "bluray",
+    "bdrip",
+    "brrip",
+    "webrip",
+    "web",
+    "webdl",
+    "hdtv",
+    "dvdrip",
+    "dvd",
+    "hdrip",
+    "remux",
+    "x264",
+    "x265",
+    "h264",
+    "h265",
+    "hevc",
+    "xvid",
+    "divx",
+    "proper",
+    "repack",
+    "internal",
+    "extended",
+    "unrated",
+    "remastered",
+    "hdr",
+    "hdr10",
+    "dv",
+    "amzn",
+    "nf",
+    "hmax",
+    "dsnp",
+    "atvp",
+    "hulu",
 ];
 
 fn is_year(t: &str) -> Option<u32> {
@@ -102,10 +140,14 @@ pub fn parse_release_name(filename: &str) -> ReleaseInfo {
         name = head;
     }
 
-    let tokens: Vec<&str> =
-        name.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> = name
+        .split(['.', '_', ' ', '[', ']', '(', ')'])
+        .filter(|t| !t.is_empty())
+        .collect();
     let strong = tokens.iter().enumerate().position(|(i, t)| {
-        i > 0 && (season_episode(t).is_some() || MARKERS.contains(&t.to_ascii_lowercase().replace('-', "").as_str()))
+        i > 0
+            && (season_episode(t).is_some()
+                || MARKERS.contains(&t.to_ascii_lowercase().replace('-', "").as_str()))
     });
     let limit = strong.unwrap_or(tokens.len());
     if let Some(m) = strong

@@ -182,7 +182,12 @@ impl Default for AssStyle {
             primary: Rgba::WHITE,
             secondary: Rgba::rgb(255, 0, 0),
             outline_color: Rgba::BLACK,
-            back: Rgba { r: 0, g: 0, b: 0, a: 128 },
+            back: Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 128,
+            },
             bold: false,
             italic: false,
             underline: false,
@@ -250,7 +255,14 @@ impl Track {
             max = max.max(c.end);
             prefix_max_end.push(max);
         }
-        Self { format, cues, prefix_max_end, styles: Vec::new(), play_res: None, delay: 0 }
+        Self {
+            format,
+            cues,
+            prefix_max_end,
+            styles: Vec::new(),
+            play_res: None,
+            delay: 0,
+        }
     }
 
     /// Attach ASS styles and script resolution (`PlayResX/Y`).
@@ -287,7 +299,9 @@ impl Track {
 
     /// Look up an ASS style by name (case-insensitive).
     pub fn style(&self, name: &str) -> Option<&AssStyle> {
-        self.styles.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+        self.styles
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
     }
 
     /// Script resolution `(PlayResX, PlayResY)` if declared.
@@ -307,7 +321,10 @@ impl Track {
 
     /// Cue `start`/`end` after applying the delay (saturating).
     pub fn shifted(&self, cue: &Cue) -> (Micros, Micros) {
-        (cue.start.saturating_add(self.delay), cue.end.saturating_add(self.delay))
+        (
+            cue.start.saturating_add(self.delay),
+            cue.end.saturating_add(self.delay),
+        )
     }
 
     /// Cues visible at playback time `t` (µs), in start-time order. Handles overlapping cues.
@@ -332,7 +349,10 @@ mod tests {
             start: s,
             end: e,
             content: CueContent::Text(TextCue {
-                spans: vec![Span { text: t.into(), style: TextStyle::default() }],
+                spans: vec![Span {
+                    text: t.into(),
+                    style: TextStyle::default(),
+                }],
                 alignment: None,
             }),
         }
@@ -357,7 +377,12 @@ mod tests {
     fn lookup_overlapping_and_long_early_cue() {
         let t = Track::new(
             Format::Srt,
-            vec![cue(0, 100_000, "long"), cue(10, 20, "x"), cue(15, 30, "y"), cue(50, 60, "z")],
+            vec![
+                cue(0, 100_000, "long"),
+                cue(10, 20, "x"),
+                cue(15, 30, "y"),
+                cue(50, 60, "z"),
+            ],
         );
         assert_eq!(texts(&t, 17), ["long", "x", "y"]);
         assert_eq!(texts(&t, 40), ["long"]);
@@ -375,7 +400,10 @@ mod tests {
         assert_eq!(texts(&t, 600), ["a"]);
         t.set_delay(Micros::MIN);
         assert!(texts(&t, Micros::MAX).is_empty());
-        assert_eq!(t.shifted(&t.cues()[0]), (1000 + Micros::MIN, 2000 + Micros::MIN));
+        assert_eq!(
+            t.shifted(&t.cues()[0]),
+            (1000 + Micros::MIN, 2000 + Micros::MIN)
+        );
     }
 
     #[test]

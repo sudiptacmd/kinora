@@ -1,8 +1,9 @@
 //! OpenSubtitles REST API v1 (`api.opensubtitles.com`).
 
 use super::{
-    HttpRequest, HttpResponse, HttpTransport, Method, Query, Quota, SubtitleProvider, SubtitleResult, USER_AGENT,
-    UreqTransport, check_status, json_str, json_u32, quota_from_headers, query_string,
+    HttpRequest, HttpResponse, HttpTransport, Method, Query, Quota, SubtitleProvider,
+    SubtitleResult, USER_AGENT, UreqTransport, check_status, json_str, json_u32, query_string,
+    quota_from_headers,
 };
 use crate::error::{Error, Result};
 use serde_json::Value;
@@ -51,7 +52,8 @@ impl OpenSubtitles {
         let body = serde_json::json!({ "username": username, "password": password });
         let resp = self.send(Method::Post, "/login", Some(body.to_string().into_bytes()))?;
         check_status(&resp)?;
-        let v: Value = serde_json::from_slice(&resp.body).map_err(|e| Error::BadResponse(e.to_string()))?;
+        let v: Value =
+            serde_json::from_slice(&resp.body).map_err(|e| Error::BadResponse(e.to_string()))?;
         let token = json_str(&v, "token");
         if token.is_empty() {
             return Err(Error::Auth("login response had no token".into()));
@@ -60,7 +62,12 @@ impl OpenSubtitles {
         Ok(())
     }
 
-    fn send(&self, method: Method, path_and_query: &str, body: Option<Vec<u8>>) -> Result<HttpResponse> {
+    fn send(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<HttpResponse> {
         let mut headers = vec![
             ("Api-Key".to_owned(), self.api_key.clone()),
             ("User-Agent".to_owned(), USER_AGENT.to_owned()),
@@ -69,7 +76,12 @@ impl OpenSubtitles {
         if body.is_some() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
         }
-        if let Some(t) = self.token.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(t) = self
+            .token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             headers.push(("Authorization".to_owned(), format!("Bearer {t}")));
         }
         let resp = self.transport.execute(&HttpRequest {
@@ -126,7 +138,11 @@ impl SubtitleProvider for OpenSubtitles {
         if let Some(y) = q.year {
             params.push(("year", y.to_string()));
         }
-        let resp = self.send(Method::Get, &format!("/subtitles?{}", query_string(&params)), None)?;
+        let resp = self.send(
+            Method::Get,
+            &format!("/subtitles?{}", query_string(&params)),
+            None,
+        )?;
         check_status(&resp)?;
         parse_search(&resp.body)
     }
@@ -135,17 +151,30 @@ impl SubtitleProvider for OpenSubtitles {
         if r.provider != "opensubtitles" {
             return Err(Error::WrongProvider);
         }
-        let file_id: u64 = r.id.parse().map_err(|_| Error::InvalidQuery("result id is not a file id"))?;
+        let file_id: u64 =
+            r.id.parse()
+                .map_err(|_| Error::InvalidQuery("result id is not a file id"))?;
         let body = serde_json::json!({ "file_id": file_id, "sub_format": "srt" });
-        let resp = self.send(Method::Post, "/download", Some(body.to_string().into_bytes()))?;
+        let resp = self.send(
+            Method::Post,
+            "/download",
+            Some(body.to_string().into_bytes()),
+        )?;
         check_status(&resp)?;
-        let v: Value = serde_json::from_slice(&resp.body).map_err(|e| Error::BadResponse(e.to_string()))?;
+        let v: Value =
+            serde_json::from_slice(&resp.body).map_err(|e| Error::BadResponse(e.to_string()))?;
         if let Some(rem) = json_u32(&v, "remaining") {
-            self.merge_quota(Quota { remaining: Some(rem), limit: None, reset_secs: None });
+            self.merge_quota(Quota {
+                remaining: Some(rem),
+                limit: None,
+                reset_secs: None,
+            });
         }
         let link = json_str(&v, "link");
         if !link.starts_with("https://") {
-            return Err(Error::BadResponse("download response has no https link".into()));
+            return Err(Error::BadResponse(
+                "download response has no https link".into(),
+            ));
         }
         // The file link is a plain pre-signed URL: no API key or token is sent to it.
         let file = self.transport.execute(&HttpRequest {
@@ -168,14 +197,25 @@ impl SubtitleProvider for OpenSubtitles {
 
 fn parse_search(body: &[u8]) -> Result<Vec<SubtitleResult>> {
     let v: Value = serde_json::from_slice(body).map_err(|e| Error::BadResponse(e.to_string()))?;
-    let data = v.get("data").and_then(Value::as_array).ok_or_else(|| Error::BadResponse("missing `data`".into()))?;
+    let data = v
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::BadResponse("missing `data`".into()))?;
     let mut out = Vec::new();
     for item in data {
-        let Some(attr) = item.get("attributes") else { continue };
-        let Some(file) = attr.get("files").and_then(Value::as_array).and_then(|f| f.first()) else {
+        let Some(attr) = item.get("attributes") else {
             continue;
         };
-        let Some(file_id) = file.get("file_id").and_then(Value::as_u64) else { continue };
+        let Some(file) = attr
+            .get("files")
+            .and_then(Value::as_array)
+            .and_then(|f| f.first())
+        else {
+            continue;
+        };
+        let Some(file_id) = file.get("file_id").and_then(Value::as_u64) else {
+            continue;
+        };
         let details = attr.get("feature_details");
         let release = json_str(attr, "release");
         let file_name = match json_str(file, "file_name") {
@@ -188,12 +228,28 @@ fn parse_search(body: &[u8]) -> Result<Vec<SubtitleResult>> {
             file_name: file_name.to_owned(),
             release: release.to_owned(),
             language: json_str(attr, "language").to_ascii_lowercase(),
-            hash_match: attr.get("moviehash_match").and_then(Value::as_bool).unwrap_or(false),
-            rating: attr.get("ratings").and_then(Value::as_f64).map(|r| r as f32),
-            downloads: attr.get("download_count").and_then(Value::as_u64).unwrap_or(0),
-            hearing_impaired: attr.get("hearing_impaired").and_then(Value::as_bool).unwrap_or(false),
-            season: details.and_then(|d| json_u32(d, "season_number")).filter(|&n| n > 0),
-            episode: details.and_then(|d| json_u32(d, "episode_number")).filter(|&n| n > 0),
+            hash_match: attr
+                .get("moviehash_match")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            rating: attr
+                .get("ratings")
+                .and_then(Value::as_f64)
+                .map(|r| r as f32),
+            downloads: attr
+                .get("download_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            hearing_impaired: attr
+                .get("hearing_impaired")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            season: details
+                .and_then(|d| json_u32(d, "season_number"))
+                .filter(|&n| n > 0),
+            episode: details
+                .and_then(|d| json_u32(d, "episode_number"))
+                .filter(|&n| n > 0),
         });
     }
     Ok(out)
@@ -234,7 +290,12 @@ mod tests {
             req.url,
             "https://api.opensubtitles.com/api/v1/subtitles?episode_number=2&languages=en%2Cfr&moviehash=8e245d9679d31e12&query=break%20dance&season_number=1&year=2000"
         );
-        let hdr = |n: &str| req.headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+        let hdr = |n: &str| {
+            req.headers
+                .iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.as_str())
+        };
         assert_eq!(hdr("Api-Key"), Some("KEY123"));
         assert_eq!(hdr("User-Agent"), Some("Kinora v0.1"));
         assert_eq!(req.method, Method::Get);
@@ -253,13 +314,23 @@ mod tests {
         assert!(res[1].hearing_impaired);
         assert_eq!((res[1].season, res[1].episode), (Some(1), Some(2)));
 
-        assert_eq!(p.quota(), Some(Quota { remaining: Some(39), limit: Some(40), reset_secs: None }));
+        assert_eq!(
+            p.quota(),
+            Some(Quota {
+                remaining: Some(39),
+                limit: Some(40),
+                reset_secs: None
+            })
+        );
     }
 
     #[test]
     fn search_requires_hash_or_query() {
         let mock = MockTransport::new(vec![]);
-        assert!(matches!(provider(&mock).search(&Query::default()), Err(Error::InvalidQuery(_))));
+        assert!(matches!(
+            provider(&mock).search(&Query::default()),
+            Err(Error::InvalidQuery(_))
+        ));
         assert!(mock.requests().is_empty());
     }
 
@@ -272,9 +343,17 @@ mod tests {
             MockTransport::json(200, &[], r#"{"nodata":1}"#),
         ]);
         let p = provider(&mock);
-        let q = Query { query: Some("x".into()), ..Default::default() };
+        let q = Query {
+            query: Some("x".into()),
+            ..Default::default()
+        };
         assert!(matches!(p.search(&q), Err(Error::Auth(m)) if m == "Invalid API key"));
-        assert!(matches!(p.search(&q), Err(Error::RateLimited { retry_after_secs: Some(3) })));
+        assert!(matches!(
+            p.search(&q),
+            Err(Error::RateLimited {
+                retry_after_secs: Some(3)
+            })
+        ));
         assert!(matches!(p.search(&q), Err(Error::BadResponse(_))));
         assert!(matches!(p.search(&q), Err(Error::BadResponse(_))));
     }
@@ -288,7 +367,11 @@ mod tests {
         ]);
         let p = provider(&mock);
         p.login("user", "pw").unwrap();
-        let r = SubtitleResult { provider: "opensubtitles".into(), id: "1234567".into(), ..Default::default() };
+        let r = SubtitleResult {
+            provider: "opensubtitles".into(),
+            id: "1234567".into(),
+            ..Default::default()
+        };
         let bytes = p.download(&r).unwrap();
         assert!(bytes.starts_with(b"1\n00:00:01"));
 
@@ -297,26 +380,51 @@ mod tests {
         assert_eq!(reqs[1].method, Method::Post);
         let body: Value = serde_json::from_slice(reqs[1].body.as_ref().unwrap()).unwrap();
         assert_eq!(body["file_id"], 1_234_567);
-        assert!(reqs[1].headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer TOK"));
+        assert!(
+            reqs[1]
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Authorization" && v == "Bearer TOK")
+        );
         // The pre-signed link must not receive credentials.
         assert_eq!(reqs[2].url, "https://dl.opensubtitles.com/file/abc.srt");
-        assert!(!reqs[2].headers.iter().any(|(k, _)| k == "Api-Key" || k == "Authorization"));
+        assert!(
+            !reqs[2]
+                .headers
+                .iter()
+                .any(|(k, _)| k == "Api-Key" || k == "Authorization")
+        );
         assert_eq!(p.quota().unwrap().remaining, Some(98));
     }
 
     #[test]
     fn download_failures() {
         let mock = MockTransport::new(vec![
-            MockTransport::json(406, &[], r#"{"message":"You have downloaded your allowed 20 subtitles"}"#),
+            MockTransport::json(
+                406,
+                &[],
+                r#"{"message":"You have downloaded your allowed 20 subtitles"}"#,
+            ),
             MockTransport::json(200, &[], r#"{"link":"http://insecure/x"}"#),
         ]);
         let p = provider(&mock);
-        let r = SubtitleResult { provider: "opensubtitles".into(), id: "1".into(), ..Default::default() };
+        let r = SubtitleResult {
+            provider: "opensubtitles".into(),
+            id: "1".into(),
+            ..Default::default()
+        };
         assert!(matches!(p.download(&r), Err(Error::QuotaExceeded(_))));
         assert!(matches!(p.download(&r), Err(Error::BadResponse(_))));
-        let other = SubtitleResult { provider: "subdl".into(), ..Default::default() };
+        let other = SubtitleResult {
+            provider: "subdl".into(),
+            ..Default::default()
+        };
         assert!(matches!(p.download(&other), Err(Error::WrongProvider)));
-        let bad_id = SubtitleResult { provider: "opensubtitles".into(), id: "abc".into(), ..Default::default() };
+        let bad_id = SubtitleResult {
+            provider: "opensubtitles".into(),
+            id: "abc".into(),
+            ..Default::default()
+        };
         assert!(matches!(p.download(&bad_id), Err(Error::InvalidQuery(_))));
     }
 

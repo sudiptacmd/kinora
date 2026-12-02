@@ -219,7 +219,10 @@ fn play_to_end(p: &Pipeline) -> Pump {
 }
 
 fn frequency(samples: &[f32], rate: f64) -> f64 {
-    let crossings = samples.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+    let crossings = samples
+        .windows(2)
+        .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+        .count();
     crossings as f64 / (samples.len() as f64 / rate)
 }
 
@@ -229,8 +232,17 @@ fn frequency(samples: &[f32], rate: f64) -> f64 {
 fn track_model_and_chapters() {
     let f = fx!();
     let info = probe(path(&f.multi)).unwrap();
-    let of = |k: TrackKind| info.tracks.iter().filter(|t| t.kind == k).collect::<Vec<_>>();
-    let (v, a, s) = (of(TrackKind::Video), of(TrackKind::Audio), of(TrackKind::Subtitle));
+    let of = |k: TrackKind| {
+        info.tracks
+            .iter()
+            .filter(|t| t.kind == k)
+            .collect::<Vec<_>>()
+    };
+    let (v, a, s) = (
+        of(TrackKind::Video),
+        of(TrackKind::Audio),
+        of(TrackKind::Subtitle),
+    );
     assert_eq!((v.len(), a.len(), s.len()), (1, 2, 2));
     assert_eq!((v[0].width, v[0].height), (Some(320), Some(240)));
     assert_eq!(v[0].codec, "h264");
@@ -281,9 +293,17 @@ fn audio_track_switch_is_seamless() {
         frequency(&o.audio[2_000..24_000], 48_000.0)
     );
     // Continuation: the new tracks start at (or right after) the old position, not at 0.
-    assert!(o.frames[0] >= pos, "video resumed at {} < {pos}", o.frames[0]);
+    assert!(
+        o.frames[0] >= pos,
+        "video resumed at {} < {pos}",
+        o.frames[0]
+    );
     assert!(o.frames[0] < pos + 1_000_000);
-    assert!(o.audio_pts[0] >= pos - 50_000, "audio {} vs {pos}", o.audio_pts[0]);
+    assert!(
+        o.audio_pts[0] >= pos - 50_000,
+        "audio {} vs {pos}",
+        o.audio_pts[0]
+    );
     assert_eq!(p.selected_track(TrackKind::Audio), Some(ids[1]));
 
     // Disabling audio keeps video flowing; invalid ids are rejected.
@@ -315,7 +335,8 @@ fn embedded_subtitles_srt_and_ass() {
     assert_eq!(p.selected_track(TrackKind::Subtitle), None);
 
     // SRT
-    p.select_track_at(TrackKind::Subtitle, Some(subs[0]), 0).unwrap();
+    p.select_track_at(TrackKind::Subtitle, Some(subs[0]), 0)
+        .unwrap();
     p.seek(0, true);
     let o = play_to_end(&p);
     assert_eq!(o.subs.len(), 2, "{:?}", o.subs);
@@ -326,7 +347,8 @@ fn embedded_subtitles_srt_and_ass() {
     assert_eq!(ev.end, 2_500_000);
 
     // ASS, with its header
-    p.select_track_at(TrackKind::Subtitle, Some(subs[1]), 0).unwrap();
+    p.select_track_at(TrackKind::Subtitle, Some(subs[1]), 0)
+        .unwrap();
     p.seek(0, true);
     let o = play_to_end(&p);
     let (ev, text, ass) = first_text(&o.subs).unwrap();
@@ -354,7 +376,10 @@ fn subtitle_switch_does_not_restart_playback() {
         .id;
     pump(&p, T, |o| o.frames.len() > 5);
     let serial = p.serial();
-    assert_eq!(p.select_track(TrackKind::Subtitle, Some(sub)).unwrap(), serial);
+    assert_eq!(
+        p.select_track(TrackKind::Subtitle, Some(sub)).unwrap(),
+        serial
+    );
     assert_eq!(p.serial(), serial);
 }
 
@@ -381,7 +406,8 @@ fn mov_text_subtitles() {
 #[test]
 fn thumbnails_have_requested_dimensions() {
     let f = fx!();
-    let mut ex = ThumbnailExtractor::open_with(path(&f.clip), 160, &OpenOptions::default()).unwrap();
+    let mut ex =
+        ThumbnailExtractor::open_with(path(&f.clip), 160, &OpenOptions::default()).unwrap();
     assert!(ex.duration().unwrap() > 2_500_000);
     let a = ex.thumbnail_at(0).unwrap();
     assert_eq!((a.width, a.height), (160, 120));
@@ -395,7 +421,8 @@ fn thumbnails_have_requested_dimensions() {
     assert!(a.data.chunks_exact(4).all(|p| p[3] == 255));
 
     // Never upscales; default width is capped at 240.
-    let mut small = ThumbnailExtractor::open_with(path(&f.clip), 1000, &OpenOptions::default()).unwrap();
+    let mut small =
+        ThumbnailExtractor::open_with(path(&f.clip), 1000, &OpenOptions::default()).unwrap();
     assert_eq!(small.thumbnail_at(1_000_000).unwrap().width, 320);
     let mut dflt = ThumbnailExtractor::open(path(&f.clip)).unwrap();
     let t = dflt.thumbnail_at(1_000_000).unwrap();
@@ -408,7 +435,8 @@ fn thumbnails_run_concurrently_with_playback() {
     let f = fx!();
     let clip = f.clip.clone();
     let worker = std::thread::spawn(move || {
-        let mut ex = ThumbnailExtractor::open_with(path(&clip), 120, &OpenOptions::default()).unwrap();
+        let mut ex =
+            ThumbnailExtractor::open_with(path(&clip), 120, &OpenOptions::default()).unwrap();
         (0..10)
             .map(|i| ex.thumbnail_at(i * 250_000).unwrap().width)
             .collect::<Vec<_>>()
@@ -486,8 +514,12 @@ fn screenshot_to_png() {
     let frame = p.recv_video_timeout(T).unwrap();
     let img = frame_to_rgba(&frame);
     assert_eq!((img.width, img.height), (320, 240));
-    let distinct: std::collections::HashSet<_> =
-        img.data.chunks_exact(4).step_by(97).map(|p| [p[0], p[1], p[2]]).collect();
+    let distinct: std::collections::HashSet<_> = img
+        .data
+        .chunks_exact(4)
+        .step_by(97)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
     assert!(distinct.len() > 8, "testsrc2 is colourful");
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shot.png");
     save_png(&img, &out).unwrap();
@@ -556,7 +588,11 @@ fn custom_io_stop_interrupts_blocked_reader() {
     pump(&p, Duration::from_millis(1500), |_| false);
     let t0 = Instant::now();
     p.stop();
-    assert!(t0.elapsed() < Duration::from_secs(2), "stop took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "stop took {:?}",
+        t0.elapsed()
+    );
 }
 
 // ---------------------------------------------------------------- network
@@ -621,11 +657,17 @@ fn handle(
         }
     }
     let Some((_, body)) = files.iter().find(|(n, _)| *n == target) else {
-        return c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return c.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
     };
     let total = body.len();
     let (status, from, to) = match range {
-        Some((a, e)) => ("206 Partial Content", a.min(total), e.map_or(total, |e| (e + 1).min(total))),
+        Some((a, e)) => (
+            "206 Partial Content",
+            a.min(total),
+            e.map_or(total, |e| (e + 1).min(total)),
+        ),
         None => ("200 OK", 0, total),
     };
     let mut head = format!(
@@ -633,7 +675,10 @@ fn handle(
         to - from
     );
     if range.is_some() {
-        head += &format!("Content-Range: bytes {from}-{}/{total}\r\n", to.saturating_sub(1));
+        head += &format!(
+            "Content-Range: bytes {from}-{}/{total}\r\n",
+            to.saturating_sub(1)
+        );
     }
     head += "\r\n";
     c.write_all(head.as_bytes())?;
@@ -653,7 +698,11 @@ fn handle(
 #[test]
 fn http_url_playback_sends_user_agent() {
     let f = fx!();
-    let srv = serve(vec![("/clip.mp4", std::fs::read(&f.clip).unwrap())], None, None);
+    let srv = serve(
+        vec![("/clip.mp4", std::fs::read(&f.clip).unwrap())],
+        None,
+        None,
+    );
     let url = format!("{}/clip.mp4", srv.url);
     let info = probe(&url).unwrap();
     assert_eq!((info.width, info.height), (320, 240));
@@ -663,7 +712,10 @@ fn http_url_playback_sends_user_agent() {
     let o = play_to_end(&p);
     assert_eq!(o.frames.len(), 75);
     let uas = srv.user_agents.lock().unwrap();
-    assert!(!uas.is_empty() && uas.iter().all(|u| u == "kinora"), "{uas:?}");
+    assert!(
+        !uas.is_empty() && uas.iter().all(|u| u == "kinora"),
+        "{uas:?}"
+    );
 }
 
 #[test]
@@ -711,16 +763,24 @@ fn stop_never_hangs_on_stalled_network_read() {
     let src = Box::new(FfmpegSource::open_with(&url, &opts).unwrap());
     let mut p = Pipeline::start(src, AudioTarget::default()).unwrap();
     let o = pump(&p, Duration::from_secs(10), |o| {
-        o.events.iter().any(|e| matches!(e, PipelineEvent::Buffering(0)))
+        o.events
+            .iter()
+            .any(|e| matches!(e, PipelineEvent::Buffering(0)))
     });
     assert!(
-        o.events.iter().any(|e| matches!(e, PipelineEvent::Buffering(0))),
+        o.events
+            .iter()
+            .any(|e| matches!(e, PipelineEvent::Buffering(0))),
         "no buffering event: {:?}",
         o.events
     );
     let t0 = Instant::now();
     p.stop();
-    assert!(t0.elapsed() < Duration::from_secs(2), "stop took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "stop took {:?}",
+        t0.elapsed()
+    );
 }
 
 #[test]
@@ -740,7 +800,11 @@ fn open_times_out_when_server_never_answers() {
     let t0 = Instant::now();
     let r = FfmpegSource::open_with(&format!("http://{addr}/x.mp4"), &opts);
     assert!(r.is_err());
-    assert!(t0.elapsed() < Duration::from_secs(5), "took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        t0.elapsed()
+    );
 }
 
 #[test]
@@ -752,7 +816,11 @@ fn open_non_routable_address_times_out() {
     };
     let t0 = Instant::now();
     assert!(FfmpegSource::open_with("http://10.255.255.1/", &opts).is_err());
-    assert!(t0.elapsed() < Duration::from_secs(5), "took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        t0.elapsed()
+    );
 }
 
 #[test]
@@ -784,5 +852,11 @@ fn remote_playlists_cannot_reach_local_files() {
     }
     // Local paths are never parsed as protocol chains.
     assert!(open_source(&format!("concat:{local}|{local}"), AudioTarget::default()).is_err());
-    assert!(open_source(&format!("subfile,,start,0,end,100,,:{local}"), AudioTarget::default()).is_err());
+    assert!(
+        open_source(
+            &format!("subfile,,start,0,end,100,,:{local}"),
+            AudioTarget::default()
+        )
+        .is_err()
+    );
 }

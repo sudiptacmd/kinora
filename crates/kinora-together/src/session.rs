@@ -329,7 +329,10 @@ mod tests {
         assert!(ticket.len() < 160, "{}", ticket.len());
         assert_eq!(decode_ticket(&ticket).unwrap(), addr);
         // Chat apps may wrap, pad or upper-case a pasted ticket.
-        let mangled = format!("  {}\n", ticket.to_uppercase().replace("KINORA1", "kinora1"));
+        let mangled = format!(
+            "  {}\n",
+            ticket.to_uppercase().replace("KINORA1", "kinora1")
+        );
         assert_eq!(decode_ticket(&mangled).unwrap(), addr);
         let (head, tail) = ticket.split_at(20);
         assert_eq!(decode_ticket(&format!("{head}-{tail}")).unwrap(), addr);

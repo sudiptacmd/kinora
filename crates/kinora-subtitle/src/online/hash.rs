@@ -68,7 +68,10 @@ mod tests {
             moviehash_from_reader(&mut Cursor::new(vec![0u8; 1000]), 1000),
             Err(Error::FileTooSmall)
         ));
-        assert!(matches!(moviehash(Path::new("/nonexistent/x.mkv")), Err(Error::Io(_))));
+        assert!(matches!(
+            moviehash(Path::new("/nonexistent/x.mkv")),
+            Err(Error::Io(_))
+        ));
     }
 
     #[test]

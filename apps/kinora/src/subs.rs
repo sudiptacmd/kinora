@@ -323,11 +323,10 @@ fn text_hash(text: &str) -> u64 {
 }
 
 impl Subs {
-    pub fn new(cfg: &Config) -> Self {
-        let mut subs = Self::default();
+    pub fn initialize(&mut self, cfg: &Config) {
         #[cfg(debug_assertions)]
         {
-            subs.debug_actions = std::env::var("KINORA_DEBUG_ACTIONS")
+            self.debug_actions = std::env::var("KINORA_DEBUG_ACTIONS")
                 .map(|v| {
                     v.split(';')
                         .map(|a| a.trim().to_owned())
@@ -336,10 +335,9 @@ impl Subs {
                 })
                 .unwrap_or_default();
         }
-        subs.search.lang =
+        self.search.lang =
             lang_opt(&preferred_subtitle_languages(cfg, system_language().as_deref())[0])
                 .unwrap_or(LANGS[0]);
-        subs
     }
 
     /// Forget everything tied to the previous media.

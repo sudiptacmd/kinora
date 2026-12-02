@@ -14,8 +14,16 @@ pub const MAX_ALLOC_BYTES: u64 = 2 << 30;
 /// Reject zero, absurd or over-budget dimensions.
 pub fn check_dimensions(width: u32, height: u32) -> Result<()> {
     let px = u64::from(width) * u64::from(height);
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION || px > MAX_PIXELS {
-        return Err(Error::TooLarge { width: width.into(), height: height.into() });
+    if width == 0
+        || height == 0
+        || width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || px > MAX_PIXELS
+    {
+        return Err(Error::TooLarge {
+            width: width.into(),
+            height: height.into(),
+        });
     }
     Ok(())
 }

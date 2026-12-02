@@ -916,7 +916,8 @@ impl App {
         self.view = View::Home;
         self.current = None;
         self.info = None;
-        self.frame = None;
+        self.frame_size = None;
+        self.video_opened_at = None;
         self.title.clear();
         self.position = 0;
         self.buffered = 0;

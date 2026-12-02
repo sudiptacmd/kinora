@@ -72,7 +72,8 @@ pub fn extract_subtitle_from_zip(
             .iter()
             .filter(|(_, n, _)| {
                 let r = parse_release_name(n);
-                r.episode == Some(ep) && (season.is_none() || r.season.is_none() || r.season == season)
+                r.episode == Some(ep)
+                    && (season.is_none() || r.season.is_none() || r.season == season)
             })
             .cloned()
             .collect();
@@ -82,11 +83,17 @@ pub fn extract_subtitle_from_zip(
     }
     candidates.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
     for (idx, name, _) in candidates {
-        let Ok(file) = zip.by_index(idx) else { continue }; // encrypted / unsupported: try next
+        let Ok(file) = zip.by_index(idx) else {
+            continue;
+        }; // encrypted / unsupported: try next
         let mut buf = Vec::new();
-        file.take(MAX_EXTRACTED + 1).read_to_end(&mut buf).map_err(|e| Error::Zip(e.to_string()))?;
+        file.take(MAX_EXTRACTED + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::Zip(e.to_string()))?;
         if buf.len() as u64 > MAX_EXTRACTED {
-            return Err(Error::ResponseTooLarge { max: MAX_EXTRACTED as usize });
+            return Err(Error::ResponseTooLarge {
+                max: MAX_EXTRACTED as usize,
+            });
         }
         let base = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_owned();
         return Ok((base, buf));
@@ -103,7 +110,11 @@ pub(crate) mod test_zip {
         for &b in data {
             crc ^= u32::from(b);
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
@@ -154,7 +165,11 @@ mod tests {
 
     #[test]
     fn picks_srt_over_others_and_strips_dirs() {
-        let z = build(&[("readme.txt", b"x"), ("sub/Movie.ass", b"a"), ("sub/Movie.srt", b"srt body")]);
+        let z = build(&[
+            ("readme.txt", b"x"),
+            ("sub/Movie.ass", b"a"),
+            ("sub/Movie.srt", b"srt body"),
+        ]);
         let (name, data) = extract_subtitle_from_zip(&z, None, None).unwrap();
         assert_eq!(name, "Movie.srt");
         assert_eq!(data, b"srt body");
@@ -167,32 +182,65 @@ mod tests {
             ("Show.S01E02.srt", b"two"),
             ("Show.S02E02.srt", b"other season"),
         ]);
-        assert_eq!(extract_subtitle_from_zip(&z, Some(1), Some(2)).unwrap().1, b"two");
-        assert_eq!(extract_subtitle_from_zip(&z, Some(2), Some(2)).unwrap().1, b"other season");
+        assert_eq!(
+            extract_subtitle_from_zip(&z, Some(1), Some(2)).unwrap().1,
+            b"two"
+        );
+        assert_eq!(
+            extract_subtitle_from_zip(&z, Some(2), Some(2)).unwrap().1,
+            b"other season"
+        );
         // No match -> falls back to alphabetical first.
-        assert_eq!(extract_subtitle_from_zip(&z, Some(1), Some(9)).unwrap().1, b"one");
+        assert_eq!(
+            extract_subtitle_from_zip(&z, Some(1), Some(9)).unwrap().1,
+            b"one"
+        );
     }
 
     #[test]
     fn rejects_path_traversal() {
-        for bad in ["../evil.srt", "a/../../evil.srt", "/etc/passwd.srt", "C:\\x.srt", "a\\..\\b.srt"] {
+        for bad in [
+            "../evil.srt",
+            "a/../../evil.srt",
+            "/etc/passwd.srt",
+            "C:\\x.srt",
+            "a\\..\\b.srt",
+        ] {
             let z = build(&[("ok.srt", b"x"), (bad, b"y")]);
-            assert!(matches!(extract_subtitle_from_zip(&z, None, None), Err(Error::UnsafeArchive(_))), "{bad}");
+            assert!(
+                matches!(
+                    extract_subtitle_from_zip(&z, None, None),
+                    Err(Error::UnsafeArchive(_))
+                ),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn no_subtitle_and_garbage() {
         let z = build(&[("a.txt", b"x"), ("dir/", b"")]);
-        assert!(matches!(extract_subtitle_from_zip(&z, None, None), Err(Error::NoSubtitleInArchive)));
-        assert!(matches!(extract_subtitle_from_zip(b"not a zip", None, None), Err(Error::Zip(_))));
-        assert!(matches!(extract_subtitle_from_zip(b"", None, None), Err(Error::Zip(_))));
+        assert!(matches!(
+            extract_subtitle_from_zip(&z, None, None),
+            Err(Error::NoSubtitleInArchive)
+        ));
+        assert!(matches!(
+            extract_subtitle_from_zip(b"not a zip", None, None),
+            Err(Error::Zip(_))
+        ));
+        assert!(matches!(
+            extract_subtitle_from_zip(b"", None, None),
+            Err(Error::Zip(_))
+        ));
     }
 
     #[test]
     fn size_cap_enforced() {
         let big = vec![b'a'; MAX_EXTRACTED as usize + 1];
         let z = build(&[("big.srt", &big)]);
-        assert!(matches!(extract_subtitle_from_zip(&z, None, None), Err(Error::ResponseTooLarge { .. })));
+        assert!(matches!(
+            extract_subtitle_from_zip(&z, None, None),
+            Err(Error::ResponseTooLarge { .. })
+        ));
     }
 }

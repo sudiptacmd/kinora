@@ -1,10 +1,10 @@
 //! Host an approved Watch Together session backed by a single read-only file.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 

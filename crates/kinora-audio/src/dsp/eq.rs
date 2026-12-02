@@ -5,8 +5,9 @@ use super::biquad::{BiquadCoeffs, BiquadState, MAX_CHANNELS};
 /// Number of EQ bands.
 pub const EQ_BANDS: usize = 10;
 /// Centre frequencies (Hz) of the ISO octave bands.
-pub const EQ_FREQUENCIES: [f32; EQ_BANDS] =
-    [31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+pub const EQ_FREQUENCIES: [f32; EQ_BANDS] = [
+    31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
 /// Maximum boost/cut per band in dB.
 pub const EQ_MAX_GAIN_DB: f32 = 12.0;
 const EQ_Q: f64 = 1.414;
@@ -37,7 +38,11 @@ impl Equalizer {
         if band >= EQ_BANDS {
             return;
         }
-        let db = if db.is_finite() { db.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB) } else { 0.0 };
+        let db = if db.is_finite() {
+            db.clamp(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        };
         self.gains_db[band] = db;
         self.coeffs[band] = BiquadCoeffs::peaking(
             self.sample_rate,

@@ -75,7 +75,8 @@ impl MasterClock {
     pub fn set_rate(&self, rate: f64) {
         let p = self.now();
         self.set(p);
-        self.rate_ppm.store((rate * 1_000_000.0) as i64, Ordering::Relaxed);
+        self.rate_ppm
+            .store((rate * 1_000_000.0) as i64, Ordering::Relaxed);
     }
 }
 

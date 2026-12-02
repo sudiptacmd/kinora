@@ -1,0 +1,107 @@
+# Brief — performance pass (Wave 3)
+
+Read CLAUDE.md, docs/PRD.md §3 (targets), docs/ARCHITECTURE.md §2–4, docs/HANDOFF.md, then profile the app
+(apps/kinora, crates/kinora-media incl. remote/ decoder worker, kinora-render, kinora-audio, kinora-image).
+
+## Targets (Linux release build, measure before and after, report a table)
+1. Cold start < 150 ms to first window paint (log timestamps from process start; add a `KINORA_TRACE_STARTUP=1`
+   that logs phase timings). Defer everything not needed for the first frame of the home screen: FFmpeg init,
+   audio device enumeration, font/icon rasterisation beyond what is shown, recents/poster scans, config migration,
+   subtitle provider setup, iroh/tokio (must stay lazy).
+2. Open-to-first-frame for local 1080p H.264 < 300 ms **through the sandboxed decoder** (`kinora --decoderd`).
+   It currently costs ~105 ms extra (62.9 ms in-process vs 168.3 ms sandboxed). Fix: pre-spawn one warm idle
+   worker shortly after the first window paint (and immediately re-arm after each use) so open only sends the
+   file descriptor/path; overlap probing with audio-device open; avoid redundant probes (thumbnail/poster
+   extractors must not delay playback — low priority, start after first frame). Keep all sandbox guarantees.
+3. RAM: idle on home screen < 60 MB RSS; 1080p H.264 playback RSS as low as possible (was 371 MiB on Windows),
+   4K HEVC 10-bit well under 1 GiB (was 1.27 GiB). Look for: oversized frame queues (count frames in flight end to
+   end: decoder → shm ring → app queue → GPU), per-frame allocations (use pools), CPU copies of NV12/P010 that can
+   go straight to wgpu textures, duplicate image caches (posters, thumbnails, photo cache sizing), iced image
+   handles kept alive, mimalloc settings. Measure RSS via /proc/<pid>/status after 5 s.
+4. 0 % CPU when paused and on idle home screen (no timers/subscriptions ticking; verify with `top`/`pidstat` over
+   10 s). Audio callback must be silent-cheap when paused.
+5. Photos: `decode fit 1920x1080` of a 24 MP JPEG takes ~480 ms — far from the PRD (next/prev < 16 ms prefetched,
+   first pixels < 50 ms). Implement DCT-domain downscaled decode (e.g. via `jpeg-decoder`'s `scale` support or
+   zune-jpeg options if available; pure Rust only) so fit decode is ≤ 80 ms, and verify prefetch makes next/prev
+   instant. Report `cargo test --release -p kinora-image --test timing -- --ignored --nocapture` before/after.
+6. Binary size: report release size; trim obvious bloat (unused features, e.g. iced/wgpu backends not needed per
+   OS), keep functionality.
+
+## Rules
+- Other work is landing on main in parallel (Watch Together UI in app.rs/ui). Keep app.rs edits surgical.
+- Build env: `export RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu PATH=$HOME/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib CARGO_BUILD_JOBS=4`.
+  Generate media with the ffmpeg CLI into target/testmedia (1080p H.264+AAC, 4K HEVC 10-bit). There is a Wayland
+  display for running the app.
+- Must pass: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`.
+- Commit on the current branch `perf` with plain messages. NEVER add AI attribution. Do not push. Do not delete or
+  rewrite `.cargo/config.toml` (Windows needs it). Do not edit docs/HANDOFF.md; put measurements in docs/PERF.md
+  under a "Results" section.
+- If git refuses to commit because the worktree's git metadata is read-only, write a bundle to
+  target/perf.bundle (`git bundle create target/perf.bundle perf`) after committing in a clone, and say so.
+
+## Results
+
+| Measurement | Before | After | Target |
+|---|---:|---:|---|
+| Cold launch to Home paint | 493.7 ms | 484.5 ms | < 150 ms, missed |
+| 1080p open to decoded frame | 146.5 ms | 134.4 ms | |
+| 1080p open to visible frame | 274.6 ms | 264.4 ms | < 300 ms median, met |
+| 4K open to visible frame | 509.4 ms | 378.9 ms | |
+| Home RSS | 181.8 MiB app | 183.9 MiB app + 35.2 MiB spare = 219.1 MiB | < 60 MB, missed |
+| 1080p playback RSS | 210.9 MiB app + 108.6 MiB decoder = 319.5 MiB | 215.6 MiB app + 78.5 MiB decoder + 35.1 MiB spare = 329.1 MiB | |
+| 4K 10-bit playback RSS | 322.9 MiB app + 540.6 MiB decoder = 863.5 MiB | 298.6 MiB app + 328.8 MiB decoder + 35.0 MiB spare = 662.4 MiB | < 1 GiB, met |
+| Home CPU, mean / peak | 0.0% / 0.0% | 0.0% / 0.0% | 0%, met |
+| Paused 1080p CPU, mean / peak | 4.2% / 5.0% | 0.0% / 0.0% | 0%, met |
+| 24 MP JPEG embedded preview ready | 0.130 ms | 0.131 ms | < 50 ms before display refresh, met |
+| 24 MP JPEG metadata | 0.028 ms | 0.029 ms | |
+| 24 MP JPEG fit 1920×1080 | 140.276 ms | 122.738 ms | ≤ 80 ms, missed |
+| 24 MP JPEG full decode | 185.040 ms | 186.328 ms | |
+| Prefetched next and previous photo cache handoff | < 0.001 ms each | < 0.001 ms each | < 16 ms before display refresh, met |
+| Stripped Linux release binary | 26,032,168 bytes (24.83 MiB) | 24,020,968 bytes (22.91 MiB) | 7.7% smaller |
+
+Startup and binary size use `b6001b2` as the baseline. The playback baseline also includes the
+loader compatibility fix from `09ff6c0`. This system's loader calls `access()` inside the local
+decoder, and the fix lets the loader handle a denied probe. Both desktop builds used the workspace
+release profile on x86-64 Linux with an Intel Core i7-8665U, Rust 1.100.1, FFmpeg 9.1 and Mesa
+lavapipe software Vulkan. Home startup used native Wayland with a fresh process and application
+cache for each run. The OS page cache stayed in place. Playback used an 1100×650 window on Xvfb
+so the harness could click a saved recent, detect the first coloured video pixels and pause by
+keyboard. Both builds used the decoder sandbox and the same ALSA PulseAudio device with the player
+muted. The test clips were 22 s FFmpeg fixtures with AAC, 1920×1080 H.264 at 30 fps and 3840×2160
+10-bit HEVC at 24 fps.
+
+RSS is `VmRSS` from `/proc/<pid>/status` at five seconds. App and worker values are shown separately
+because summing RSS counts shared library pages twice. Totals were computed before rounding.
+Idle and paused CPU use ten one-second
+`top` samples from the app and its decoder children after the UI settled. Startup and 1080p
+open times are medians of five runs. Four of the five updated 1080p opens painted within 300 ms,
+and logs confirmed that all five used the spare decoder. JPEG timings use
+`cargo test --release -p kinora-image --test timing -- --ignored --nocapture`. The baseline test
+used the same neighbour-cache timing code as the updated test so both runs exercised the same
+prefetch scenario. The measurements come from sequential reruns of the release timing binaries
+after compilation settled. The fit output was 720×1080 after EXIF rotation.
+
+The sandboxed app path has one decoded frame in the packet queue and two in the output queue for
+4K or three at 1080p. Counting a pending frame each in demux and the pipeline decoder, one early
+frame and the latest frame gives seven app-side frames at 4K or eight at 1080p. A draw or poster
+job can briefly retain an earlier mapping. FFmpeg uses up to four frame threads in the worker,
+with additional codec-dependent reference and reorder surfaces. Linux's 16 logical IPC slots use
+immutable, individually sealed mappings with storage allocated per publication. The renderer
+uploads planes into one reusable texture set, accepts I010 directly from 10-bit software decoding,
+and frees those textures when a redraw omits video. The first Home redraw after presentation
+prepares the video shader and starts the spare decoder. On pause the app asks the audio device
+to suspend once the callback has faded to silence. Backends that reject suspension keep the
+silent callback.
+
+The lockfile went from 835 to 765 package entries. Iced's generic image defaults pulled in EXR
+and AVIF encoding, and its Linux theme detection pulled in a second desktop-bus stack. The app
+supplies its own theme and image formats. PNG posters and opt-in AVIF decoding through dav1d
+remain supported. The workspace dependency graphs were checked for Linux, Windows MSVC and
+macOS. Linux keeps X11, Wayland, Vulkan and GLES. Windows keeps DX12 and its Vulkan and GLES
+fallbacks. macOS keeps Metal. `jpeg-decoder` is the only added lockfile package. Windows and macOS
+were checked at dependency resolution.
+
+`cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace --no-fail-fast` passed on Linux. The workspace suite reported 319 tests
+passed and 7 ignored. The release playback check also verified seeking while paused and resuming
+audio and video.

@@ -14,13 +14,19 @@ pub(crate) struct MockTransport {
 
 impl MockTransport {
     pub(crate) fn new(responses: Vec<HttpResponse>) -> Arc<Self> {
-        Arc::new(Self { responses: Mutex::new(responses.into()), requests: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            responses: Mutex::new(responses.into()),
+            requests: Mutex::new(Vec::new()),
+        })
     }
 
     pub(crate) fn raw(status: u16, headers: &[(&str, &str)], body: &[u8]) -> HttpResponse {
         HttpResponse {
             status,
-            headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
             body: body.to_vec(),
         }
     }

@@ -112,7 +112,9 @@ pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
     if b.starts_with(b"qoif") {
         return Some(ImageFormat::Qoi);
     }
-    if b.starts_with(b"FUJIFILMCCD-RAW") || (b.starts_with(&[0x49, 0x49, 0x2A, 0x00]) && b.get(8..10) == Some(b"CR")) {
+    if b.starts_with(b"FUJIFILMCCD-RAW")
+        || (b.starts_with(&[0x49, 0x49, 0x2A, 0x00]) && b.get(8..10) == Some(b"CR"))
+    {
         return Some(ImageFormat::Raw); // Fujifilm RAF, Canon CR2
     }
     if b.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || b.starts_with(&[0x4D, 0x4D, 0x00, 0x2A]) {
@@ -125,7 +127,9 @@ pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
         return Some(ImageFormat::Ico);
     }
     if b.starts_with(&[0xFF, 0x0A])
-        || b.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A])
+        || b.starts_with(&[
+            0, 0, 0, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+        ])
     {
         return Some(ImageFormat::JpegXl);
     }
@@ -143,7 +147,8 @@ pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
 }
 
 fn sniff_heif_family(b: &[u8]) -> Option<ImageFormat> {
-    let box_len = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).clamp(16, b.len().min(256));
+    let box_len =
+        (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).clamp(16, b.len().min(256));
     let major = &b[8..12];
     let compat = b[16..box_len].as_chunks::<4>().0.iter().map(|c| &c[..]);
     let mut heic = false;
@@ -151,7 +156,9 @@ fn sniff_heif_family(b: &[u8]) -> Option<ImageFormat> {
         match brand {
             b"avif" | b"avis" => return Some(ImageFormat::Avif),
             b"crx " => return Some(ImageFormat::Raw),
-            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1" => heic = true,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1" => {
+                heic = true
+            }
             _ => {}
         }
     }
@@ -168,11 +175,13 @@ pub enum MediaKind {
 }
 
 const PHOTO_EXT: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "avif", "jxl", "bmp", "tif", "tiff", "ico", "qoi",
-    "heic", "heif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2", "raf", "pef", "srw",
+    "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "avif", "jxl", "bmp", "tif",
+    "tiff", "ico", "qoi", "heic", "heif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2",
+    "raf", "pef", "srw",
 ];
 const VIDEO_EXT: &[&str] = &[
-    "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "3gp", "ogv", "vob",
+    "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg",
+    "3gp", "ogv", "vob",
 ];
 
 /// Classify a path by extension (used only for listing; decoding sniffs magic bytes).
@@ -193,8 +202,14 @@ mod tests {
 
     #[test]
     fn sniffs_magic() {
-        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]), Some(ImageFormat::Jpeg));
-        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"), Some(ImageFormat::Png));
+        assert_eq!(
+            sniff(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(
+            sniff(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+            Some(ImageFormat::Png)
+        );
         assert_eq!(sniff(b"GIF89a\x01\0\x01\0"), Some(ImageFormat::Gif));
         assert_eq!(sniff(b"RIFF\x10\0\0\0WEBPVP8 "), Some(ImageFormat::WebP));
         assert_eq!(sniff(b"qoif\0\0\0\x01"), Some(ImageFormat::Qoi));

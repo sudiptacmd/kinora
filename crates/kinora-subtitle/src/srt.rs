@@ -11,7 +11,10 @@ use crate::text::{
 /// skipped.
 pub fn parse(bytes: &[u8]) -> Result<Track> {
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(Error::InputTooLarge { size: bytes.len(), max: MAX_INPUT_BYTES });
+        return Err(Error::InputTooLarge {
+            size: bytes.len(),
+            max: MAX_INPUT_BYTES,
+        });
     }
     Ok(parse_str(&decode_text(bytes)))
 }
@@ -51,7 +54,11 @@ pub fn parse_str(text: &str) -> Track {
         if spans.is_empty() || end <= start {
             continue;
         }
-        cues.push(Cue { start, end, content: CueContent::Text(TextCue { spans, alignment }) });
+        cues.push(Cue {
+            start,
+            end,
+            content: CueContent::Text(TextCue { spans, alignment }),
+        });
     }
     Track::new(Format::Srt, cues)
 }
@@ -80,7 +87,9 @@ mod tests {
 
     #[test]
     fn normal() {
-        let tr = t("1\n00:00:01,000 --> 00:00:02,500\nHello\nworld\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>Bye</i>\n");
+        let tr = t(
+            "1\n00:00:01,000 --> 00:00:02,500\nHello\nworld\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>Bye</i>\n",
+        );
         assert_eq!(tr.len(), 2);
         assert_eq!(tr.cues()[0].start, 1_000_000);
         assert_eq!(tr.cues()[0].end, 2_500_000);
@@ -113,7 +122,9 @@ mod tests {
 
     #[test]
     fn overlapping_and_unsorted() {
-        let tr = t("1\n00:00:05,000 --> 00:00:09,000\nlate\n\n2\n00:00:01,000 --> 00:00:06,000\nearly\n");
+        let tr = t(
+            "1\n00:00:05,000 --> 00:00:09,000\nlate\n\n2\n00:00:01,000 --> 00:00:06,000\nearly\n",
+        );
         assert_eq!(tr.cues()[0].plain_text(), "early");
         assert_eq!(tr.active_at(5_500_000).count(), 2);
     }
@@ -126,14 +137,17 @@ mod tests {
 
     #[test]
     fn negative_and_inverted_times() {
-        let tr = t("1\n-00:00:01,000 --> 00:00:01,000\nneg\n\n2\n00:00:05,000 --> 00:00:04,000\ninv\n");
+        let tr =
+            t("1\n-00:00:01,000 --> 00:00:01,000\nneg\n\n2\n00:00:05,000 --> 00:00:04,000\ninv\n");
         assert_eq!(tr.len(), 1);
         assert_eq!(tr.cues()[0].start, -1_000_000);
     }
 
     #[test]
     fn missing_blank_lines_and_indices() {
-        let tr = t("1\n00:00:01,000 --> 00:00:02,000\nA\n2\n00:00:03,000 --> 00:00:04,000\nB\n00:00:05,000 --> 00:00:06,000\nC");
+        let tr = t(
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n2\n00:00:03,000 --> 00:00:04,000\nB\n00:00:05,000 --> 00:00:06,000\nC",
+        );
         assert_eq!(tr.len(), 3);
         assert_eq!(tr.cues()[0].plain_text(), "A");
         assert_eq!(tr.cues()[2].plain_text(), "C");
@@ -152,8 +166,15 @@ mod tests {
     #[test]
     fn malformed_never_panics() {
         for s in [
-            "", "\n\n\n", "-->", "1\n-->\n", "00:00:01,000 --> garbage\nx", "99999999999:00:00,000 --> 1:00:00,000\nx",
-            "1\n00:00:01,000 --> 00:00:02,000\n", "<<<>>>&&&", "\u{0}\u{0}\u{0}",
+            "",
+            "\n\n\n",
+            "-->",
+            "1\n-->\n",
+            "00:00:01,000 --> garbage\nx",
+            "99999999999:00:00,000 --> 1:00:00,000\nx",
+            "1\n00:00:01,000 --> 00:00:02,000\n",
+            "<<<>>>&&&",
+            "\u{0}\u{0}\u{0}",
         ] {
             let _ = t(s);
         }

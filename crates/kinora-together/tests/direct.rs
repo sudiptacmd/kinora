@@ -239,7 +239,10 @@ async fn clock_is_refreshed_and_quality_reports_a_direct_route() {
     .unwrap();
     let mut clock = guest.subscribe_clock();
     for _ in 0..3 {
-        timeout(TEST_TIMEOUT, clock.changed()).await.unwrap().unwrap();
+        timeout(TEST_TIMEOUT, clock.changed())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(clock.borrow().offset_us.abs() < 100_000);
     }
     let quality = guest.quality();
@@ -347,5 +350,7 @@ async fn host_refuses_oversized_and_out_of_file_ranges() {
         .unwrap();
     assert_eq!(sync_only.mode(), JoinMode::SyncOnly);
     assert!(!raw_range(&sync_only, 0, 10).await);
-    timeout(TEST_TIMEOUT, sync_only.disconnected()).await.unwrap();
+    timeout(TEST_TIMEOUT, sync_only.disconnected())
+        .await
+        .unwrap();
 }

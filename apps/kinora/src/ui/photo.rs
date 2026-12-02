@@ -220,7 +220,7 @@ impl App {
         for index in lo..hi {
             let path = &ph.paths[index];
             let selected = index == ph.index;
-            let preview: El<'_> = if let Some(handle) = &ph.thumbs[index] {
+            let preview: El<'_> = if let Some(handle) = ph.thumbs.get(&index) {
                 image(handle.clone())
                     .width(THUMB_W)
                     .height(75)

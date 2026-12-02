@@ -17,7 +17,13 @@ pub struct BiquadCoeffs {
 
 impl BiquadCoeffs {
     /// Identity (pass-through) filter.
-    pub const IDENTITY: Self = Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
+    pub const IDENTITY: Self = Self {
+        b0: 1.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: 0.0,
+        a2: 0.0,
+    };
 
     /// Peaking EQ. `freq` and `sample_rate` in Hz, `gain_db` boost/cut, `q` quality factor.
     pub fn peaking(sample_rate: f64, freq: f64, q: f64, gain_db: f64) -> Self {

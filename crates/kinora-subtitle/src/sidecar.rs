@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 const SUB_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt"];
 const SUB_DIRS: &[&str] = &["subs", "subtitles", "subtitle", "sub"];
-const MARKERS: &[&str] = &["forced", "sdh", "cc", "hi", "default", "full", "signs", "songs"];
+const MARKERS: &[&str] = &[
+    "forced", "sdh", "cc", "hi", "default", "full", "signs", "songs",
+];
 
 /// (ISO 639-1, ISO 639-2/B, ISO 639-2/T, English name)
 const LANGS: &[(&str, &str, &str, &str)] = &[
@@ -73,7 +75,9 @@ fn is_sub(path: &Path) -> bool {
 }
 
 fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut v: Vec<PathBuf> = rd
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file() || t.is_symlink()))
@@ -85,9 +89,14 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn dirs_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<PathBuf> =
-        rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     v.sort();
     v
 }
@@ -96,7 +105,9 @@ fn dirs_in(dir: &Path) -> Vec<PathBuf> {
 /// True for `movie`, `movie.en`, `movie.eng.forced` (case-insensitive).
 fn matches_stem(file_stem: &str, stem: &str) -> bool {
     let (f, s) = (file_stem.to_lowercase(), stem.to_lowercase());
-    f == s || f.strip_prefix(&s).is_some_and(|r| r.starts_with(['.', '_', '-', ' ']))
+    f == s
+        || f.strip_prefix(&s)
+            .is_some_and(|r| r.starts_with(['.', '_', '-', ' ']))
 }
 
 /// Find subtitle files for `video_path`: `movie.srt`, `movie.en.srt`, `movie.eng.forced.ass` in
@@ -105,18 +116,37 @@ fn matches_stem(file_stem: &str, stem: &str) -> bool {
 /// groups often name them `2_English.srt`). Returns `(path, language)` with the language as an
 /// ISO 639-1 code when recognised. Order: same folder first, then sub-folders, each sorted by name.
 pub fn find_sidecar_subtitles(video_path: &Path) -> Vec<(PathBuf, Option<String>)> {
-    let (Some(dir), Some(stem)) = (video_path.parent(), video_path.file_stem().and_then(|s| s.to_str()))
-    else {
+    let (Some(dir), Some(stem)) = (
+        video_path.parent(),
+        video_path.file_stem().and_then(|s| s.to_str()),
+    ) else {
         return Vec::new();
     };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
     let mut out: Vec<PathBuf> = Vec::new();
-    let stem_of = |p: &Path| p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+    let stem_of = |p: &Path| {
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned()
+    };
 
-    out.extend(files_in(dir).into_iter().filter(|p| matches_stem(&stem_of(p), stem)));
+    out.extend(
+        files_in(dir)
+            .into_iter()
+            .filter(|p| matches_stem(&stem_of(p), stem)),
+    );
 
     for sub in dirs_in(dir) {
-        let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+        let name = sub
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if !SUB_DIRS.contains(&name.as_str()) {
             continue;
         }
@@ -127,8 +157,11 @@ pub fn find_sidecar_subtitles(video_path: &Path) -> Vec<(PathBuf, Option<String>
                 candidates.extend(files_in(&nested));
             }
         }
-        let matching: Vec<PathBuf> =
-            candidates.iter().filter(|p| matches_stem(&stem_of(p), stem)).cloned().collect();
+        let matching: Vec<PathBuf> = candidates
+            .iter()
+            .filter(|p| matches_stem(&stem_of(p), stem))
+            .cloned()
+            .collect();
         if matching.is_empty() {
             out.extend(candidates);
         } else {
@@ -140,7 +173,11 @@ pub fn find_sidecar_subtitles(video_path: &Path) -> Vec<(PathBuf, Option<String>
         .map(|p| {
             let s = stem_of(&p);
             // Strip the video stem so a movie called "Spanish Princess" is not tagged "es".
-            let rest = if matches_stem(&s, stem) { s[stem.len().min(s.len())..].to_owned() } else { s };
+            let rest = if matches_stem(&s, stem) {
+                s[stem.len().min(s.len())..].to_owned()
+            } else {
+                s
+            };
             let lang = language_of(&rest).map(str::to_owned);
             (p, lang)
         })
@@ -178,8 +215,14 @@ mod tests {
     fn finds_sidecars_and_subs_folder() {
         let d = tmpdir("find");
         for f in [
-            "movie.mkv", "movie.srt", "movie.en.srt", "movie.eng.forced.ass", "Movie.PT-BR.vtt", "movie2.srt",
-            "other.srt", "movie.txt",
+            "movie.mkv",
+            "movie.srt",
+            "movie.en.srt",
+            "movie.eng.forced.ass",
+            "Movie.PT-BR.vtt",
+            "movie2.srt",
+            "other.srt",
+            "movie.txt",
         ] {
             fs::write(d.join(f), b"x").unwrap();
         }
@@ -189,7 +232,12 @@ mod tests {
         let found = find_sidecar_subtitles(&d.join("movie.mkv"));
         let names: Vec<(String, Option<String>)> = found
             .iter()
-            .map(|(p, l)| (p.file_name().unwrap().to_string_lossy().into_owned(), l.clone()))
+            .map(|(p, l)| {
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    l.clone(),
+                )
+            })
             .collect();
         let has = |n: &str, l: Option<&str>| names.contains(&(n.to_owned(), l.map(str::to_owned)));
         assert!(has("movie.srt", None));
@@ -198,7 +246,11 @@ mod tests {
         assert!(has("Movie.PT-BR.vtt", Some("pt")));
         assert!(has("2_English.srt", Some("en")));
         assert!(has("3_French.srt", Some("fr")));
-        assert!(!names.iter().any(|(n, _)| n == "movie2.srt" || n == "other.srt" || n == "movie.txt"));
+        assert!(
+            !names
+                .iter()
+                .any(|(n, _)| n == "movie2.srt" || n == "other.srt" || n == "movie.txt")
+        );
         assert_eq!(names.len(), 6);
         let _ = fs::remove_dir_all(&d);
     }

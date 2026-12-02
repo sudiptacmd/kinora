@@ -85,7 +85,10 @@ mod tests {
     use super::*;
 
     /// Counts real seeks on the inner reader.
-    struct Counting(Cursor<Vec<u8>>, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    struct Counting(
+        Cursor<Vec<u8>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    );
     impl Read for Counting {
         fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
             self.0.read(b)
@@ -102,10 +105,7 @@ mod tests {
     fn size_probe_does_not_touch_inner() {
         let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let data: Vec<u8> = (0..100).collect();
-        let mut r = SizedReader::new(
-            Box::new(Counting(Cursor::new(data), n.clone())),
-            Some(100),
-        );
+        let mut r = SizedReader::new(Box::new(Counting(Cursor::new(data), n.clone())), Some(100));
         let base = n.load(std::sync::atomic::Ordering::SeqCst); // stream_position probe
         let mut b = [0u8; 4];
         r.read_exact(&mut b).unwrap();

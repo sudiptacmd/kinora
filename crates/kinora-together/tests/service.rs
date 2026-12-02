@@ -268,7 +268,11 @@ fn identical_local_copy_joins_sync_only_and_converges() {
     // Pause is mirrored.
     host.broadcast_sync(PlaybackState::Paused, 5_000_000, 1.0)
         .unwrap();
-    wait_for(|| guest.latest_sync().filter(|s| s.state == PlaybackState::Paused));
+    wait_for(|| {
+        guest
+            .latest_sync()
+            .filter(|s| s.state == PlaybackState::Paused)
+    });
     let actions = guest.sync_actions(LocalPlayback {
         pos_us: 5_000_000,
         playing: true,
@@ -294,6 +298,11 @@ fn invalid_tickets_fail_fast_and_cancelled_reads_abort() {
     let mut byte = [0; 1];
     reader.read_exact(&mut byte).unwrap();
     canceller.cancel();
-    let error = reader.seek(SeekFrom::Start(1_900_000)).and_then(|_| reader.read(&mut byte));
-    assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::ConnectionAborted);
+    let error = reader
+        .seek(SeekFrom::Start(1_900_000))
+        .and_then(|_| reader.read(&mut byte));
+    assert_eq!(
+        error.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionAborted
+    );
 }

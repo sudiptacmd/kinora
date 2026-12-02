@@ -123,7 +123,8 @@ impl IoState {
 
     /// Mark the start of a potentially blocking operation.
     pub fn begin_op(&self, deadline: Option<Duration>) {
-        self.epoch.store(self.handle.cancel_epoch(), Ordering::Release);
+        self.epoch
+            .store(self.handle.cancel_epoch(), Ordering::Release);
         let now = self.now_ms();
         self.deadline_ms.store(
             deadline.map_or(0, |d| now + d.as_millis() as u64),
@@ -142,7 +143,8 @@ impl IoState {
 
     /// The `AVIOInterruptCB` body: `true` aborts the blocking call.
     pub fn should_abort(&self) -> bool {
-        if self.handle.is_interrupted() || self.handle.cancel_epoch() != self.epoch.load(Ordering::Acquire)
+        if self.handle.is_interrupted()
+            || self.handle.cancel_epoch() != self.epoch.load(Ordering::Acquire)
         {
             return true;
         }
@@ -200,7 +202,10 @@ fn input_options(
             pairs.push(("user_agent", opts.user_agent.clone()));
             pairs.push(("rw_timeout", micros(opts.rw_timeout)));
             pairs.push(("timeout", micros(opts.rw_timeout)));
-            let scheme = uri.split_once("://").map_or("", |(s, _)| s).to_ascii_lowercase();
+            let scheme = uri
+                .split_once("://")
+                .map_or("", |(s, _)| s)
+                .to_ascii_lowercase();
             if scheme.starts_with("http") {
                 pairs.push(("reconnect", "1".into()));
                 pairs.push(("reconnect_streamed", "1".into()));
@@ -288,7 +293,9 @@ fn open_tls_input(
     unsafe {
         let mut context = ffi::avformat_alloc_context();
         if context.is_null() {
-            return Err(ffmpeg::Error::Other { errno: ffmpeg::error::ENOMEM });
+            return Err(ffmpeg::Error::Other {
+                errno: ffmpeg::error::ENOMEM,
+            });
         }
         let Some(default_open) = (*context).io_open else {
             ffi::avformat_free_context(context);
@@ -302,7 +309,8 @@ fn open_tls_input(
         (*context).io_open = Some(open_nested_tls);
         (*context).interrupt_callback = interrupt.interrupt;
         let mut options = dict.disown();
-        let status = ffi::avformat_open_input(&mut context, uri.as_ptr(), ptr::null_mut(), &mut options);
+        let status =
+            ffi::avformat_open_input(&mut context, uri.as_ptr(), ptr::null_mut(), &mut options);
         drop(Dictionary::own(options));
         if status < 0 {
             return Err(ffmpeg::Error::from(status)); // FFmpeg frees the context on open failure.
@@ -312,7 +320,10 @@ fn open_tls_input(
             ffi::avformat_close_input(&mut context);
             return Err(ffmpeg::Error::from(status));
         }
-        Ok(format::context::Input::wrap_with_interrupt(context, interrupt.guard))
+        Ok(format::context::Input::wrap_with_interrupt(
+            context,
+            interrupt.guard,
+        ))
     }
 }
 
@@ -327,13 +338,26 @@ unsafe extern "C" fn open_nested_tls(
         return ffi::AVERROR(ffmpeg::error::EINVAL);
     };
     let mut allocated = ptr::null_mut();
-    let dict = if options.is_null() { &mut allocated } else { options };
+    let dict = if options.is_null() {
+        &mut allocated
+    } else {
+        options
+    };
     // SAFETY: FFmpeg supplied live callback arguments. The CA path is NUL-terminated and
     // av_dict_set copies it. Delegate to FFmpeg's original opener to preserve its protocol
     // whitelist and interrupt behavior. Free only the dictionary allocated by this callback.
     unsafe {
-        let set = ffi::av_dict_set(dict, c"ca_file".as_ptr(), ca_file.as_ptr(), ffi::AV_DICT_DONT_OVERWRITE);
-        let result = if set < 0 { set } else { open(context, avio, url, flags, dict) };
+        let set = ffi::av_dict_set(
+            dict,
+            c"ca_file".as_ptr(),
+            ca_file.as_ptr(),
+            ffi::AV_DICT_DONT_OVERWRITE,
+        );
+        let result = if set < 0 {
+            set
+        } else {
+            open(context, avio, url, flags, dict)
+        };
         ffi::av_dict_free(&mut allocated);
         result
     }

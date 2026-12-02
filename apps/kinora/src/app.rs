@@ -1,13 +1,12 @@
 //! Application state, messages, update logic and subscriptions.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::StreamExt;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Point, Size, Subscription, Task, event, window};
-use kinora_core::{Command, Event as CoreEvent, MediaInfo, Micros, PlaybackState, VideoFrame};
+use kinora_core::{Command, Event as CoreEvent, MediaInfo, Micros, PlaybackState};
 use kinora_image::{MediaKind, media_kind};
 use kinora_theme::{Catalog, Layout, TitleBar};
 
@@ -20,12 +19,6 @@ mod extra;
 mod together;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
 pub use together::Msg as TogetherMsg;
-
-const FONT_FACES: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/Manrope-Medium.ttf"),
-    include_bytes!("../assets/fonts/Manrope-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/Manrope-Bold.ttf"),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -152,7 +145,7 @@ pub struct App {
     pub state: PlaybackState,
     pub position: Micros,
     pub buffered: Micros,
-    pub frame: Option<Arc<VideoFrame>>,
+    pub frame_size: Option<(u32, u32)>,
     /// Chapter start times (excluding 0), sorted; drawn as seek-bar splits.
     pub chapter_starts: Vec<Micros>,
     pub rate: f64,
@@ -164,8 +157,10 @@ pub struct App {
     events: Vec<CoreEvent>,
     wake: Wake,
     pub(crate) wake_tx: async_channel::Sender<()>,
-    started: Instant,
+    startup: crate::Startup,
     first_window_frame: bool,
+    pub(crate) prewarm_video: bool,
+    video_opened_at: Option<Instant>,
     pub ph: PhotoState,
 
     pub recents: Vec<Recent>,
@@ -305,8 +300,7 @@ pub fn fmt_time(us: Micros) -> String {
 }
 
 impl App {
-    pub fn boot(cfg: Config, started: Instant) -> (Self, Task<Message>) {
-        let catalog = Catalog::builtin();
+    pub fn boot(cfg: Config, catalog: Catalog, startup: crate::Startup) -> (Self, Task<Message>) {
         let theme = catalog.theme(&cfg.theme).unwrap_or(&catalog.themes[0]);
         let tokens = Tokens::new(theme);
         let layout = catalog
@@ -319,7 +313,6 @@ impl App {
         let mut engine = Box::new(RealEngine::new(wake_tx.clone()));
         engine.command(Command::SetVolume(cfg.volume));
         engine.command(Command::SetMuted(cfg.muted));
-        let subs = crate::subs::Subs::new(&cfg);
         let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
@@ -344,21 +337,23 @@ impl App {
             state: PlaybackState::Idle,
             position: 0,
             buffered: 0,
-            frame: None,
+            frame_size: None,
             chapter_starts: Vec::new(),
             rate: 1.0,
             timecode: [fmt_time(0), fmt_time(0), fmt_time(0)],
             timecode_secs: [0; 3],
             selected_audio: None,
-            subs,
+            subs: crate::subs::Subs::default(),
             pending_resume: None,
             events: Vec::new(),
             wake: Wake(wake_rx),
             ex: extra::State::new(wake_tx.clone()),
             tg: together::State::new(),
             wake_tx,
-            started,
+            startup,
             first_window_frame: true,
+            prewarm_video: false,
+            video_opened_at: None,
             ph: PhotoState::default(),
             recents: Vec::new(),
             queue: Vec::new(),
@@ -388,7 +383,7 @@ impl App {
                 duration: Duration::ZERO,
             },
             system_reduced_motion: false,
-            fonts_pending: FONT_FACES.len(),
+            fonts_pending: 1,
             recents_ready: false,
             posters_ready: false,
             posters: crate::poster::PosterCache::default(),
@@ -404,33 +399,45 @@ impl App {
             app.settings_open = app.screenshot_view.as_deref() == Some("settings");
         }
         app.refresh_chrome();
-        let together_boot = app.together_boot_task();
+        startup.phase("application initialized");
+        (app, window::oldest().map(Message::WindowId))
+    }
+
+    // Iced delivers the redraw subscription message through its event loop, after
+    // presenting the frame. Keep startup work out of that first redraw.
+    fn after_first_paint(&mut self) -> Task<Message> {
+        self.prewarm_video = true;
+        self.subs.initialize(&self.cfg);
+        #[cfg(feature = "ffmpeg")]
+        kinora_media::remote::warm_local_decoder();
+        let together_boot = self.together_boot_task();
         let mut tasks = vec![
             together_boot,
-            window::oldest().map(Message::WindowId),
-            Task::perform(async { config::load_recent() }, Message::RecentsLoaded),
+            iced::font::load(include_bytes!("../assets/fonts/Manrope-SemiBold.ttf").as_slice())
+                .map(|result| Message::FontLoaded(result.is_ok())),
+            Task::perform(crate::bg::run(config::load_recent), |recent| {
+                Message::RecentsLoaded(recent.unwrap_or_default())
+            }),
+            Task::perform(crate::bg::run(config::system_reduced_motion), |reduced| {
+                Message::SystemReducedMotion(reduced.unwrap_or_default())
+            }),
+            self.extra_boot_task(),
             Task::perform(
-                async { config::system_reduced_motion() },
-                Message::SystemReducedMotion,
-            ),
-            app.extra_boot_task(),
-            Task::perform(
-                async {
-                    match config::config_dir() {
-                        Some(d) => Catalog::with_user_dir(&d),
-                        None => (Catalog::builtin(), Vec::new()),
-                    }
+                crate::bg::run(|| match config::config_dir() {
+                    Some(d) => Catalog::with_user_dir(&d),
+                    None => (Catalog::builtin(), Vec::new()),
+                }),
+                |r| {
+                    r.map_or(Message::Noop, |catalog| {
+                        Message::CatalogLoaded(Box::new(catalog))
+                    })
                 },
-                |r| Message::CatalogLoaded(Box::new(r)),
             ),
         ];
-        tasks.extend(FONT_FACES.iter().map(|&bytes| {
-            iced::font::load(bytes).map(|result| Message::FontLoaded(result.is_ok()))
-        }));
         if let Some(p) = std::env::args_os().nth(1) {
             tasks.push(Task::done(Message::Open(PathBuf::from(p))));
         }
-        (app, Task::batch(tasks))
+        Task::batch(tasks)
     }
 
     // ---- derived state -------------------------------------------------------------------
@@ -573,8 +580,8 @@ impl App {
     }
 
     pub fn aspect(&self) -> f32 {
-        match &self.frame {
-            Some(f) if f.height > 0 => f.width as f32 / f.height as f32,
+        match self.frame_size {
+            Some((w, h)) if h > 0 => w as f32 / h as f32,
             _ => self
                 .info
                 .as_ref()
@@ -618,11 +625,11 @@ impl App {
 
     /// Pull any newer frame, position and events from the engine.
     fn sync_engine(&mut self) {
-        if self.frame.is_none()
+        if self.frame_size.is_none()
             && let (_, Some(f)) = self.engine.frames().snapshot()
         {
             tracing::info!(pts_us = f.pts, width = f.width, height = f.height, format = ?f.format, "first video frame ready");
-            self.frame = Some(f);
+            self.frame_size = Some((f.width, f.height));
         }
         if let Some(info) = &self.info {
             self.position = self
@@ -657,7 +664,6 @@ impl App {
                     self.chapter_starts.dedup();
                     self.info = Some(info);
                     self.subs_on_opened();
-                    self.extra_on_opened();
                     self.together_on_opened();
                     if let Some(p) = self.pending_resume.take() {
                         self.apply_resume(p);
@@ -837,7 +843,8 @@ impl App {
         self.scrubbing = false;
         self.over_chrome = false;
         self.menu = Menu::None;
-        self.frame = None;
+        self.frame_size = None;
+        self.video_opened_at = None;
         self.chapter_starts.clear();
         self.position = 0;
         self.buffered = 0;
@@ -859,6 +866,7 @@ impl App {
         let extra = self.extra_begin_media(&path);
         self.state = PlaybackState::Loading;
         self.view = View::Player;
+        self.video_opened_at = Some(Instant::now());
         let scan = self.subs_on_open(&path);
         self.together_engine_open(&path);
         self.title = if remote {
@@ -1074,6 +1082,7 @@ impl App {
         match msg {
             Message::WindowId(id) => {
                 self.win = id;
+                self.startup.phase("window ready");
                 // Apply persisted level/decorations quirks that cannot be set before the window exists.
                 return Task::batch([
                     self.set_level(),
@@ -1085,10 +1094,18 @@ impl App {
             Message::Frame(now) => {
                 if self.first_window_frame {
                     self.first_window_frame = false;
+                    self.startup.phase("first window paint");
+                    return self.after_first_paint();
+                }
+                self.prewarm_video = false;
+                if self.frame_size.is_some()
+                    && let Some(opened) = self.video_opened_at.take()
+                {
                     tracing::info!(
-                        elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0,
-                        "first window redraw"
+                        elapsed_ms = opened.elapsed().as_secs_f64() * 1_000.0,
+                        "first video paint"
                     );
+                    return self.extra_after_first_frame();
                 }
                 self.now = now;
                 #[cfg(debug_assertions)]
@@ -1192,8 +1209,8 @@ impl App {
                 self.recents_ready = true;
                 let paths = self.recents.iter().map(|r| r.path.clone()).collect();
                 return Task::perform(
-                    async move { crate::poster::PosterCache::scan(paths) },
-                    Message::PostersLoaded,
+                    crate::bg::run(move || crate::poster::PosterCache::scan(paths)),
+                    |posters| Message::PostersLoaded(posters.unwrap_or_default()),
                 );
             }
             Message::PostersLoaded(found) => {
@@ -1477,7 +1494,7 @@ impl App {
             && self.tg.shot_ready()
             && match self.view {
                 View::Home => std::env::args_os().nth(1).is_none(),
-                View::Player => self.frame.is_some() || self.home_error.is_some(),
+                View::Player => self.frame_size.is_some() || self.home_error.is_some(),
                 View::Photo => self.photo_screenshot_ready(),
             }
     }
@@ -1528,7 +1545,11 @@ impl App {
             }),
         ];
         let capture_ready = self.screenshot_ready();
-        if self.first_window_frame || capture_ready {
+        if self.first_window_frame
+            || self.prewarm_video
+            || capture_ready
+            || (self.video_opened_at.is_some() && self.frame_size.is_some())
+        {
             subs.push(window::frames().map(Message::Frame));
         }
         let animating =

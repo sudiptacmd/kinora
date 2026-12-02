@@ -26,8 +26,8 @@ pub mod vtt;
 pub use detect::{detect_format, parse_any};
 pub use error::{Error, Result};
 pub use model::{
-    AssEvent, AssStyle, Cue, CueContent, DEFAULT_CUE_DURATION, Format, Micros, Rgba, Span,
-    TextCue, TextStyle, Track,
+    AssEvent, AssStyle, Cue, CueContent, DEFAULT_CUE_DURATION, Format, Micros, Rgba, Span, TextCue,
+    TextStyle, Track,
 };
 pub use sidecar::{find_sidecar_subtitles, normalize_language};
 pub use text::{MAX_CUES, MAX_INPUT_BYTES, decode_text};

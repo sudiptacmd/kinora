@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::AudioTarget;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const MAX_MESSAGE: usize = 256 * 1024;
 pub(super) const MAX_BLOB: usize = 128 * 1024 * 1024;
 pub(super) const MAX_DIMENSION: u32 = 8192;
@@ -150,14 +150,26 @@ pub(super) fn invalid() -> io::Error {
 }
 
 pub(super) fn write<T: Serialize>(w: &mut impl Write, message: &T) -> io::Result<()> {
-    let mut data = postcard::to_extend(message, vec![0; 5]).map_err(|_| invalid())?;
+    let mut inline = [0; 512];
+    let mut heap;
+    let data = match postcard::to_slice(message, &mut inline[5..]) {
+        Ok(encoded) => {
+            let len = encoded.len();
+            &mut inline[..len + 5]
+        }
+        Err(postcard::Error::SerializeBufferFull) => {
+            heap = postcard::to_extend(message, vec![0; 5]).map_err(|_| invalid())?;
+            heap.as_mut_slice()
+        }
+        Err(_) => return Err(invalid()),
+    };
     let len = data.len() - 5;
     if !(1..=MAX_MESSAGE).contains(&len) {
         return Err(invalid());
     }
     data[..4].copy_from_slice(&(len as u32).to_le_bytes());
     data[4] = VERSION;
-    w.write_all(&data)?;
+    w.write_all(data)?;
     w.flush()
 }
 
@@ -168,9 +180,16 @@ pub(super) fn read<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     if header[4] != VERSION || !(1..=MAX_MESSAGE).contains(&len) {
         return Err(invalid());
     }
-    let mut data = vec![0; len];
-    r.read_exact(&mut data)?;
-    let (value, tail) = postcard::take_from_bytes(&data).map_err(|_| invalid())?;
+    let mut inline = [0; 512];
+    let mut heap;
+    let data = if len <= inline.len() {
+        &mut inline[..len]
+    } else {
+        heap = vec![0; len];
+        heap.as_mut_slice()
+    };
+    r.read_exact(data)?;
+    let (value, tail) = postcard::take_from_bytes(data).map_err(|_| invalid())?;
     if !tail.is_empty() {
         return Err(invalid());
     }
@@ -251,6 +270,7 @@ impl Video {
         let geometry: &[(u32, u32)] = match self.format {
             PixelFormat::Nv12 => &[(w, h), (cw * 2, ch)],
             PixelFormat::I420 => &[(w, h), (cw, ch), (cw, ch)],
+            PixelFormat::I010 => &[(w * 2, h), (cw * 2, ch), (cw * 2, ch)],
             PixelFormat::P010 => &[(w * 2, h), (cw * 4, ch)],
             PixelFormat::Rgba8 => &[(w * 4, h)],
         };
@@ -258,6 +278,7 @@ impl Video {
         let mut planes = Vec::with_capacity(geometry.len());
         for ((min_stride, rows), stride) in geometry.iter().copied().zip(self.strides) {
             let alignment = match self.format {
+                PixelFormat::I010 => 2,
                 PixelFormat::P010 if planes.is_empty() => 2,
                 PixelFormat::P010 | PixelFormat::Rgba8 => 4,
                 PixelFormat::Nv12 if !planes.is_empty() => 2,

@@ -23,7 +23,7 @@ pub use error::{MediaError, Result};
 pub use kind::{MediaKind, UriKind, classify_uri, media_kind_from_path};
 pub use pipeline::{Pipeline, PipelineConfig, PipelineEvent, Stamped};
 pub use reader::ReadSeek;
-pub use screenshot::{encode_png, frame_to_rgba, save_frame_png, save_png};
+pub use screenshot::{encode_png, frame_to_rgba, frame_to_rgba_width, save_frame_png, save_png};
 pub use source::{
     AudioDecoder, AudioTarget, InterruptHandle, MediaSource, Packet, PacketPayload, StreamKind,
     SubtitleDecoder, TrackSwitch, VideoDecoder,
@@ -291,7 +291,10 @@ mod tests {
             .flat_map(|c| c.samples.chunks(2).map(|f| f[0]))
             .collect();
         let secs = mono.len() as f64 / 48_000.0;
-        let crossings = mono.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let crossings = mono
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count();
         (crossings as f64 / secs).round() as usize
     }
 
@@ -311,7 +314,11 @@ mod tests {
         assert!((20_000_000..21_000_000).contains(&v.pts), "{}", v.pts);
         let chunks: Vec<_> = (0..50).map(|_| p.recv_audio_timeout(T).unwrap()).collect();
         assert!(chunks[0].pts >= 20_000_000 - 25_000 && chunks[0].pts < 21_000_000);
-        assert!((875..=885).contains(&tone_hz(&chunks)), "{}", tone_hz(&chunks));
+        assert!(
+            (875..=885).contains(&tone_hz(&chunks)),
+            "{}",
+            tone_hz(&chunks)
+        );
         assert_eq!(p.selected_track(TrackKind::Audio), Some(2));
         assert!(p.select_track(TrackKind::Audio, Some(77)).is_err());
         // Disable audio.
@@ -329,7 +336,10 @@ mod tests {
         assert!(p.try_recv_subtitle().is_none());
         assert_eq!(p.selected_track(TrackKind::Subtitle), None);
         let serial = p.serial();
-        assert_eq!(p.select_track(TrackKind::Subtitle, Some(3)).unwrap(), serial);
+        assert_eq!(
+            p.select_track(TrackKind::Subtitle, Some(3)).unwrap(),
+            serial
+        );
         p.seek(0, true);
         let ev = p.recv_subtitle_timeout(T).expect("cue");
         assert_eq!((ev.start, ev.end), (0, 1_500_000));
@@ -348,7 +358,10 @@ mod tests {
         p.select_track(TrackKind::Subtitle, None).unwrap();
         p.seek(0, true);
         while p.recv_video_timeout(Duration::from_millis(100)).is_some() {}
-        assert!(p.recv_subtitle_timeout(Duration::from_millis(100)).is_none());
+        assert!(
+            p.recv_subtitle_timeout(Duration::from_millis(100))
+                .is_none()
+        );
     }
 
     #[test]
@@ -359,7 +372,8 @@ mod tests {
             ..PipelineConfig::default()
         };
         let p = Pipeline::start_with(src, AudioTarget::default(), cfg).unwrap();
-        p.select_track(kinora_core::TrackKind::Subtitle, Some(3)).unwrap();
+        p.select_track(kinora_core::TrackKind::Subtitle, Some(3))
+            .unwrap();
         p.seek(0, true);
         // Seek far ahead: ~200 cues are produced while nobody reads them.
         p.seek(400_000_000, true);
@@ -378,7 +392,9 @@ mod tests {
     fn step_back_and_forward_on_synthetic() {
         let p = start(60);
         p.seek(10_000_000, true);
-        let pts: Vec<_> = (0..5).map(|_| p.recv_video_timeout(T).unwrap().pts).collect();
+        let pts: Vec<_> = (0..5)
+            .map(|_| p.recv_video_timeout(T).unwrap().pts)
+            .collect();
         p.step_back().unwrap();
         assert_eq!(p.recv_video_timeout(T).unwrap().pts, pts[3]);
         assert_eq!(p.recv_video_timeout(T).unwrap().pts, pts[4]);

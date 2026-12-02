@@ -41,7 +41,11 @@ impl Matrix {
         let shift = f64::from(1u32 << (bits - 8));
         let (y_off, y_range, c_range) = match range {
             ColorRange::Limited => (16.0 * shift, 219.0 * shift, 224.0 * shift),
-            ColorRange::Full => (0.0, f64::from((1u32 << bits) - 1), f64::from((1u32 << bits) - 1)),
+            ColorRange::Full => (
+                0.0,
+                f64::from((1u32 << bits) - 1),
+                f64::from((1u32 << bits) - 1),
+            ),
         };
         let q = 65536.0;
         let ys = 255.0 / y_range;
@@ -72,20 +76,32 @@ impl Matrix {
     }
 }
 
-/// Convert a decoded frame to straight-alpha RGBA8 (NV12, I420, P010 and RGBA8 inputs).
+/// Convert a decoded frame to straight-alpha RGBA8.
 ///
 /// Malformed frames (planes shorter than the geometry implies) yield black for the missing
 /// parts instead of panicking.
 pub fn frame_to_rgba(frame: &VideoFrame) -> RgbaImage {
-    let (w, h) = (frame.width as usize, frame.height as usize);
+    frame_to_rgba_width(frame, frame.width)
+}
+
+/// Convert a decoded frame directly to a poster-size RGBA image, without allocating a
+/// full-resolution RGB intermediate. Uses nearest-neighbour sampling.
+pub fn frame_to_rgba_width(frame: &VideoFrame, max_width: u32) -> RgbaImage {
+    let width = frame.width.min(max_width.max(1));
+    let height = if width < frame.width && frame.height > 0 {
+        (u64::from(frame.height) * u64::from(width) / u64::from(frame.width)).max(1) as u32
+    } else {
+        frame.height
+    };
+    let (w, h) = (width as usize, height as usize);
     let mut data = vec![0u8; w * h * 4];
     for px in data.chunks_exact_mut(4) {
         px[3] = 255;
     }
     if w == 0 || h == 0 {
         return RgbaImage {
-            width: frame.width,
-            height: frame.height,
+            width,
+            height,
             data,
         };
     }
@@ -94,24 +110,32 @@ pub fn frame_to_rgba(frame: &VideoFrame) -> RgbaImage {
             if let Some(p) = frame.planes.first() {
                 let stride = p.stride as usize;
                 for (y, dst) in data.chunks_exact_mut(w * 4).enumerate() {
-                    if let Some(src) = p.data.get(y * stride..y * stride + w * 4) {
-                        dst.copy_from_slice(src);
+                    let row = y * frame.height as usize / h * stride;
+                    if let Some(src) = p.data.get(row..row + frame.width as usize * 4) {
+                        if width == frame.width {
+                            dst.copy_from_slice(src);
+                        } else {
+                            for (x, pixel) in dst.chunks_exact_mut(4).enumerate() {
+                                let col = x * frame.width as usize / w * 4;
+                                pixel.copy_from_slice(&src[col..col + 4]);
+                            }
+                        }
                     }
                 }
             }
         }
-        PixelFormat::Nv12 | PixelFormat::I420 | PixelFormat::P010 => yuv_to_rgba(frame, &mut data),
+        _ => yuv_to_rgba(frame, w, h, &mut data),
     }
     RgbaImage {
-        width: frame.width,
-        height: frame.height,
+        width,
+        height,
         data,
     }
 }
 
-fn yuv_to_rgba(frame: &VideoFrame, out: &mut [u8]) {
+fn yuv_to_rgba(frame: &VideoFrame, dst_w: usize, dst_h: usize, out: &mut [u8]) {
     let (w, h) = (frame.width as usize, frame.height as usize);
-    let high = frame.format == PixelFormat::P010;
+    let high = matches!(frame.format, PixelFormat::P010 | PixelFormat::I010);
     let bits = if high { 10 } else { 8 };
     let m = Matrix::new(frame.color_space, frame.color_range, bits);
     let Some(yp) = frame.planes.first() else {
@@ -121,27 +145,32 @@ fn yuv_to_rgba(frame: &VideoFrame, out: &mut [u8]) {
     let bps = if high { 2 } else { 1 };
 
     // Sample accessors; `None` rows leave the pixel black.
+    let shift = if frame.format == PixelFormat::P010 {
+        6
+    } else {
+        0
+    };
     let sample = |buf: &[u8], idx: usize| -> i32 {
         if high {
-            // P010: 10 significant bits in the high bits of a little-endian 16-bit word.
-            i32::from(u16::from_le_bytes([buf[idx * 2], buf[idx * 2 + 1]]) >> 6)
+            i32::from((u16::from_le_bytes([buf[idx * 2], buf[idx * 2 + 1]]) >> shift) & 1023)
         } else {
             i32::from(buf[idx])
         }
     };
 
-    for (row, dst) in out.chunks_exact_mut(w * 4).enumerate().take(h) {
+    for (y, dst) in out.chunks_exact_mut(dst_w * 4).enumerate() {
+        let row = y * h / dst_h;
         let Some(yrow) = yp.data.get(row * ys..row * ys + w * bps) else {
             continue;
         };
         let cy = row / 2;
         match frame.format {
-            PixelFormat::I420 => {
+            PixelFormat::I420 | PixelFormat::I010 => {
                 let (Some(up), Some(vp)) = (frame.planes.get(1), frame.planes.get(2)) else {
                     continue;
                 };
                 let (us, vs) = (up.stride as usize, vp.stride as usize);
-                let cw = w.div_ceil(2);
+                let cw = w.div_ceil(2) * bps;
                 let (Some(urow), Some(vrow)) = (
                     up.data.get(cy * us..cy * us + cw),
                     vp.data.get(cy * vs..cy * vs + cw),
@@ -149,7 +178,8 @@ fn yuv_to_rgba(frame: &VideoFrame, out: &mut [u8]) {
                     continue;
                 };
                 for (x, px) in dst.chunks_exact_mut(4).enumerate() {
-                    let rgb = m.rgb(i32::from(yrow[x]), i32::from(urow[x / 2]), i32::from(vrow[x / 2]));
+                    let x = x * w / dst_w;
+                    let rgb = m.rgb(sample(yrow, x), sample(urow, x / 2), sample(vrow, x / 2));
                     px[..3].copy_from_slice(&rgb);
                 }
             }
@@ -163,6 +193,7 @@ fn yuv_to_rgba(frame: &VideoFrame, out: &mut [u8]) {
                     continue;
                 };
                 for (x, px) in dst.chunks_exact_mut(4).enumerate() {
+                    let x = x * w / dst_w;
                     let c = x / 2 * 2;
                     let rgb = m.rgb(sample(yrow, x), sample(crow, c), sample(crow, c + 1));
                     px[..3].copy_from_slice(&rgb);
@@ -254,7 +285,10 @@ mod tests {
     #[test]
     fn limited_range_black_white_grey() {
         let l = ColorRange::Limited;
-        assert_eq!(px(&frame_to_rgba(&nv12(16, 128, 128, ColorSpace::Bt709, l))), [0, 0, 0, 255]);
+        assert_eq!(
+            px(&frame_to_rgba(&nv12(16, 128, 128, ColorSpace::Bt709, l))),
+            [0, 0, 0, 255]
+        );
         assert_eq!(
             px(&frame_to_rgba(&nv12(235, 128, 128, ColorSpace::Bt709, l))),
             [255, 255, 255, 255]
@@ -282,12 +316,18 @@ mod tests {
     #[test]
     fn bt709_red_primary() {
         // BT.709 limited-range red: Y=63 Cb=102 Cr=240.
-        let p = px(&frame_to_rgba(&nv12(63, 102, 240, ColorSpace::Bt709, ColorRange::Limited)));
+        let p = px(&frame_to_rgba(&nv12(
+            63,
+            102,
+            240,
+            ColorSpace::Bt709,
+            ColorRange::Limited,
+        )));
         assert!(p[0] >= 250 && p[1] <= 5 && p[2] <= 5, "{p:?}");
     }
 
     #[test]
-    fn i420_and_p010_match_nv12() {
+    fn planar_and_ten_bit_formats_match_nv12() {
         let (y, u, v) = (120u8, 100u8, 160u8);
         let base = nv12(y, u, v, ColorSpace::Bt709, ColorRange::Limited);
         let i420 = VideoFrame {
@@ -320,12 +360,37 @@ mod tests {
             ],
             ..base.clone()
         };
+        let low_word = |s: u8| (u16::from(s) << 2).to_le_bytes();
+        let i010 = VideoFrame {
+            format: PixelFormat::I010,
+            planes: vec![
+                Plane {
+                    data: Bytes::from(low_word(y).repeat(16)),
+                    stride: 8,
+                },
+                Plane {
+                    data: Bytes::from(low_word(u).repeat(4)),
+                    stride: 4,
+                },
+                Plane {
+                    data: Bytes::from(low_word(v).repeat(4)),
+                    stride: 4,
+                },
+            ],
+            ..base.clone()
+        };
         let a = px(&frame_to_rgba(&base));
         let b = px(&frame_to_rgba(&i420));
         let c = px(&frame_to_rgba(&p010));
+        let poster = frame_to_rgba_width(&i010, 2);
+        assert_eq!((poster.width, poster.height), (2, 2));
+        assert_eq!(c, px(&poster));
         assert_eq!(a, b);
         for i in 0..3 {
-            assert!((i32::from(a[i]) - i32::from(c[i])).abs() <= 1, "{a:?} vs {c:?}");
+            assert!(
+                (i32::from(a[i]) - i32::from(c[i])).abs() <= 1,
+                "{a:?} vs {c:?}"
+            );
         }
     }
 

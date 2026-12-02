@@ -19,7 +19,8 @@ kinora-theme.workspace = true
 kinora-render.workspace = true
 kinora-subtitle.workspace = true
 kinora-together.workspace = true
-iced = { workspace = true, features = ["svg", "advanced", "image", "smol"] }
+# The app supplies its own image codecs and theme. Preserve iced's default colour blending.
+iced = { workspace = true, features = ["svg", "advanced", "image-without-codecs", "tiny-skia", "crisp", "web-colors"] }
 image = { workspace = true, features = ["png"] }
 mimalloc = { workspace = true, optional = true }
 serde.workspace = true
@@ -29,6 +30,7 @@ trash.workspace = true
 async-channel = "2"
 bytes = "1"
 blake3.workspace = true
+crossbeam-channel.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

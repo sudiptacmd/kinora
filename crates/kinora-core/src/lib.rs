@@ -28,6 +28,8 @@ pub enum PixelFormat {
     P010,
     /// Packed 8-bit RGBA.
     Rgba8,
+    /// Y, U, V planes, 4:2:0, with 10 bits in the low bits of little-endian words.
+    I010,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -223,7 +225,9 @@ pub enum Event {
     StateChanged(PlaybackState),
     /// Throttled position update (UI should also read `MasterClock` directly for smooth seekbar).
     Position(Micros),
-    Buffered { until: Micros },
+    Buffered {
+        until: Micros,
+    },
     EndOfStream,
     Error(String),
 }
@@ -259,7 +263,8 @@ impl SharedAudioParams {
         f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
     }
     pub fn set_volume(&self, v: f32) {
-        self.volume_bits.store(v.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+        self.volume_bits
+            .store(v.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
     }
     pub fn muted(&self) -> bool {
         self.muted.load(Ordering::Relaxed)
@@ -271,7 +276,8 @@ impl SharedAudioParams {
         f64::from_bits(self.rate_bits.load(Ordering::Relaxed) as u64)
     }
     pub fn set_rate(&self, r: f64) {
-        self.rate_bits.store(r.clamp(0.25, 4.0).to_bits() as i64, Ordering::Relaxed);
+        self.rate_bits
+            .store(r.clamp(0.25, 4.0).to_bits() as i64, Ordering::Relaxed);
     }
     /// Audio delay in media microseconds, `-10 s..=+10 s`. Positive = audio is heard later than
     /// the video (the master clock runs ahead of the audio by this much). Live-adjustable.
@@ -279,7 +285,9 @@ impl SharedAudioParams {
         self.audio_delay_us.load(Ordering::Relaxed)
     }
     pub fn set_audio_delay_us(&self, us: Micros) {
-        self.audio_delay_us
-            .store(us.clamp(-MAX_AUDIO_DELAY_US, MAX_AUDIO_DELAY_US), Ordering::Relaxed);
+        self.audio_delay_us.store(
+            us.clamp(-MAX_AUDIO_DELAY_US, MAX_AUDIO_DELAY_US),
+            Ordering::Relaxed,
+        );
     }
 }

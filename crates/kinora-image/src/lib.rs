@@ -28,7 +28,10 @@ mod raw;
 pub mod synth;
 
 pub use anim::{AnimFrame, Animation};
-pub use cache::{CacheConfig, available_memory_bytes, CacheKey, CacheStats, Completed, DecodeFn, LruBytes, PhotoCache};
+pub use cache::{
+    CacheConfig, CacheKey, CacheStats, Completed, DecodeFn, LruBytes, PhotoCache,
+    available_memory_bytes,
+};
 pub use decode::{DecodeOptions, decode, decode_bytes, fit_within};
 pub use error::{Error, Result};
 pub use folder::{MediaEntry, list_media, list_photos, natural_cmp, natural_cmp_path};

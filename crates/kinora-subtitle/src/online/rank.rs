@@ -18,7 +18,12 @@ fn tokens(s: &str) -> HashSet<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .map(str::to_lowercase)
-        .filter(|t| !matches!(t.as_str(), "mkv" | "mp4" | "avi" | "srt" | "ass" | "vtt" | "ssa"))
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "mkv" | "mp4" | "avi" | "srt" | "ass" | "vtt" | "ssa"
+            )
+        })
         .collect()
 }
 
@@ -33,9 +38,14 @@ pub fn release_similarity(a: &str, b: &str) -> f64 {
 }
 
 fn lang_rank(lang: &str, prefs: &RankPrefs) -> usize {
-    let norm = |s: &str| normalize_language(s).map_or_else(|| s.to_ascii_lowercase(), str::to_owned);
+    let norm =
+        |s: &str| normalize_language(s).map_or_else(|| s.to_ascii_lowercase(), str::to_owned);
     let l = norm(lang);
-    prefs.languages.iter().position(|p| norm(p) == l).unwrap_or(usize::MAX)
+    prefs
+        .languages
+        .iter()
+        .position(|p| norm(p) == l)
+        .unwrap_or(usize::MAX)
 }
 
 /// Sort results best-first. Order of precedence: video-hash match, release-name similarity
@@ -54,7 +64,11 @@ pub fn rank(results: Vec<SubtitleResult>, prefs: &RankPrefs) -> Vec<SubtitleResu
         .into_iter()
         .map(|r| {
             let sim = prefs.release_name.as_deref().map_or(0.0, |n| {
-                let own = if r.release.is_empty() { &r.file_name } else { &r.release };
+                let own = if r.release.is_empty() {
+                    &r.file_name
+                } else {
+                    &r.release
+                };
                 release_similarity(n, own)
             });
             Keyed {
@@ -108,10 +122,20 @@ mod tests {
 
     #[test]
     fn hash_beats_everything() {
-        let prefs = RankPrefs { languages: vec!["en".into()], release_name: Some("Movie.2020.1080p.BluRay-GRP.mkv".into()) };
+        let prefs = RankPrefs {
+            languages: vec!["en".into()],
+            release_name: Some("Movie.2020.1080p.BluRay-GRP.mkv".into()),
+        };
         let out = rank(
             vec![
-                r("exact_name", "Movie.2020.1080p.BluRay-GRP", "en", false, 9.0, 10_000),
+                r(
+                    "exact_name",
+                    "Movie.2020.1080p.BluRay-GRP",
+                    "en",
+                    false,
+                    9.0,
+                    10_000,
+                ),
                 r("hash", "Other", "fr", true, 1.0, 1),
             ],
             &prefs,
@@ -121,27 +145,70 @@ mod tests {
 
     #[test]
     fn similarity_then_language_then_rating() {
-        let prefs = RankPrefs { languages: vec!["pt".into(), "en".into()], release_name: Some("Movie.2020.1080p.BluRay-GRP".into()) };
+        let prefs = RankPrefs {
+            languages: vec!["pt".into(), "en".into()],
+            release_name: Some("Movie.2020.1080p.BluRay-GRP".into()),
+        };
         let out = rank(
             vec![
                 r("low_sim_pt", "Totally Different", "pt", false, 9.0, 99),
-                r("sim_en", "Movie.2020.1080p.BluRay-GRP", "eng", false, 5.0, 1),
-                r("sim_pt_lowrate", "Movie.2020.1080p.BluRay-GRP", "pt-BR", false, 1.0, 1),
-                r("sim_pt_highrate", "Movie.2020.1080p.BluRay-GRP", "pt", false, 8.0, 1),
-                r("sim_pt_highrate_more_dl", "Movie.2020.1080p.BluRay-GRP", "pt", false, 8.0, 50),
+                r(
+                    "sim_en",
+                    "Movie.2020.1080p.BluRay-GRP",
+                    "eng",
+                    false,
+                    5.0,
+                    1,
+                ),
+                r(
+                    "sim_pt_lowrate",
+                    "Movie.2020.1080p.BluRay-GRP",
+                    "pt-BR",
+                    false,
+                    1.0,
+                    1,
+                ),
+                r(
+                    "sim_pt_highrate",
+                    "Movie.2020.1080p.BluRay-GRP",
+                    "pt",
+                    false,
+                    8.0,
+                    1,
+                ),
+                r(
+                    "sim_pt_highrate_more_dl",
+                    "Movie.2020.1080p.BluRay-GRP",
+                    "pt",
+                    false,
+                    8.0,
+                    50,
+                ),
             ],
             &prefs,
         );
         assert_eq!(
             ids(&out),
-            ["sim_pt_highrate_more_dl", "sim_pt_highrate", "sim_pt_lowrate", "sim_en", "low_sim_pt"]
+            [
+                "sim_pt_highrate_more_dl",
+                "sim_pt_highrate",
+                "sim_pt_lowrate",
+                "sim_en",
+                "low_sim_pt"
+            ]
         );
     }
 
     #[test]
     fn empty_and_nan_ratings() {
         assert!(rank(vec![], &RankPrefs::default()).is_empty());
-        let out = rank(vec![r("a", "", "en", false, f32::NAN, 1), r("b", "", "en", false, 2.0, 1)], &RankPrefs::default());
+        let out = rank(
+            vec![
+                r("a", "", "en", false, f32::NAN, 1),
+                r("b", "", "en", false, 2.0, 1),
+            ],
+            &RankPrefs::default(),
+        );
         assert_eq!(ids(&out), ["b", "a"]);
     }
 }

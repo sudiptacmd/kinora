@@ -55,6 +55,71 @@ mod unix {
 #[cfg(unix)]
 pub(super) use unix::*;
 
+#[cfg(unix)]
+pub fn lower_priority() {
+    // SAFETY: increasing the nice value only lowers the calling worker's priority.
+    unsafe { libc::nice(10) };
+}
+
+#[cfg(target_os = "linux")]
+pub(super) mod idle_watch {
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::io::Errno;
+
+    pub struct IdleWatch {
+        notifications: UnixStream,
+        child: UnixStream,
+    }
+
+    impl IdleWatch {
+        pub fn new(child: &UnixStream) -> io::Result<(Self, UnixStream)> {
+            let (notifications, notify) = UnixStream::pair()?;
+            notifications.set_nonblocking(true)?;
+            notify.set_nonblocking(true)?;
+            Ok((
+                Self {
+                    notifications,
+                    child: child.try_clone()?,
+                },
+                notify,
+            ))
+        }
+
+        /// Block until the next request or shutdown. Only hangup/error matters on the IPC
+        /// socket because its data belongs to the protocol reader.
+        pub fn wait(&mut self) -> bool {
+            let mut sockets = [
+                PollFd::new(&self.notifications, PollFlags::IN),
+                PollFd::new(&self.child, PollFlags::RDHUP),
+            ];
+            loop {
+                match poll(&mut sockets, None) {
+                    Err(Errno::INTR) => continue,
+                    Err(_) => return false,
+                    Ok(_) => break,
+                }
+            }
+            if !sockets[1].revents().is_empty() {
+                return false;
+            }
+            let mut bytes = [0; 128];
+            while self.notifications.read(&mut bytes).is_ok_and(|n| n > 0) {}
+            true
+        }
+    }
+
+    pub fn wake(mut socket: &UnixStream) {
+        // A full socket already has a wake pending.
+        while socket
+            .write(&[0])
+            .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+        {}
+    }
+}
+
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod windows;

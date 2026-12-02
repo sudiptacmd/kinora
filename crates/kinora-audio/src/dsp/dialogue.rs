@@ -46,7 +46,11 @@ impl DialogueBoost {
 
     /// Strength in `0.0..=1.0`. 0 is exact bypass; 1 is about +3 dB centre, +5 dB at 3 kHz.
     pub fn set_amount(&mut self, amount: f32) {
-        let a = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+        let a = if amount.is_finite() {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.amount = a;
         let a = f64::from(a);
         self.peak = BiquadCoeffs::peaking(self.sample_rate, PRESENCE_HZ, PRESENCE_Q, 5.0 * a);

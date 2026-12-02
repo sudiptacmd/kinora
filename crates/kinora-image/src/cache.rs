@@ -38,12 +38,18 @@ pub struct CacheConfig {
 }
 
 impl CacheConfig {
-    /// Budget for decoded pixels: an eighth of the RAM currently available, clamped to
-    /// 96..=512 MiB (256 MiB when the amount of free memory cannot be determined).
+    /// Budget for decoded pixels: a sixteenth of available RAM, clamped to 64–256 MiB
+    /// (128 MiB when available RAM cannot be determined).
     pub fn auto() -> Self {
-        let max_bytes = available_memory_bytes()
-            .map_or(256 << 20, |avail| usize::try_from(avail / 8).unwrap_or(usize::MAX).clamp(96 << 20, 512 << 20));
-        Self { max_bytes, ..Self::default() }
+        let max_bytes = available_memory_bytes().map_or(128 << 20, |avail| {
+            usize::try_from(avail / 16)
+                .unwrap_or(usize::MAX)
+                .clamp(64 << 20, 256 << 20)
+        });
+        Self {
+            max_bytes,
+            ..Self::default()
+        }
     }
 }
 
@@ -52,7 +58,13 @@ pub fn available_memory_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let kib: u64 = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()?;
+        let kib: u64 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("MemAvailable:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
         kib.checked_mul(1024)
     }
     #[cfg(not(target_os = "linux"))]
@@ -63,8 +75,13 @@ pub fn available_memory_bytes() -> Option<u64> {
 
 impl Default for CacheConfig {
     fn default() -> Self {
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Self { max_bytes: 512 << 20, threads: (cpus / 2).clamp(1, 4) }
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        Self {
+            max_bytes: 512 << 20,
+            threads: (cpus / 2).clamp(1, 4),
+        }
     }
 }
 
@@ -94,7 +111,12 @@ pub struct LruBytes<K> {
 impl<K: std::hash::Hash + Eq + Clone> LruBytes<K> {
     /// New empty cache with the given budget.
     pub fn new(max_bytes: usize) -> Self {
-        Self { map: HashMap::new(), bytes: 0, max_bytes, tick: 0 }
+        Self {
+            map: HashMap::new(),
+            bytes: 0,
+            max_bytes,
+            tick: 0,
+        }
     }
 
     /// Fetch and mark as most recently used.
@@ -122,7 +144,14 @@ impl<K: std::hash::Hash + Eq + Clone> LruBytes<K> {
         }
         let mut evicted = 0;
         while self.bytes + sz > self.max_bytes {
-            let Some(oldest) = self.map.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone()) else { break };
+            let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, v)| v.1)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
             self.remove(&oldest);
             evicted += 1;
         }
@@ -218,7 +247,9 @@ pub struct PhotoCache {
 
 impl std::fmt::Debug for PhotoCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PhotoCache").field("stats", &self.stats()).finish_non_exhaustive()
+        f.debug_struct("PhotoCache")
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
     }
 }
 
@@ -247,7 +278,10 @@ impl PhotoCache {
         let workers = (0..config.threads.max(1))
             .filter_map(|i| {
                 let s = Arc::clone(&shared);
-                std::thread::Builder::new().name(format!("kinora-photo-{i}")).spawn(move || worker(s)).ok()
+                std::thread::Builder::new()
+                    .name(format!("kinora-photo-{i}"))
+                    .spawn(move || worker(s))
+                    .ok()
             })
             .collect();
         Self { shared, workers }
@@ -284,14 +318,25 @@ impl PhotoCache {
 
     /// Cached pixels, if present (marks as recently used).
     pub fn get(&self, path: &Path, max_size: Option<(u32, u32)>) -> Option<Arc<Image>> {
-        self.shared.lock().lru.get(&CacheKey { path: path.to_path_buf(), max_size })
+        self.shared.lock().lru.get(&CacheKey {
+            path: path.to_path_buf(),
+            max_size,
+        })
     }
 
     /// Foreground request. Returns pixels on a cache hit; otherwise queues a high-priority decode
     /// (ahead of prefetches) whose result arrives via [`poll`](Self::poll) if `generation` is
     /// still current by then.
-    pub fn request(&self, path: &Path, max_size: Option<(u32, u32)>, generation: u64) -> Option<Arc<Image>> {
-        let key = CacheKey { path: path.to_path_buf(), max_size };
+    pub fn request(
+        &self,
+        path: &Path,
+        max_size: Option<(u32, u32)>,
+        generation: u64,
+    ) -> Option<Arc<Image>> {
+        let key = CacheKey {
+            path: path.to_path_buf(),
+            max_size,
+        };
         let mut st = self.shared.lock();
         if let Some(img) = st.lru.get(&key) {
             return Some(img);
@@ -302,7 +347,10 @@ impl PhotoCache {
 
     /// Low-priority decode into the cache; nothing is delivered through `poll`.
     pub fn prefetch(&self, path: &Path, max_size: Option<(u32, u32)>, generation: u64) {
-        let key = CacheKey { path: path.to_path_buf(), max_size };
+        let key = CacheKey {
+            path: path.to_path_buf(),
+            max_size,
+        };
         let mut st = self.shared.lock();
         if st.lru.contains(&key) {
             return;
@@ -321,7 +369,10 @@ impl PhotoCache {
         generation: u64,
     ) {
         for d in 1..=radius {
-            for idx in [current.checked_add(d), current.checked_sub(d)].into_iter().flatten() {
+            for idx in [current.checked_add(d), current.checked_sub(d)]
+                .into_iter()
+                .flatten()
+            {
                 if let Some(p) = list.get(idx)
                     && media_kind(p) == Some(MediaKind::Photo)
                 {
@@ -342,9 +393,19 @@ impl PhotoCache {
                 }
             }
             None => {
-                st.inflight.insert(key.clone(), Wanted { generation, deliver });
+                st.inflight.insert(
+                    key.clone(),
+                    Wanted {
+                        generation,
+                        deliver,
+                    },
+                );
                 let job = Job { key };
-                if front { st.queue.push_front(job) } else { st.queue.push_back(job) }
+                if front {
+                    st.queue.push_front(job)
+                } else {
+                    st.queue.push_back(job)
+                }
                 self.shared.wake_workers.notify_one();
             }
         }
@@ -370,7 +431,12 @@ impl PhotoCache {
     /// Diagnostics snapshot.
     pub fn stats(&self) -> CacheStats {
         let st = self.shared.lock();
-        CacheStats { entries: st.lru.len(), bytes: st.lru.bytes(), queued: st.queue.len(), in_flight: st.inflight.len() }
+        CacheStats {
+            entries: st.lru.len(),
+            bytes: st.lru.bytes(),
+            queued: st.queue.len(),
+            in_flight: st.inflight.len(),
+        }
     }
 }
 
@@ -395,7 +461,10 @@ fn worker(shared: Arc<Shared>) {
                 }
                 let cur = shared.generation.load(Ordering::Acquire);
                 let Some(job) = st.queue.pop_front() else {
-                    st = shared.wake_workers.wait(st).unwrap_or_else(|p| p.into_inner());
+                    st = shared
+                        .wake_workers
+                        .wait(st)
+                        .unwrap_or_else(|p| p.into_inner());
                     continue;
                 };
                 match st.inflight.get(&job.key) {
@@ -410,7 +479,10 @@ fn worker(shared: Arc<Shared>) {
             }
         };
 
-        let opts = DecodeOptions { max_size: key.max_size, ..Default::default() };
+        let opts = DecodeOptions {
+            max_size: key.max_size,
+            ..Default::default()
+        };
         let outcome = catch_unwind(AssertUnwindSafe(|| (shared.decoder)(&key.path, &opts)))
             .unwrap_or_else(|_| Err(crate::error::Error::Decode("decoder panicked".into())));
 
@@ -431,12 +503,20 @@ fn worker(shared: Arc<Shared>) {
                 && w.deliver
                 && w.generation >= shared.generation.load(Ordering::Acquire)
             {
-                st.done.push_back(Completed { key, generation: w.generation, result });
+                st.done.push_back(Completed {
+                    key,
+                    generation: w.generation,
+                    result,
+                });
                 notify = true;
             }
         }
         if notify {
-            let cb = shared.notify.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let cb = shared
+                .notify
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
             if let Some(cb) = cb {
                 cb();
             }
@@ -455,7 +535,10 @@ mod tests {
     }
 
     fn key(n: &str) -> CacheKey {
-        CacheKey { path: n.into(), max_size: None }
+        CacheKey {
+            path: n.into(),
+            max_size: None,
+        }
     }
 
     #[test]
@@ -502,7 +585,13 @@ mod tests {
     #[test]
     fn request_decodes_then_hits_cache() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let cache = PhotoCache::with_decoder(CacheConfig { max_bytes: 1 << 20, threads: 2 }, fake(1, calls.clone()));
+        let cache = PhotoCache::with_decoder(
+            CacheConfig {
+                max_bytes: 1 << 20,
+                threads: 2,
+            },
+            fake(1, calls.clone()),
+        );
         let g = cache.advance_generation();
         assert!(cache.request(Path::new("a.jpg"), None, g).is_none());
         let mut got = Vec::new();
@@ -525,7 +614,13 @@ mod tests {
     #[test]
     fn stale_generations_are_cancelled_or_ignored() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let cache = PhotoCache::with_decoder(CacheConfig { max_bytes: 1 << 20, threads: 1 }, fake(60, calls.clone()));
+        let cache = PhotoCache::with_decoder(
+            CacheConfig {
+                max_bytes: 1 << 20,
+                threads: 1,
+            },
+            fake(60, calls.clone()),
+        );
         let g1 = cache.advance_generation();
         // One worker: first job starts decoding, the other two wait in the queue.
         cache.request(Path::new("1.jpg"), None, g1);
@@ -556,13 +651,23 @@ mod tests {
         let c2 = calls.clone();
         let decoder: Arc<DecodeFn> = Arc::new(move |p: &Path, _| {
             c2.fetch_add(1, Ordering::SeqCst);
-            o.lock().unwrap().push(p.file_name().unwrap().to_string_lossy().into_owned());
+            o.lock()
+                .unwrap()
+                .push(p.file_name().unwrap().to_string_lossy().into_owned());
             std::thread::sleep(Duration::from_millis(40));
             Ok(Image::new(1, 1, vec![0; 4]).unwrap())
         });
-        let cache = PhotoCache::with_decoder(CacheConfig { max_bytes: 1 << 20, threads: 1 }, decoder);
+        let cache = PhotoCache::with_decoder(
+            CacheConfig {
+                max_bytes: 1 << 20,
+                threads: 1,
+            },
+            decoder,
+        );
         let g = cache.advance_generation();
-        let list: Vec<PathBuf> = ["p0.jpg", "p1.jpg", "p2.jpg", "clip.mp4", "p4.jpg", "p5.jpg"].map(PathBuf::from).to_vec();
+        let list: Vec<PathBuf> = ["p0.jpg", "p1.jpg", "p2.jpg", "clip.mp4", "p4.jpg", "p5.jpg"]
+            .map(PathBuf::from)
+            .to_vec();
         cache.prefetch_neighbours(&list, 2, 2, None, g); // p3(video) skipped; p1, p0, p4 (p3 skipped)
         assert!(wait_until(|| calls.load(Ordering::SeqCst) >= 1));
         cache.request(Path::new("urgent.jpg"), None, g);
@@ -579,7 +684,13 @@ mod tests {
     fn cache_respects_byte_budget_under_load() {
         let calls = Arc::new(AtomicUsize::new(0));
         // Each decoded image is 16 bytes; budget holds 3.
-        let cache = PhotoCache::with_decoder(CacheConfig { max_bytes: 48, threads: 2 }, fake(0, calls));
+        let cache = PhotoCache::with_decoder(
+            CacheConfig {
+                max_bytes: 48,
+                threads: 2,
+            },
+            fake(0, calls),
+        );
         let g = cache.advance_generation();
         for i in 0..10 {
             cache.prefetch(Path::new(&format!("{i}.jpg")), None, g);

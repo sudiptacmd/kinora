@@ -7,9 +7,20 @@ license.workspace = true
 
 [dependencies]
 kinora-core.workspace = true
-# Only used for its re-export of the matching `wgpu` (iced::widget::shader::wgpu).
-iced = { workspace = true, features = ["wgpu"] }
+# iced's shader widget uses the same wgpu version. Select its native backends below.
+iced = { workspace = true, features = ["wgpu-bare"] }
+wgpu.workspace = true
 bytemuck = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { workspace = true, features = ["x11", "wayland"] }
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan", "gles"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
 
 [lints]
 workspace = true

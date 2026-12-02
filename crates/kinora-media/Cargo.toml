@@ -25,7 +25,7 @@ serde = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 memmap2 = { version = "0.9", optional = true }
 libc = { version = "0.2", optional = true }
-rustix = { version = "1.1", features = ["fs", "net"], optional = true }
+rustix = { version = "1.1", features = ["event", "fs", "net"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { version = "0.4", optional = true }

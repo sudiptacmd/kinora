@@ -29,14 +29,20 @@ pub struct DecodeOptions {
 
 impl Default for DecodeOptions {
     fn default() -> Self {
-        Self { max_size: None, apply_orientation: true }
+        Self {
+            max_size: None,
+            apply_orientation: true,
+        }
     }
 }
 
 impl DecodeOptions {
     /// Convenience: decode to fit within `w` x `h`.
     pub fn fit(w: u32, h: u32) -> Self {
-        Self { max_size: Some((w, h)), ..Self::default() }
+        Self {
+            max_size: Some((w, h)),
+            ..Self::default()
+        }
     }
 }
 
@@ -66,7 +72,8 @@ pub(crate) fn read_prefix(path: &Path, n: usize) -> Result<(Vec<u8>, u64)> {
 /// Note: with `panic = "abort"` (the workspace release profile) a panic still aborts; fuzzing and
 /// the planned decoder sandbox process are the real defence there.
 pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(Error::Decode("decoder panicked".into())))
+    catch_unwind(AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(Error::Decode("decoder panicked".into())))
 }
 
 /// Decode `path` to RGBA8, honouring `opts`.
@@ -93,22 +100,45 @@ fn decode_inner(data: &[u8], opts: &DecodeOptions) -> Result<Image> {
     if !fmt.is_enabled() {
         return Err(Error::FormatDisabled(fmt));
     }
-    probe_dimensions(fmt, data)?;
+    let dimensions = probe_dimensions(fmt, data)?;
     let exif_orientation = if opts.apply_orientation {
         ExifBlock::from_file_bytes(fmt, data).map(|b| b.orientation())
     } else {
         None
     };
+    if let (ImageFormat::Jpeg, Some((w, h)), Some(max)) = (fmt, dimensions, opts.max_size) {
+        let orientation = exif_orientation.unwrap_or_default();
+        let max = if orientation.swaps_axes() {
+            (max.1, max.0)
+        } else {
+            max
+        };
+        let target = fit_within(w, h, max);
+        // A half-size IDCT is the largest reduction that is worthwhile here. The
+        // other supported IDCT sizes (1/4 and 1/8) are selected by `scale` as needed.
+        if target.0 <= w.div_ceil(2)
+            && target.1 <= h.div_ceil(2)
+            && let Some(decoded) = decode_jpeg_scaled(data, target)
+        {
+            return Ok(orientation.apply(resize_to(decoded, target, true)?));
+        }
+    }
     let raw = decode_raw(fmt, data)?;
     let orientation = if opts.apply_orientation {
-        raw.orientation_override.or(exif_orientation).unwrap_or_default()
+        raw.orientation_override
+            .or(exif_orientation)
+            .unwrap_or_default()
     } else {
         Orientation::Normal
     };
     let image = match opts.max_size {
         Some((mw, mh)) => {
             // `max_size` is expressed in display orientation; the resize happens before rotation.
-            let max = if orientation.swaps_axes() { (mh, mw) } else { (mw, mh) };
+            let max = if orientation.swaps_axes() {
+                (mh, mw)
+            } else {
+                (mw, mh)
+            };
             resize_fit(raw.image, max, raw.opaque)?
         }
         None => raw.image,
@@ -130,7 +160,9 @@ pub(crate) fn probe_dimensions(fmt: ImageFormat, data: &[u8]) -> Result<Option<(
         check_dimensions(width, height)?;
     }
     let dims = match fmt {
-        ImageFormat::Jpeg => Some(jpeg_dimensions(data).ok_or_else(|| Error::Decode("no JPEG frame header".into()))?),
+        ImageFormat::Jpeg => Some(
+            jpeg_dimensions(data).ok_or_else(|| Error::Decode("no JPEG frame header".into()))?,
+        ),
         ImageFormat::JpegXl => None,
         ImageFormat::Raw | ImageFormat::Heic => {
             let p = crate::raw::preview(fmt, data).ok_or(Error::NoPreview(fmt))?;
@@ -153,7 +185,11 @@ pub(crate) fn probe_dimensions(fmt: ImageFormat, data: &[u8]) -> Result<Option<(
 
 fn decode_raw(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
     match fmt {
-        ImageFormat::Jpeg => Ok(Raw { image: decode_jpeg(data)?, opaque: true, orientation_override: None }),
+        ImageFormat::Jpeg => Ok(Raw {
+            image: decode_jpeg(data)?,
+            opaque: true,
+            orientation_override: None,
+        }),
         ImageFormat::JpegXl => decode_jxl(data),
         ImageFormat::Raw | ImageFormat::Heic => {
             let p = crate::raw::preview(fmt, data).ok_or(Error::NoPreview(fmt))?;
@@ -164,7 +200,11 @@ fn decode_raw(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
                 .or_else(|| ExifBlock::from_file_bytes(ImageFormat::Jpeg, p.jpeg))
                 .map(|b| b.orientation())
                 .unwrap_or_default();
-            Ok(Raw { image: decode_jpeg(p.jpeg)?, opaque: true, orientation_override: Some(orientation) })
+            Ok(Raw {
+                image: decode_jpeg(p.jpeg)?,
+                opaque: true,
+                orientation_override: Some(orientation),
+            })
         }
         _ => decode_image_rs(fmt, data),
     }
@@ -179,11 +219,46 @@ pub(crate) fn decode_jpeg(data: &[u8]) -> Result<Image> {
         .set_strict_mode(false);
     let mut dec = JpegDecoder::new_with_options(ZCursor::new(data), options);
     dec.decode_headers().map_err(Error::decode)?;
-    let info = dec.info().ok_or_else(|| Error::Decode("missing JPEG info".into()))?;
+    let info = dec
+        .info()
+        .ok_or_else(|| Error::Decode("missing JPEG info".into()))?;
     let (w, h) = (u32::from(info.width), u32::from(info.height));
     check_dimensions(w, h)?;
     let px = dec.decode().map_err(Error::decode)?;
     Image::new(w, h, px).ok_or_else(|| Error::Decode("unexpected JPEG output size".into()))
+}
+
+fn decode_jpeg_scaled(data: &[u8], target: (u32, u32)) -> Option<Image> {
+    use jpeg_decoder::{Decoder, PixelFormat};
+
+    let mut decoder = Decoder::new(data);
+    decoder.set_max_decoding_buffer_size(MAX_ALLOC_BYTES as usize);
+    decoder
+        .scale(target.0.try_into().ok()?, target.1.try_into().ok()?)
+        .ok()?;
+    let info = decoder.info()?;
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    if w < target.0 || h < target.1 {
+        return None;
+    }
+    // Keep the established zune path for other colour formats and files the scaled
+    // decoder rejects. It also handles all full-resolution and zoom decodes.
+    check_dimensions(w, h).ok()?;
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    match info.pixel_format {
+        PixelFormat::RGB24 => {
+            for rgb in decoder.decode().ok()?.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        PixelFormat::L8 => {
+            for gray in decoder.decode().ok()? {
+                rgba.extend_from_slice(&[gray, gray, gray, 255]);
+            }
+        }
+        _ => return None,
+    }
+    Image::new(w, h, rgba)
 }
 
 fn decode_image_rs(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
@@ -198,8 +273,13 @@ fn decode_image_rs(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
     let opaque = !dynimg.color().has_alpha();
     let rgba = dynimg.into_rgba8();
     let (w, h) = rgba.dimensions();
-    let image = Image::new(w, h, rgba.into_raw()).ok_or_else(|| Error::Decode("bad buffer".into()))?;
-    Ok(Raw { image, opaque, orientation_override: None })
+    let image =
+        Image::new(w, h, rgba.into_raw()).ok_or_else(|| Error::Decode("bad buffer".into()))?;
+    Ok(Raw {
+        image,
+        opaque,
+        orientation_override: None,
+    })
 }
 
 fn decode_jxl(data: &[u8]) -> Result<Raw> {
@@ -221,14 +301,28 @@ fn decode_jxl(data: &[u8]) -> Result<Raw> {
     let mut rgba = Vec::with_capacity(n * 4);
     let opaque = c == 1 || c == 3;
     match c {
-        1 => buf.iter().for_each(|&g| rgba.extend_from_slice(&[g, g, g, 255])),
-        2 => buf.as_chunks::<2>().0.iter().for_each(|p| rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
-        3 => buf.as_chunks::<3>().0.iter().for_each(|p| rgba.extend_from_slice(&[p[0], p[1], p[2], 255])),
+        1 => buf
+            .iter()
+            .for_each(|&g| rgba.extend_from_slice(&[g, g, g, 255])),
+        2 => buf
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .for_each(|p| rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
+        3 => buf
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .for_each(|p| rgba.extend_from_slice(&[p[0], p[1], p[2], 255])),
         4 => rgba = buf,
         _ => return Err(Error::Decode(format!("unsupported JXL channel count {c}"))),
     }
     let image = Image::new(w, h, rgba).ok_or_else(|| Error::Decode("bad JXL buffer".into()))?;
-    Ok(Raw { image, opaque, orientation_override: Some(Orientation::Normal) })
+    Ok(Raw {
+        image,
+        opaque,
+        orientation_override: Some(Orientation::Normal),
+    })
 }
 
 /// Largest size with the aspect ratio of `(w, h)` that fits `max`, never upscaling.
@@ -238,17 +332,25 @@ pub fn fit_within(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
         return (w, h);
     }
     let scale = (f64::from(mw) / f64::from(w)).min(f64::from(mh) / f64::from(h));
-    (((f64::from(w) * scale).round() as u32).clamp(1, mw), ((f64::from(h) * scale).round() as u32).clamp(1, mh))
+    (
+        ((f64::from(w) * scale).round() as u32).clamp(1, mw),
+        ((f64::from(h) * scale).round() as u32).clamp(1, mh),
+    )
 }
 
 /// SIMD (AVX2/SSE4/NEON via fast_image_resize) downscale of an RGBA image to fit `max`.
 pub(crate) fn resize_fit(img: Image, max: (u32, u32), opaque: bool) -> Result<Image> {
-    let (nw, nh) = fit_within(img.width, img.height, max);
+    let target = fit_within(img.width, img.height, max);
+    resize_to(img, target, opaque)
+}
+
+fn resize_to(img: Image, (nw, nh): (u32, u32), opaque: bool) -> Result<Image> {
     if (nw, nh) == (img.width, img.height) {
         return Ok(img);
     }
-    let src = fir::images::Image::from_vec_u8(img.width, img.height, img.rgba, fir::PixelType::U8x4)
-        .map_err(|e| Error::Resize(e.to_string()))?;
+    let src =
+        fir::images::Image::from_vec_u8(img.width, img.height, img.rgba, fir::PixelType::U8x4)
+            .map_err(|e| Error::Resize(e.to_string()))?;
     let mut dst = fir::images::Image::new(nw, nh, fir::PixelType::U8x4);
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Hamming))
@@ -291,7 +393,14 @@ mod tests {
         assert_eq!((img.width, img.height), (480, 640));
         let fit = decode_bytes(&jpg, &DecodeOptions::fit(240, 320)).unwrap();
         assert_eq!((fit.width, fit.height), (240, 320));
-        let raw = decode_bytes(&jpg, &DecodeOptions { apply_orientation: false, ..Default::default() }).unwrap();
+        let raw = decode_bytes(
+            &jpg,
+            &DecodeOptions {
+                apply_orientation: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!((raw.width, raw.height), (640, 480));
     }
 
@@ -299,7 +408,8 @@ mod tests {
     fn png_roundtrip_with_alpha() {
         let mut buf = Vec::new();
         let img = image::RgbaImage::from_fn(8, 4, |x, _| image::Rgba([x as u8 * 30, 0, 0, 128]));
-        img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+        img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
         let out = decode_bytes(&buf, &DecodeOptions::default()).unwrap();
         assert_eq!((out.width, out.height), (8, 4));
         assert_eq!(&out.rgba[4..8], &[30, 0, 0, 128]);
@@ -309,7 +419,10 @@ mod tests {
     fn bomb_rejected_before_allocation() {
         // Claims 60000x60000 = 3.6 GP in a 33-byte file.
         let bomb = synth::png_header_only(60_000, 60_000);
-        assert!(matches!(decode_bytes(&bomb, &DecodeOptions::default()), Err(Error::TooLarge { .. })));
+        assert!(matches!(
+            decode_bytes(&bomb, &DecodeOptions::default()),
+            Err(Error::TooLarge { .. })
+        ));
         let bomb = synth::png_header_only(u32::MAX, u32::MAX);
         assert!(decode_bytes(&bomb, &DecodeOptions::default()).is_err());
     }
@@ -320,12 +433,22 @@ mod tests {
         // Patch SOF0 dimensions to 65535 x 65535 (4.29 GP).
         let sof = jpg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
         jpg[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
-        assert!(matches!(decode_bytes(&jpg, &DecodeOptions::default()), Err(Error::TooLarge { .. })));
+        assert!(matches!(
+            decode_bytes(&jpg, &DecodeOptions::default()),
+            Err(Error::TooLarge { .. })
+        ));
     }
 
     #[test]
     fn garbage_never_panics() {
-        for input in [&b""[..], b"\xFF\xD8\xFF", b"\x89PNG\r\n\x1a\n", b"GIF89a", b"RIFF\0\0\0\0WEBP", &[0xFF, 0x0A, 0, 0]] {
+        for input in [
+            &b""[..],
+            b"\xFF\xD8\xFF",
+            b"\x89PNG\r\n\x1a\n",
+            b"GIF89a",
+            b"RIFF\0\0\0\0WEBP",
+            &[0xFF, 0x0A, 0, 0],
+        ] {
             assert!(decode_bytes(input, &DecodeOptions::default()).is_err());
         }
         // Truncated JPEG body.
@@ -337,6 +460,9 @@ mod tests {
     fn heic_without_preview_reports_cleanly() {
         let mut heic = vec![0, 0, 0, 0x18];
         heic.extend_from_slice(b"ftypheic\0\0\0\0mif1heic");
-        assert!(matches!(decode_bytes(&heic, &DecodeOptions::default()), Err(Error::NoPreview(ImageFormat::Heic))));
+        assert!(matches!(
+            decode_bytes(&heic, &DecodeOptions::default()),
+            Err(Error::NoPreview(ImageFormat::Heic))
+        ));
     }
 }
