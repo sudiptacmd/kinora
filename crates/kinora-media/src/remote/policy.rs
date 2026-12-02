@@ -285,6 +285,17 @@ mod linux {
             let cpu_probe = single(2, Eq, O_CLOEXEC as u64).map_err(io::Error::other)?;
             rules.insert(SYS_openat, vec![cpu_probe.clone()]);
             unsupported.insert(SYS_openat, vec![cpu_probe]);
+            // The dynamic loader probes library search paths (RPATH/RUNPATH, LD_LIBRARY_PATH)
+            // with access(2) when a late dlopen happens. Refuse the probe instead of killing
+            // the worker; the lookup then fails cleanly because openat is denied anyway.
+            #[cfg(target_arch = "x86_64")]
+            let probes = [SYS_access, SYS_faccessat, SYS_faccessat2];
+            #[cfg(not(target_arch = "x86_64"))]
+            let probes = [SYS_faccessat, SYS_faccessat2];
+            for nr in probes {
+                rules.insert(nr, vec![]);
+                unsupported.insert(nr, vec![]);
+            }
         }
         install(
             unsupported,

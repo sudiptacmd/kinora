@@ -1,21 +1,19 @@
 //! Kinora video renderer.
 //!
-//! A small wgpu pipeline that uploads decoded [`VideoFrame`]s (NV12, I420, P010, RGBA8) into
+//! A small wgpu pipeline that uploads decoded [`VideoFrame`]s (NV12, I420, I010, P010, RGBA8) into
 //! reusable GPU textures and converts YUV->RGB in a fragment shader, honouring BT.601/709/2020 and
 //! limited/full range, with aspect-correct letterboxing and optional bicubic scaling.
 //!
-//! The renderer is generic over the `wgpu::Device`/`Queue` it is given. `wgpu` is taken from iced's
-//! re-export so versions always match the host UI. The [`widget`] module contains the glue for
-//! iced's `shader` widget.
+//! The renderer uses the `wgpu::Device` and `wgpu::Queue` supplied by iced's shader widget.
+//! The [`widget`] module connects the decoder's frame feed to that widget.
 //!
-//! Notes: P010 (10-bit) is rendered as SDR (no tone mapping yet).
+//! Ten-bit inputs are rendered as SDR.
 
 pub mod widget;
 
 use std::num::NonZeroU32;
 
 use bytemuck::{Pod, Zeroable};
-use iced::wgpu;
 use kinora_core::{ColorRange, ColorSpace, PixelFormat, VideoFrame};
 
 /// Scaling filter used when the video is not shown 1:1.
@@ -280,6 +278,11 @@ impl VideoRenderer {
     /// Hide the video (e.g. when playback stops); keeps textures allocated.
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+    }
+
+    fn clear_frame(&mut self) {
+        self.visible = false;
+        self.targets = None;
     }
 
     /// Upload a frame into the (reused) textures. Textures are recreated only if the size or

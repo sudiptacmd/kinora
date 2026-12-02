@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, select_biased};
+use crossbeam_channel::{Receiver, Sender, TrySendError, select_biased};
 use kinora_core::{AudioChunk, MediaInfo, Micros, SubtitleEvent, TrackKind, VideoFrame};
 
 use crate::error::{MediaError, Result};
@@ -666,6 +666,7 @@ fn demux_loop(
     let mut serial = INITIAL_SERIAL;
     let mut eof = false;
     let mut st = DemuxState::default();
+    let mut pending = None::<Packet>;
 
     let broadcast = |make: &dyn Fn() -> Item| {
         for q in queues.all() {
@@ -688,6 +689,9 @@ fn demux_loop(
                         TrackSwitch::Video(d) => (&queues.video, Item::SwapVideo(d)),
                         TrackSwitch::Audio(d) => (&queues.audio, Item::SwapAudio(d)),
                         TrackSwitch::Subtitle(d) => {
+                            if pending.as_ref().is_some_and(|p| p.stream == StreamKind::Subtitle) {
+                                pending = None;
+                            }
                             (&queues.subtitle, Item::SwapSubtitle(d, sub_gen))
                         }
                     };
@@ -699,6 +703,7 @@ fn demux_loop(
             }
         }
         if let Some(r) = st.seek.take() {
+            pending = None;
             if seekable && let Err(e) = source.seek(r.to, r.exact) {
                 // A newer command makes this failure moot (e.g. the seek was cancelled).
                 if cmd_rx.is_empty() {
@@ -729,24 +734,30 @@ fn demux_loop(
             }
             continue;
         }
-        match source.read_packet() {
-            Ok(Some(p)) => {
-                let q = match p.stream {
-                    StreamKind::Video => &queues.video,
-                    StreamKind::Audio => &queues.audio,
-                    StreamKind::Subtitle => &queues.subtitle,
-                };
-                if let Some(q) = q {
-                    select_biased! {
-                        recv(sh.shutdown) -> _ => break,
-                        recv(cmd_rx) -> command => match command {
-                            Ok(command) => st.apply(command),
-                            Err(_) => break,
-                        },
-                        send(q, Item::Packet(p)) -> _ => {},
-                    }
-                }
+        if let Some(packet) = &pending {
+            let q = match packet.stream {
+                StreamKind::Video => &queues.video,
+                StreamKind::Audio => &queues.audio,
+                StreamKind::Subtitle => &queues.subtitle,
+            };
+            let Some(q) = q else {
+                pending = None;
+                continue;
+            };
+            // The send expression is evaluated only when the queue is ready. A control
+            // wake leaves the packet pending until the command has been applied.
+            select_biased! {
+                recv(sh.shutdown) -> _ => break,
+                recv(cmd_rx) -> command => match command {
+                    Ok(command) => st.apply(command),
+                    Err(_) => break,
+                },
+                send(q, Item::Packet(pending.take().expect("pending packet"))) -> _ => {},
             }
+            continue;
+        }
+        match source.read_packet() {
+            Ok(Some(packet)) => pending = Some(packet),
             Ok(None) => {
                 eof = true;
                 broadcast(&|| Item::Eof { serial });

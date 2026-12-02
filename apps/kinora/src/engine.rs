@@ -157,6 +157,7 @@ impl RealEngine {
                 revision: 0,
                 session: None,
                 state: PlaybackState::Idle,
+                suspend_audio_at: None,
                 last_position_event: Instant::now(),
             };
             match std::thread::Builder::new()
@@ -285,13 +286,21 @@ struct Worker {
     revision: u64,
     session: Option<Session>,
     state: PlaybackState,
+    suspend_audio_at: Option<Instant>,
     last_position_event: Instant,
 }
 
 impl Worker {
     fn run(mut self, requests: crossbeam_channel::Receiver<Request>) {
         let no_events = crossbeam_channel::never();
+        let no_deadline = crossbeam_channel::never();
         loop {
+            if self.suspend_audio_at.is_some_and(|at| Instant::now() >= at) {
+                self.suspend_audio_at = None;
+                if let Some(audio) = self.session.as_ref().and_then(|s| s.audio.as_ref()) {
+                    audio.output.suspend_if_silent();
+                }
+            }
             let poll = self.state == PlaybackState::Playing
                 || self.session.as_ref().is_some_and(|session| session.preview);
             let request = if poll {
@@ -304,8 +313,11 @@ impl Worker {
                 }
             } else {
                 let events = self.session.as_ref().map_or(&no_events, |s| s.pipeline.events());
+                let suspend = self.suspend_audio_at.map(crossbeam_channel::at);
+                let suspend = suspend.as_ref().unwrap_or(&no_deadline);
                 crossbeam_channel::select_biased! {
                     recv(requests) -> request => request.ok(),
+                    recv(suspend) -> _ => continue,
                     recv(events) -> event => {
                         if let (Ok(event), Some(session)) = (event, &mut self.session) {
                             match session.pipeline_event(event) {
@@ -353,6 +365,7 @@ impl Worker {
     fn reset(&mut self) {
         self.set_buffering(false);
         self.session = None;
+        self.suspend_audio_at = None;
         self.clock.pause();
         self.clock.set(0);
         self.state = PlaybackState::Idle;
@@ -381,6 +394,7 @@ impl Worker {
     fn fail(&mut self, error: String) {
         tracing::error!(%error, "playback failed");
         self.session = None;
+        self.suspend_audio_at = None;
         self.set_buffering(false);
         self.clock.pause();
         self.set_state(PlaybackState::Error);
@@ -390,6 +404,11 @@ impl Worker {
     fn pause(&mut self) {
         if let Some(audio) = self.session.as_ref().and_then(|s| s.audio.as_ref()) {
             audio.output.pause();
+            if self.state == PlaybackState::Playing {
+                // Let the callback finish the fade and the device drain its audible samples.
+                let wait = audio.output.latency() + Duration::from_millis(100);
+                self.suspend_audio_at = Some(Instant::now() + wait);
+            }
         }
         self.clock.pause();
         self.set_state(PlaybackState::Paused);
@@ -413,6 +432,7 @@ impl Worker {
         let Some(s) = self.session.as_mut() else {
             return;
         };
+        self.suspend_audio_at = None;
         if let Some(audio) = &s.audio {
             audio.output.resume();
         }
@@ -653,19 +673,17 @@ impl Session {
             open_source(&uri, target)
         };
         let open_audio = || AudioOutput::open_paused(Arc::clone(params), Arc::clone(clock));
-        let (source, opened_audio) = if isolated && !crate::urls::is_url(path) {
-            // The child probes independently while the audio backend opens the device.
-            // Spawn the decoder from this long-lived player thread for parent-death handling.
-            std::thread::scope(|scope| {
-                let audio = std::thread::Builder::new().name("kinora-audio-open".into())
-                    .spawn_scoped(scope, open_audio);
-                let source = probe();
-                (source, audio.ok().and_then(|audio| audio.join().ok()))
-            })
+        let audio_open = if isolated && !crate::urls::is_url(path) {
+            // Probe on this long-lived player thread while opening the device. If the
+            // file has no audio or fails to open, the background result drops on its own.
+            let params = Arc::clone(params);
+            let clock = Arc::clone(clock);
+            std::thread::Builder::new().name("kinora-audio-open".into())
+                .spawn(move || AudioOutput::open_paused(params, clock)).ok()
         } else {
-            (probe(), None)
+            None
         };
-        let source = source.map_err(|err| err.to_string())?;
+        let source = probe().map_err(|err| err.to_string())?;
         let mut warning = None;
         let audio = if source
             .info()
@@ -673,7 +691,7 @@ impl Session {
             .iter()
             .any(|track| track.kind == TrackKind::Audio)
         {
-            match opened_audio.unwrap_or_else(open_audio) {
+            match audio_open.and_then(|audio| audio.join().ok()).unwrap_or_else(open_audio) {
                 Ok((output, producer)) => {
                     target = AudioTarget {
                         sample_rate: output.sample_rate(),

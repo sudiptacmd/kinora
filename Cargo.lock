@@ -7126,6 +7126,7 @@ dependencies = [
  "document-features",
  "hashbrown 0.16.1",
  "log",
+ "parking_lot",
  "portable-atomic",
  "profiling",
  "raw-window-handle",

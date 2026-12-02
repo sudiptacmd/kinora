@@ -21,6 +21,11 @@ use super::super::wire::{self, Blob};
 pub type Input = File;
 pub type Output = File;
 
+pub fn lower_priority() {
+    // SAFETY: the current-process pseudo-handle is valid and needs no cleanup.
+    unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
+}
+
 pub struct Decoder {
     process: OwnedHandle,
     id: u32,

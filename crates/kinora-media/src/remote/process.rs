@@ -55,6 +55,12 @@ mod unix {
 #[cfg(unix)]
 pub(super) use unix::*;
 
+#[cfg(unix)]
+pub fn lower_priority() {
+    // SAFETY: increasing the nice value only lowers the calling worker's priority.
+    unsafe { libc::nice(10) };
+}
+
 #[cfg(target_os = "linux")]
 pub(super) mod idle_watch {
     use std::io::{self, Read, Write};
@@ -101,7 +107,7 @@ pub(super) mod idle_watch {
 
     pub fn wake(mut socket: &UnixStream) {
         // A full socket already has a wake pending.
-        let _ = socket.write(&[0]);
+        while socket.write(&[0]).is_err_and(|error| error.kind() == io::ErrorKind::Interrupted) {}
     }
 }
 

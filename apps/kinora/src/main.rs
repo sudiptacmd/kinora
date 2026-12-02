@@ -37,12 +37,12 @@ fn main() -> iced::Result {
         started,
         enabled: std::env::var_os("KINORA_TRACE_STARTUP").as_deref() == Some("1".as_ref()),
     };
-    let log = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "kinora=info".into()),
-        )
-        .with_ansi(false);
+    let mut filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "kinora=info".into());
+    if startup.enabled {
+        filter = filter.add_directive("kinora::startup=info".parse().expect("valid startup filter"));
+    }
+    let log = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false);
     if let Some(path) = std::env::var_os("KINORA_LOG_FILE")
         && let Ok(file) = std::fs::File::create(path)
     {
@@ -96,7 +96,12 @@ struct Startup {
 impl Startup {
     fn phase(self, phase: &'static str) {
         if self.enabled {
-            tracing::info!(phase, elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0, "startup");
+            tracing::info!(
+                target: "kinora::startup",
+                phase,
+                elapsed_ms = self.started.elapsed().as_secs_f64() * 1_000.0,
+                "startup"
+            );
         }
     }
 }

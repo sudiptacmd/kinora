@@ -62,10 +62,8 @@ pub(super) fn run(parent: u32) -> io::Result<()> {
     let Command::Open(input, mode) = wire::read(&mut std::io::stdin().lock())? else {
         return Err(wire::invalid());
     };
-    #[cfg(unix)]
     if matches!(mode, Mode::Thumbnail(_)) {
-        // SAFETY: increasing the nice value only lowers this process's scheduling priority.
-        unsafe { libc::nice(10) };
+        super::process::lower_priority();
     }
     let input = match input {
         Input::File(path) => open_file(&Input::path(path)),

@@ -116,11 +116,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         cb = c.r;
         cr = textureSampleLevel(t2, samp, in.uv, 0.0).r;
     } else if mode == 4u {
-        // I010 stores each sample in the low bits and has separate chroma planes.
+        // I010 uses low-aligned words. Reconstruct the word from normalized bytes
+        // and match the YUV offsets defined in 8-bit units (one code is four counts).
         let v = textureSampleLevel(t2, samp, in.uv, 0.0);
-        y = s.g * 4.0 + s.r / 64.0;
-        cb = c.g * 4.0 + c.r / 64.0;
-        cr = v.g * 4.0 + v.r / 64.0;
+        y = (s.r + s.g * 256.0) * 0.25;
+        cb = (c.r + c.g * 256.0) * 0.25;
+        cr = (v.r + v.g * 256.0) * 0.25;
     } else {
         // P010: little-endian 16-bit words with 10 significant high bits.
         // Plane 0 is sampled as Rg8 (r = low byte, g = high byte); chroma as Rgba8 (U lo, U hi, V lo, V hi).

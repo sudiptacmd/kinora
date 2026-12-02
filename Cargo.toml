@@ -28,8 +28,8 @@ crossbeam-channel = "0.5"
 ringbuf = "0.6"
 cpal = "0.18"
 rubato = "5"
-iced = { version = "0.14", default-features = false }
-wgpu = { version = "27", default-features = false }
+iced = { version = "0.14", default-features = false, features = ["smol"] }
+wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 iroh = "1.5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
 rfd = "0.18"

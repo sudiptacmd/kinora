@@ -1,6 +1,7 @@
 //! cpal output: device/config selection and stream construction.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -28,11 +29,11 @@ impl Default for OutputOptions {
 
 /// Handle to the running output stream. Keep it alive for as long as audio should play.
 ///
-/// Like `cpal::Stream` it is not `Send` on every platform: create and drop it on one thread
-/// (normally the thread that owns the player engine). The [`AudioProducer`] returned by
-/// `open` *is* `Send` and belongs to the decode thread.
+/// The player thread owns stream control. The [`AudioProducer`] returned by `open` can be
+/// passed to the thread that feeds decoded samples.
 pub struct AudioOutput {
-    _stream: Stream,
+    stream: Stream,
+    suspended: AtomicBool,
     handle: EngineHandle,
     controls: Arc<DspControls>,
     sample_rate: u32,
@@ -149,7 +150,8 @@ impl AudioOutput {
         tracing::info!(device = %device_name, rate = config.sample_rate, channels = config.channels, ?format, "audio output opened");
         Ok((
             Self {
-                _stream: stream,
+                stream,
+                suspended: AtomicBool::new(false),
                 handle,
                 controls,
                 sample_rate: config.sample_rate,
@@ -176,9 +178,26 @@ impl AudioOutput {
     pub fn pause(&self) {
         self.handle.set_paused(true);
     }
+
+    /// Stop device callbacks once the fade has completed. Backends that cannot
+    /// suspend keep using the engine's silent callback.
+    pub fn suspend_if_silent(&self) {
+        if self.is_paused() && self.handle.shared.pause_silent.load(Ordering::Acquire)
+            && self.stream.pause().is_ok()
+        {
+            self.suspended.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Fade back in and continue from where playback paused.
     pub fn resume(&self) {
         self.handle.set_paused(false);
+        if self.suspended.swap(false, Ordering::Relaxed)
+            && let Err(error) = self.stream.play()
+        {
+            self.handle.shared.set_failed();
+            tracing::warn!(%error, "could not resume audio output");
+        }
     }
     pub fn is_paused(&self) -> bool {
         self.handle.is_paused()

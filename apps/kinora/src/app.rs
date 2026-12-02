@@ -156,6 +156,7 @@ pub struct App {
     pub(crate) wake_tx: async_channel::Sender<()>,
     startup: crate::Startup,
     first_window_frame: bool,
+    pub(crate) prewarm_video: bool,
     video_opened_at: Option<Instant>,
     pub ph: PhotoState,
 
@@ -306,6 +307,7 @@ impl App {
             wake_tx,
             startup,
             first_window_frame: true,
+            prewarm_video: false,
             video_opened_at: None,
             ph: PhotoState::default(),
             recents: Vec::new(),
@@ -351,7 +353,10 @@ impl App {
         (app, window::oldest().map(Message::WindowId))
     }
 
+    // Iced delivers the redraw subscription message through its event loop, after
+    // presenting the frame. Keep startup work out of that first redraw.
     fn after_first_paint(&mut self) -> Task<Message> {
+        self.prewarm_video = true;
         self.subs.initialize(&self.cfg);
         #[cfg(feature = "ffmpeg")]
         kinora_media::remote::warm_local_decoder();
@@ -897,6 +902,7 @@ impl App {
                     self.startup.phase("first window paint");
                     return self.after_first_paint();
                 }
+                self.prewarm_video = false;
                 if self.frame_size.is_some() && let Some(opened) = self.video_opened_at.take() {
                     tracing::info!(elapsed_ms = opened.elapsed().as_secs_f64() * 1_000.0, "first video paint");
                     return self.extra_after_first_frame();
@@ -1314,7 +1320,9 @@ impl App {
             Subscription::run_with(self.wake.clone(), |wake| wake.0.clone().map(|()| Message::MediaReady)),
         ];
         let capture_ready = self.screenshot_ready();
-        if self.first_window_frame || capture_ready || (self.video_opened_at.is_some() && self.frame_size.is_some()) {
+        if self.first_window_frame || self.prewarm_video || capture_ready
+            || (self.video_opened_at.is_some() && self.frame_size.is_some())
+        {
             subs.push(window::frames().map(Message::Frame));
         }
         let animating = self.view == View::Player && !self.settings_open && self.chrome.moving(self.now);

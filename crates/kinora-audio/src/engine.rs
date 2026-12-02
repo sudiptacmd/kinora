@@ -53,6 +53,7 @@ struct Marker {
 #[derive(Debug, Default)]
 pub struct Shared {
     paused: AtomicBool,
+    pub(crate) pause_silent: AtomicBool,
     epoch: AtomicU32,
     failed: AtomicBool,
     underruns: AtomicU64,
@@ -289,8 +290,10 @@ impl OutputEngine {
                 self.discard_stale();
             }
             out.fill(T::from_sample(0.0));
+            self.shared.pause_silent.store(true, Ordering::Release);
             return;
         }
+        self.shared.pause_silent.store(false, Ordering::Relaxed);
         let gate_target = if paused || flushing { 0.0 } else { 1.0 };
         let vol_target = {
             let v = self.params.volume();

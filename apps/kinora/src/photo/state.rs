@@ -185,11 +185,12 @@ impl PhotoState {
     }
 
     /// True once the current photo is fully presentable (used to time debug screenshots).
-    pub fn settled(&self, wait_for_info: bool) -> bool {
+    #[cfg(debug_assertions)]
+    pub fn settled(&self) -> bool {
         self.error.is_some()
             || (self.handle.is_some()
                 && self.tier >= Tier::Display
-                && (!wait_for_info || self.info.is_some())
+                && self.info.is_some()
                 && self.visible_thumbs_ready())
     }
 
@@ -734,10 +735,6 @@ impl App {
 
     #[cfg(debug_assertions)]
     pub(crate) fn photo_screenshot_ready(&self) -> bool {
-        #[cfg(debug_assertions)]
-        let wait_for_info = true;
-        #[cfg(not(debug_assertions))]
-        let wait_for_info = false;
-        self.home_error.is_some() || self.ph.settled(wait_for_info)
+        self.home_error.is_some() || self.ph.settled()
     }
 }
