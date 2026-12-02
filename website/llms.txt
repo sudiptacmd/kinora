@@ -2,7 +2,7 @@
 
 > Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust. It plays practically any format through FFmpeg, opens photos instantly, decodes untrusted media in a sandboxed helper process, has no telemetry, and includes end-to-end encrypted peer-to-peer Watch Together. Licensed MPL-2.0. Version 1.0.0 packages are being prepared; it can be built from source today.
 
-Key facts: cold start to Home screen about 170 ms on a Linux reference laptop; 0% CPU when paused; four themes (Midnight, Daylight, Ember, OLED); three layouts (Cinema, Classic, Mini Picture-in-Picture); no mobile app yet (desktop first).
+Key facts: free (no account, no subscription, no paid tier); no telemetry; cold start to Home screen about 170 ms on a Linux reference laptop; 0% CPU when paused or idle; Watch Together streams a local file to a friend peer to peer over iroh (end-to-end encrypted), and the friend never downloads the whole file; four themes (Midnight, Daylight, Ember, OLED); three layouts (Cinema, Classic, Mini Picture-in-Picture); no mobile app yet (desktop first).
 
 ## Website pages
 - [Home](https://sudiptacmd.github.io/kinora/): Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust. Fast, sandboxed and beautiful.
@@ -12,6 +12,11 @@ Key facts: cold start to Home screen about 170 ms on a Linux reference laptop; 0
 - [Download](https://sudiptacmd.github.io/kinora/download/): Download Kinora for Windows, macOS and Linux. v1.0.0 packages are being prepared on GitHub Releases; until then build from source with Rust and FFmpeg.
 - [Compare](https://sudiptacmd.github.io/kinora/compare/): Kinora vs VLC, mpv, IINA and MPC-HC: licenses, platforms, language, sandboxed decoding, Watch Together, photo viewing and subtitle search, compared fairly.
 - [FAQ](https://sudiptacmd.github.io/kinora/faq/): Answers about Kinora: is it free and safe, which formats and subtitles it supports, Watch Together, hardware decoding, mobile apps and VLC differences.
+
+## Guides and comparisons
+- [VLC alternative](https://sudiptacmd.github.io/kinora/vlc-alternative/): when Kinora is a good VLC alternative (sandboxed decoding, built-in Watch Together, photo viewer) and when VLC is the better choice.
+- [Watch movies with friends](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/): step-by-step guide to watching a movie with a friend remotely, free, from your own files, peer to peer.
+- [Lightweight video player](https://sudiptacmd.github.io/kinora/lightweight-video-player/): Kinora's measured startup, CPU and memory numbers, including targets it misses.
 
 ## Source and documentation
 - [GitHub repository](https://github.com/sudiptacmd/kinora): source code, issues and releases

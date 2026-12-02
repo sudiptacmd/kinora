@@ -1,12 +1,19 @@
 {
+  "id": "/kinora/",
   "name": "Kinora",
   "short_name": "Kinora",
   "description": "Free, open-source media player and photo viewer written in Rust.",
+  "lang": "en",
   "start_url": "/kinora/",
   "scope": "/kinora/",
   "display": "browser",
   "background_color": "#101218",
   "theme_color": "#101218",
+  "categories": [
+    "multimedia",
+    "entertainment",
+    "utilities"
+  ],
   "icons": [
     {
       "src": "assets/img/icon-192.png",
