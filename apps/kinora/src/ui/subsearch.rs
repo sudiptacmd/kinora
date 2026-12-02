@@ -87,7 +87,7 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        button(content)
+        button(container(content).center_y(Length::Fill))
             .width(Length::Fill)
             .height(52)
             .padding([0, 10])

@@ -42,7 +42,7 @@ fn row_item<'a>(
     if selected {
         body = body.push(Icon::Check.view(16.0, t.accent));
     }
-    button(body)
+    button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
         .padding([0, 10])

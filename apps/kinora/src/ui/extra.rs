@@ -80,16 +80,19 @@ impl App {
             body = body.push(
                 row![
                     space().width(Length::Fill),
-                    button(txt("Cancel", t.md, t.text))
+                    button(container(txt("Cancel", t.md, t.text)).center_y(Length::Fill))
                         .padding([0, 12])
                         .height(t.ctl_h)
                         .style(style::ghost(t))
                         .on_press(Message::Extra(ExtraMsg::UrlCancel)),
-                    button(txt("Open", t.md, t.accent_text).font(BOLD))
-                        .padding([0, 16])
-                        .height(t.ctl_h)
-                        .style(style::primary(t))
-                        .on_press(Message::Extra(ExtraMsg::UrlSubmit)),
+                    button(
+                        container(txt("Open", t.md, t.accent_text).font(BOLD))
+                            .center_y(Length::Fill)
+                    )
+                    .padding([0, 16])
+                    .height(t.ctl_h)
+                    .style(style::primary(t))
+                    .on_press(Message::Extra(ExtraMsg::UrlSubmit)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

@@ -183,11 +183,14 @@ impl App {
 
     fn playback_tab(&self, t: Tokens) -> El<'_> {
         let quality = |label, selected, bicubic| {
-            button(txt(label, t.md, if selected { t.accent } else { t.text }))
-                .padding([0, 12])
-                .height(t.ctl_h)
-                .style(style::ghost(t))
-                .on_press(Message::SetBicubic(bicubic))
+            button(
+                container(txt(label, t.md, if selected { t.accent } else { t.text }))
+                    .center_y(Length::Fill),
+            )
+            .padding([0, 12])
+            .height(t.ctl_h)
+            .style(style::ghost(t))
+            .on_press(Message::SetBicubic(bicubic))
         };
         column![
             txt("Playback", t.xl, t.text).font(BOLD),

@@ -38,7 +38,7 @@ impl App {
             tool(Icon::ZoomOut, "Zoom out (-)", pm(Msg::ZoomStep(0.8)), false),
             with_tip(
                 t,
-                button(container(txt(label, t.sm, t.text)).center_x(Length::Fill))
+                button(container(txt(label, t.sm, t.text)).center(Length::Fill))
                     .width(96)
                     .height(t.ctl_h)
                     .padding(0)
@@ -441,16 +441,19 @@ impl App {
                 txt("You can restore it from the Trash.", t.sm, t.muted),
                 row![
                     space().width(Length::Fill),
-                    button(txt("Cancel", t.md, t.text))
+                    button(container(txt("Cancel", t.md, t.text)).center_y(Length::Fill))
                         .padding([0, 12])
                         .height(t.ctl_h)
                         .style(style::ghost(t))
                         .on_press(pm(Msg::TrashCancel)),
-                    button(txt("Move to Trash", t.md, t.accent_text).font(BOLD))
-                        .padding([0, 16])
-                        .height(t.ctl_h)
-                        .style(style::primary(t))
-                        .on_press(pm(Msg::TrashConfirm)),
+                    button(
+                        container(txt("Move to Trash", t.md, t.accent_text).font(BOLD))
+                            .center_y(Length::Fill)
+                    )
+                    .padding([0, 16])
+                    .height(t.ctl_h)
+                    .style(style::primary(t))
+                    .on_press(pm(Msg::TrashConfirm)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

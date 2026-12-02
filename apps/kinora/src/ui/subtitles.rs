@@ -298,11 +298,14 @@ impl App {
     pub(super) fn subtitles_tab(&self, t: Tokens) -> El<'_> {
         let size_button = |label: &'static str, value: f32| {
             let selected = (self.cfg.subtitle_size - value).abs() < 0.01;
-            button(txt(label, t.md, if selected { t.accent } else { t.text }))
-                .padding([0, 12])
-                .height(t.ctl_h)
-                .style(style::ghost(t))
-                .on_press(Message::Sub(SubMsg::SetSize(value)))
+            button(
+                container(txt(label, t.md, if selected { t.accent } else { t.text }))
+                    .center_y(Length::Fill),
+            )
+            .padding([0, 12])
+            .height(t.ctl_h)
+            .style(style::ghost(t))
+            .on_press(Message::Sub(SubMsg::SetSize(value)))
         };
         let field = |label: &'static str,
                      hint: &'static str,

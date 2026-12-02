@@ -129,7 +129,7 @@ impl App {
     }
 
     fn bottom_button(&self, t: Tokens, label: &'static str) -> El<'_> {
-        button(txt(label, t.sm, t.danger).font(BOLD))
+        button(container(txt(label, t.sm, t.danger).font(BOLD)).center_y(Length::Fill))
             .padding([0, 4])
             .height(t.ctl_h)
             .on_press(msg(TogetherMsg::End))

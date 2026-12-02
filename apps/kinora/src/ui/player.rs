@@ -352,12 +352,15 @@ impl App {
             };
             left = left.push(
                 button(
-                    row![
-                        txt(self.timecode[0].as_str(), t.sm, t.text).font(BOLD),
-                        txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
-                        txt(suffix, t.sm, t.muted),
-                    ]
-                    .align_y(Alignment::Center),
+                    container(
+                        row![
+                            txt(self.timecode[0].as_str(), t.sm, t.text).font(BOLD),
+                            txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
+                            txt(suffix, t.sm, t.muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .center_y(Length::Fill),
                 )
                 .padding([0, 8])
                 .height(t.ctl_h)
@@ -825,7 +828,7 @@ fn menu_row<'a>(
     if submenu {
         body = body.push(Icon::ChevronRight.view(16.0, t.muted));
     }
-    button(body)
+    button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
         .padding([0, 10])
