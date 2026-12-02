@@ -1,0 +1,94 @@
+name: Bug report
+description: Report a crash, playback problem, rendering glitch, or other incorrect behavior
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please search existing issues first.
+        For security vulnerabilities, do not open an issue. See the security policy instead.
+
+  - type: input
+    id: kinora-version
+    attributes:
+      label: Kinora version
+      description: Shown in the About dialog, or the version tag or commit you built from.
+      placeholder: "e.g. 1.0.0 or commit 2a72213"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      description: Include the distribution name for Linux.
+      placeholder: "e.g. Windows 11 23H2, macOS 15.2, Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      description: Include the GPU model and driver version. Write "integrated, unknown" if you are not sure.
+      placeholder: "e.g. NVIDIA RTX 3060, driver 572.16"
+    validations:
+      required: true
+
+  - type: input
+    id: format
+    attributes:
+      label: File format and codec
+      description: Container and codecs of the file that triggers the problem, if known. Use `ffprobe` output if you can.
+      placeholder: "e.g. MKV, H.264 video, AAC audio"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe the exact steps needed to trigger the problem.
+      placeholder: |
+        1. Open a file with ...
+        2. Press ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead. Include any error messages.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Set the `KINORA_LOG_FILE` environment variable to a writable file path before launching Kinora,
+        reproduce the problem, then paste the relevant contents of that file here.
+        Remove any personal file paths you do not want to share.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Screenshots, a sample file (if it can be shared), or anything else that helps.
+    validations:
+      required: false

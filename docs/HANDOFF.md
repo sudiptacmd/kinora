@@ -1,7 +1,7 @@
 # Kinora — Handoff / Project State
 
 > Living document. **Update it at the end of every working session** (what changed, what's next).
-> Last updated: 2026-12-02.
+> Last updated: 2026-12-03.
 
 ## 1. What this is
 Kinora: open-source (MPL-2.0) media player + photo viewer in Rust. Fast, light, secure, cross-platform,
@@ -68,6 +68,17 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Before tagging v1.0.0: push + green CI on GitHub, Windows/macOS package runs, live OpenSubtitles/SubDL test,
   real-network Together test.
 
+## 2c. Website and public repo (2026-12-03)
+- Static site in `website/` (brief: `docs/WEBSITE.md`), deployed by `.github/workflows/pages.yml` to
+  https://sudiptacmd.github.io/kinora/ (HTML validation, offline link check, JSON-LD check, then deploy).
+- SEO/AEO/GEO: per-page titles/descriptions/canonicals, OG image, JSON-LD (SoftwareApplication, FAQPage, HowTo,
+  BreadcrumbList), sitemap, `llms.txt` + `llms-full.txt`, answer-first TL;DRs, 18-question FAQ.
+- Images are the design comps (site says so); swap for real screenshots and update /download/ at v1.0.0.
+  Compare-page competitor cells come from general knowledge; re-verify before announcing.
+- Project-site limitation: robots.txt under /kinora/ is not read by crawlers (only domain root is); submit the sitemap
+  in Google Search Console / Bing Webmaster Tools instead, or move to a custom domain.
+- Community files added: CODE_OF_CONDUCT, issue forms, PR template, dependabot.
+
 ## 3. Decisions locked with the product owner
 - Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
 - Default theme **Midnight**, default layout **Cinema**. Font **Manrope**. Logo: radial flip-card fan, `docs/design/assets/logo.svg`.
@@ -107,6 +118,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 5. Verify the decoder policy and playback on native Windows and macOS, then merge the decoder sandbox branch.
 
 ## 7. Session log
+- 2026-12-03 — Website + Pages CI/CD, community files, secrets audit of full history (clean), repo made public.
 - 2026-12-02/03 — Release push orchestrated by Claude Opus with Sonnet agents + Codex: waves 1–2, photos,
   sandbox, Together UI, perf, packaging/docs merged (see §2b). Main green on Linux.
 - 2026-12-02 — Research, PRD, architecture; all crates built via Sonnet + Codex agents; MSVC/LLVM/FFmpeg set up;
