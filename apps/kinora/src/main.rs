@@ -12,6 +12,7 @@ mod photo;
 mod playlist;
 mod poster;
 mod resume;
+mod room;
 mod seek;
 mod speed;
 mod style;

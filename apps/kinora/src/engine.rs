@@ -12,7 +12,7 @@ use kinora_core::{
     AudioChunk, Command, Event, MasterClock, MediaInfo, Micros, PlaybackState, SharedAudioParams,
     TrackKind, VideoFrame,
 };
-use kinora_media::{AudioTarget, Pipeline, PipelineEvent, open_source};
+use kinora_media::{AudioTarget, Pipeline, PipelineEvent, open_source, open_source_reader};
 
 use crate::subs::{SubBatch, SubFeed};
 
@@ -20,6 +20,9 @@ mod tracks;
 
 pub trait Engine: std::fmt::Debug {
     fn open(&mut self, path: &Path);
+    /// Open a media source that is read through `reader` (Watch Together stream mode). `path` is
+    /// only a display name. `cancel` aborts blocked reads and runs when the media is closed or replaced.
+    fn open_reader(&mut self, _path: &Path, _reader: ReaderSource, _cancel: Option<Box<dyn Fn() + Send>>) {}
     fn close(&mut self);
     fn command(&mut self, cmd: Command);
     fn position(&self) -> Micros;
@@ -51,11 +54,15 @@ impl std::hash::Hash for Wake {
     }
 }
 
+/// A seekable byte source and its size, used instead of a file path.
+pub type ReaderSource = (Box<dyn kinora_media::ReadSeek + Send>, Option<u64>);
+
 enum Request {
     Open {
         session: u64,
         revision: u64,
         path: PathBuf,
+        reader: Option<ReaderSource>,
     },
     Close,
     Control {
@@ -118,6 +125,15 @@ pub struct RealEngine {
     session: u64,
     revision: u64,
     local_events: Vec<Event>,
+    reader_cancel: Option<CancelHook>,
+}
+
+struct CancelHook(Box<dyn Fn() + Send>);
+
+impl std::fmt::Debug for CancelHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancelHook")
+    }
 }
 
 impl RealEngine {
@@ -136,6 +152,13 @@ impl RealEngine {
             session: 0,
             revision: 0,
             local_events: Vec::new(),
+            reader_cancel: None,
+        }
+    }
+
+    fn cancel_reader(&mut self) {
+        if let Some(CancelHook(cancel)) = self.reader_cancel.take() {
+            cancel();
         }
     }
 
@@ -183,8 +206,10 @@ impl RealEngine {
     }
 }
 
-impl Engine for RealEngine {
-    fn open(&mut self, path: &Path) {
+impl RealEngine {
+    fn open_with(&mut self, path: &Path, reader: Option<ReaderSource>, cancel: Option<Box<dyn Fn() + Send>>) {
+        self.cancel_reader();
+        self.reader_cancel = cancel.map(CancelHook);
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
@@ -193,10 +218,22 @@ impl Engine for RealEngine {
             session: self.session,
             revision: self.revision,
             path: path.to_owned(),
+            reader,
         });
+    }
+}
+
+impl Engine for RealEngine {
+    fn open(&mut self, path: &Path) {
+        self.open_with(path, None, None);
+    }
+
+    fn open_reader(&mut self, path: &Path, reader: ReaderSource, cancel: Option<Box<dyn Fn() + Send>>) {
+        self.open_with(path, Some(reader), cancel);
     }
 
     fn close(&mut self) {
+        self.cancel_reader();
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
@@ -296,7 +333,8 @@ impl Worker {
                     session,
                     revision,
                     path,
-                }) => self.open(session, revision, &path),
+                    reader,
+                }) => self.open(session, revision, &path, reader),
                 Ok(Request::Close) => self.reset(),
                 Ok(Request::Control { revision, command }) => self.control(revision, command),
                 Err(RecvTimeoutError::Timeout) => self.update(),
@@ -331,13 +369,13 @@ impl Worker {
         self.state = PlaybackState::Idle;
     }
 
-    fn open(&mut self, id: u64, revision: u64, path: &Path) {
+    fn open(&mut self, id: u64, revision: u64, path: &Path, reader: Option<ReaderSource>) {
         self.reset();
         self.session_id = id;
         self.revision = revision;
         self.set_state(PlaybackState::Loading);
         self.clock.set_rate(self.params.rate());
-        match Session::open(path, &self.params, &self.clock) {
+        match Session::open(path, reader, &self.params, &self.clock) {
             Ok((session, info, warning)) => {
                 tracing::info!(path = %path.display(), "media opened");
                 self.session = Some(session);
@@ -587,6 +625,7 @@ struct SessionUpdate {
 impl Session {
     fn open(
         path: &Path,
+        reader: Option<ReaderSource>,
         params: &Arc<SharedAudioParams>,
         clock: &Arc<MasterClock>,
     ) -> Result<(Self, MediaInfo, Option<String>), String> {
@@ -602,7 +641,14 @@ impl Session {
             }
         };
         let mut target = AudioTarget::default();
-        let source = open_source(&uri, target).map_err(|err| err.to_string())?;
+        let source = match reader {
+            Some((reader, size)) => {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                open_source_reader(reader, name.as_deref(), size)
+            }
+            None => open_source(&uri, target),
+        }
+        .map_err(|err| err.to_string())?;
         let mut warning = None;
         let audio = if source
             .info()

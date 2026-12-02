@@ -113,6 +113,9 @@ impl App {
 
     /// Entry point for every open request: playlist files are expanded, everything else plays.
     pub(super) fn open(&mut self, path: PathBuf) -> Task<Message> {
+        if self.together_block_open() {
+            return Task::none();
+        }
         if playlist::is_m3u(&path) && !urls::is_url(&path) {
             let p = path.clone();
             return blocking(

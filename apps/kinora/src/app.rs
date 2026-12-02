@@ -17,7 +17,9 @@ use crate::photo::PhotoState;
 use crate::style::Tokens;
 
 mod extra;
+mod together;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
+pub use together::Msg as TogetherMsg;
 
 const FONT_FACES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Manrope-Medium.ttf"),
@@ -122,6 +124,7 @@ pub enum Message {
     Noop,
     Sub(crate::subs::SubMsg),
     Extra(extra::Msg),
+    Together(together::Msg),
     #[cfg(debug_assertions)]
     ScreenshotSaved(Result<PathBuf, String>),
 }
@@ -193,6 +196,7 @@ pub struct App {
     posters_ready: bool,
     pub posters: crate::poster::PosterCache,
     pub ex: extra::State,
+    pub tg: together::State,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
@@ -310,6 +314,7 @@ impl App {
             events: Vec::new(),
             wake: Wake(wake_rx),
             ex: extra::State::new(wake_tx.clone()),
+            tg: together::State::new(),
             wake_tx,
             started,
             first_window_frame: true,
@@ -353,7 +358,9 @@ impl App {
             app.settings_open = app.screenshot_view.as_deref() == Some("settings");
         }
         app.refresh_chrome();
+        let together_boot = app.together_boot_task();
         let mut tasks = vec![
+            together_boot,
             window::oldest().map(Message::WindowId),
             Task::perform(async { config::load_recent() }, Message::RecentsLoaded),
             Task::perform(async { config::system_reduced_motion() }, Message::SystemReducedMotion),
@@ -550,6 +557,7 @@ impl App {
                     self.info = Some(info);
                     self.subs_on_opened();
                     self.extra_on_opened();
+                    self.together_on_opened();
                     if let Some(p) = self.pending_resume.take() {
                         self.apply_resume(p);
                     }
@@ -586,6 +594,10 @@ impl App {
 
     fn save_recents(&mut self) -> Task<Message> {
         let Some(cur) = &self.current else { return Task::none() };
+        if self.together_is_remote() {
+            // A friend's stream is never remembered on this computer.
+            return Task::none();
+        }
         let (pos, dur) = (self.position, self.duration());
         // Do not resume at the very start or the very end.
         let pos = if pos < 5_000_000 || pos > dur - 10_000_000 { 0 } else { pos };
@@ -703,7 +715,7 @@ impl App {
         self.state = PlaybackState::Loading;
         self.view = View::Player;
         let scan = self.subs_on_open(&path);
-        self.engine.open(&path);
+        self.together_engine_open(&path);
         self.title = if remote {
             crate::urls::display_title(&path.to_string_lossy())
         } else {
@@ -861,11 +873,15 @@ impl App {
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         self.now = Instant::now();
+        if self.together_gate(&msg) {
+            return Task::none();
+        }
         let task = self.handle_message(msg);
         let follow = self.subs_followup();
         let extra = self.extra_post();
+        let together = self.together_post();
         self.refresh_chrome();
-        Task::batch([task, follow, extra])
+        Task::batch([task, follow, extra, together])
     }
 
     fn handle_message(&mut self, msg: Message) -> Task<Message> {
@@ -965,6 +981,7 @@ impl App {
                 self.store_geometry(pip);
                 self.cfg.save();
                 self.extra_close();
+                self.together_close();
                 if self.current.is_some() {
                     let _ = self.save_recents();
                     config::save_recent(&self.recents);
@@ -1178,7 +1195,7 @@ impl App {
                 return self.save_config();
             }
             Message::SystemReducedMotion(reduced) => self.system_reduced_motion = reduced,
-            Message::ChatChanged(value) => self.chat_input = value,
+            Message::ChatChanged(value) => self.chat_input = crate::room::cap_chat(&value),
             Message::SetBicubic(b) => {
                 self.cfg.bicubic = b;
                 return self.save_config();
@@ -1217,6 +1234,7 @@ impl App {
             Message::Toast(s) => self.toast = (!s.is_empty()).then(|| (s, Instant::now())),
             Message::Noop => {}
             Message::Extra(m) => return self.update_extra(m),
+            Message::Together(m) => return self.update_together(m),
             #[cfg(debug_assertions)]
             Message::ScreenshotSaved(result) => match result {
                 Ok(path) => tracing::info!(?path, "screenshot saved"),
@@ -1236,6 +1254,7 @@ impl App {
         self.screenshot.is_some() && self.win.is_some() && self.fonts_pending == 0 && self.recents_ready
             && self.posters_ready
             && self.debug_shot_ready()
+            && self.tg.shot_ready()
             && match self.view {
                 View::Home => std::env::args_os().nth(1).is_none(),
                 View::Player => self.frame.is_some() || self.home_error.is_some(),
@@ -1266,17 +1285,6 @@ impl App {
                 Ok(path)
             }, Message::ScreenshotSaved)
         }))
-    }
-
-    pub fn room_preview(&self) -> bool {
-        #[cfg(debug_assertions)]
-        {
-            self.screenshot_view.as_deref() == Some("together")
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            false
-        }
     }
 
     // ---- subscriptions -----------------------------------------------------------------------
@@ -1310,6 +1318,7 @@ impl App {
             subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));
         }
         subs.extend(self.extra_subscription());
+        subs.extend(self.together_subscription());
         subs.extend(self.photo_subscriptions());
         Subscription::batch(subs)
     }

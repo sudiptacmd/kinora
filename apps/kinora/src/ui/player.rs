@@ -2,13 +2,13 @@
 
 use std::time::Duration;
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, text_input, tooltip};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, tooltip};
 use iced::{Alignment, Color, Length, Padding};
 use kinora_core::Micros;
 use kinora_render::{Scaling, widget::{VideoPrimitive, VideoProgram}};
 use kinora_theme::{Side, TitleBar};
 
-use super::{El, PANEL_W, action, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
+use super::{El, PANEL_W, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
 use crate::app::{App, ExtraMsg, Menu, Message, fmt_time};
 use crate::engine::FrameFeed;
 use crate::icons::{self, Icon};
@@ -77,6 +77,9 @@ impl App {
             if let Some(menu) = self.popup(t, width, if overlay { 88.0 } else { 8.0 }) {
                 layers = layers.push(menu);
             }
+        }
+        if let Some(layer) = self.together_layer(width) {
+            layers = layers.push(layer);
         }
         if let Some(panel) = self.subtitle_search_panel(t) {
             layers = layers.push(panel);
@@ -168,13 +171,14 @@ impl App {
         let (play, tip) = if self.playing() { (Icon::Pause, "Pause (Space)") } else { (Icon::Play, "Play (Space)") };
         let volume = if self.cfg.muted { Icon::Mute } else if self.cfg.volume < 0.01 { Icon::VolumeNone }
             else if self.cfg.volume < 0.66 { Icon::VolumeLow } else { Icon::VolumeHigh };
+        let locked = self.tg.room.view_only();
         let mut left = row![].spacing(if wide { 4 } else { 0 }).align_y(Alignment::Center);
         if wide && self.has_nav() {
-            left = left.push(ibtn(t, Icon::Prev, "Previous item", Message::Prev, false));
+            left = left.push(icon_button(t, Icon::Prev, "Previous item", (!locked).then_some(Message::Prev), false, tooltip::Position::Top));
         }
-        left = left.push(ibtn(t, play, tip, Message::TogglePause, false));
+        left = left.push(icon_button(t, play, tip, (!locked).then_some(Message::TogglePause), false, tooltip::Position::Top));
         if wide && self.has_nav() {
-            left = left.push(ibtn(t, Icon::Next, "Next item", Message::Next, false));
+            left = left.push(icon_button(t, Icon::Next, "Next item", (!locked).then_some(Message::Next), false, tooltip::Position::Top));
         }
         let speaker = mouse_area(ibtn(t, volume, if self.cfg.muted { "Unmute (M)" } else { "Mute (M)" }, Message::ToggleMute, false))
             .on_right_press(Message::ToggleMenu(Menu::Volume));
@@ -378,64 +382,6 @@ impl App {
             scrollable(list).height(Length::Fill),
         ]).width(Length::Fill).height(Length::Fill).padding([16, 24]).style(style::fill(t.surface, 0.0)).into()
     }
-
-    pub(super) fn together_panel(&self, t: Tokens) -> El<'_> {
-        let preview = self.room_preview();
-        const UNAVAILABLE: &str = "Watch Together arrives in a later release.";
-        let unavailable = || Message::Toast(UNAVAILABLE.into());
-        let status = if preview { "In sync · Direct connection" } else { "No active room" };
-        let dot = if preview { t.success } else { t.muted };
-        let mut top = column![
-            row![txt("Watch Together", t.xl, t.text).font(BOLD).width(Length::Fill),
-                ibtn(t, Icon::Close, "Close room panel", Message::ToggleTogether, false)]
-                .align_y(Alignment::Center),
-            row![container(space().width(6).height(6)).style(style::fill(dot, 3.0)), txt(status, t.sm, t.muted)]
-                .align_y(Alignment::Center).spacing(7),
-            space().height(16),
-        ];
-        if preview {
-            top = top.push(action(t, Icon::Copy, "Copy invite", unavailable()));
-        } else {
-            top = top.push(row![
-                action(t, Icon::Together, "Start a room", unavailable()),
-                action(t, Icon::Url, "Join a room", unavailable()),
-            ]);
-        }
-        let mut people = column![txt("In this room", t.md, t.text).font(BOLD), avatar_row(t, "RN", "You", if preview { "Host" } else { "" })].spacing(12);
-        if preview {
-            people = people.push(avatar_row(t, "JR", "Jules", "Guest"));
-        }
-        let mut messages = column![].spacing(20);
-        if preview {
-            for (initials, name, time, message) in [
-                ("JR", "Jules", "21:04", "Ready when you are."),
-                ("RN", "You", "21:05", "Starting from Low Tide."),
-                ("JR", "Jules", "21:06", "Perfect, I’m synced."),
-            ] {
-                messages = messages.push(column![
-                    avatar_row(t, initials, name, time),
-                    container(txt(message, t.md, t.text)).padding(Padding { left: 38.0, ..Padding::ZERO }),
-                ].spacing(4));
-            }
-        }
-        let chat = column![
-            txt("Chat", t.md, t.text).font(BOLD),
-            container(scrollable(messages)).height(Length::Fill).align_y(Alignment::End).padding([16, 0]),
-            container(row![
-                text_input("Message", &self.chat_input).size(t.sm).padding(8).style(style::composer(t))
-                    .on_input_maybe(preview.then_some(Message::ChatChanged)),
-                icon_button(t, Icon::Emoji, "Add reaction", preview.then(unavailable), false, tooltip::Position::Top),
-                icon_button(t, Icon::Send, "Send message", preview.then(unavailable), false, tooltip::Position::Top),
-            ].align_y(Alignment::Center)).style(style::fill(t.surface_alt, t.r_sm)),
-        ].height(Length::Fill);
-        let room = column![top, space().height(28), people, space().height(28), chat]
-            .width(Length::Fill).height(Length::Fill);
-        let room = if preview {
-            room.push(button(txt("End session", t.sm, t.danger).font(BOLD)).padding([0, 4]).height(t.ctl_h)
-                .on_press(unavailable()).style(style::ghost(t)))
-        } else { room };
-        container(room).width(Length::Fill).height(Length::Fill).padding([20, 24]).style(style::fill(t.surface, 0.0)).into()
-    }
 }
 
 struct VideoStream {
@@ -463,15 +409,6 @@ impl shader::Program<Message> for VideoStream {
         let program = VideoProgram::new(frame, serial, self.scaling).with_corner_radius(self.radius);
         shader::Program::<Message>::draw(&program, state, cursor, bounds)
     }
-}
-
-fn avatar_row<'a>(t: Tokens, initials: &'a str, name: &'a str, role: &'a str) -> El<'a> {
-    row![
-        container(txt(initials, t.xs, t.text).font(BOLD)).center(30).style(style::fill(t.surface_alt, 15.0)),
-        txt(name, t.sm, t.text).font(BOLD),
-        space().width(Length::Fill),
-        txt(role, t.xs, t.muted),
-    ].align_y(Alignment::Center).spacing(8).into()
 }
 
 fn ab_label(ab: &crate::abloop::AbLoop) -> String {

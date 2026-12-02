@@ -18,6 +18,7 @@ kinora-image.workspace = true
 kinora-theme.workspace = true
 kinora-render.workspace = true
 kinora-subtitle.workspace = true
+kinora-together.workspace = true
 iced = { workspace = true, features = ["svg", "advanced", "image", "smol"] }
 image = { workspace = true, features = ["png"] }
 mimalloc = { workspace = true, optional = true }

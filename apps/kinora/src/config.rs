@@ -61,6 +61,8 @@ pub struct Config {
     pub opensubtitles_key: Secret,
     /// SubDL API key. Stored in plain text in the user config folder.
     pub subdl_key: Secret,
+    /// Upload speed in Mbit/s, used to warn a Watch Together host whose link is too slow. Unset: no warning.
+    pub together_upload_mbps: Option<f64>,
 }
 
 /// A string that never shows up in `Debug` output (and therefore never in logs).
@@ -93,6 +95,7 @@ impl Default for Config {
             subtitle_size: 1.0,
             opensubtitles_key: Secret::default(),
             subdl_key: Secret::default(),
+            together_upload_mbps: None,
         }
     }
 }

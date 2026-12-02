@@ -3587,6 +3587,7 @@ dependencies = [
  "kinora-render",
  "kinora-subtitle",
  "kinora-theme",
+ "kinora-together",
  "mimalloc",
  "resvg",
  "rfd",
