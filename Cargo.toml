@@ -61,3 +61,6 @@ panic = "abort"
 
 [profile.dev.package."*"]
 opt-level = 2   # keep decoders/renderers usable in debug builds
+
+[profile.dev.package.kinora-audio]
+opt-level = 2   # WSOLA stretcher is too slow unoptimised for tests
