@@ -30,11 +30,17 @@ work="$target/appimage-work"
 appdir="$work/Kinora.AppDir"
 name="Kinora-$version-linux-$arch"
 
+# The binary gets an RPATH of $ORIGIN/../lib so it finds the bundled FFmpeg without LD_LIBRARY_PATH.
+# (DT_RPATH, not RUNPATH, because it must also apply to FFmpeg's own dependencies. An inherited
+# LD_LIBRARY_PATH must be avoided: the seccomp-sandboxed decoder worker is killed on an `access`
+# syscall when it is set.) Only the final crate is relinked, so dependency builds are reused.
 if [ -z "${SKIP_BUILD:-}" ]; then
-  cargo build --release --locked -p kinora
+  cargo rustc --release --locked -p kinora --bin kinora -- \
+    -C link-arg=-Wl,--disable-new-dtags -C 'link-arg=-Wl,-rpath,$ORIGIN/../lib'
 fi
 bin="$target/release/kinora"
 [ -x "$bin" ] || { echo "missing $bin" >&2; exit 1; }
+readelf -d "$bin" | grep -q 'RPATH.*\$ORIGIN/../lib' || { echo "$bin lacks the \$ORIGIN/../lib RPATH (build without SKIP_BUILD)" >&2; exit 1; }
 
 rm -rf "$work"; mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$appdir/usr/share/doc/kinora" "$out"
 
@@ -99,7 +105,6 @@ python3 -I packaging/common/gen-rust-notices.py "$docs/THIRD_PARTY_RUST_CRATES.t
 cat > "$appdir/AppRun" <<'RUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 exec "$HERE/usr/bin/kinora" "$@"
 RUN
@@ -115,7 +120,6 @@ cp -a "$docs/." "$tarroot/"
 cat > "$tarroot/kinora" <<'RUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/bin/kinora" "$@"
 RUN
 chmod +x "$tarroot/kinora"
