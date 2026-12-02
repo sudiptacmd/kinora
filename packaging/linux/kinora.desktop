@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kinora
+GenericName=Media Player
+Comment=Fast, light and secure media player and photo viewer
+Exec=kinora %U
+TryExec=kinora
+Icon=io.github.sudiptacmd.Kinora
+Terminal=false
+Categories=AudioVideo;Video;Audio;Player;
+Keywords=video;audio;movie;music;photo;image;player;ffmpeg;
+StartupWMClass=kinora
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/x-flv;video/x-ms-wmv;video/ogg;video/3gpp;video/mp2t;video/x-m4v;audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/x-opus+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/x-wav;audio/wav;audio/webm;audio/x-matroska;audio/x-ms-wma;audio/x-vorbis+ogg;audio/x-aiff;audio/x-ape;application/ogg;application/vnd.apple.mpegurl;audio/x-mpegurl;image/jpeg;image/png;image/gif;image/webp;image/avif;image/jxl;image/bmp;image/tiff;image/x-icon;image/vnd.microsoft.icon;image/x-qoi;image/heif;image/heic;x-scheme-handler/http;x-scheme-handler/https;image/apng;

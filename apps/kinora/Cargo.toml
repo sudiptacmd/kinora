@@ -36,3 +36,6 @@ resvg = { version = "0.45", default-features = false }
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

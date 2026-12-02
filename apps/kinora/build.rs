@@ -6,6 +6,7 @@ use std::path::PathBuf;
 fn main() -> io::Result<()> {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     build_icon(&out)?;
+    embed_windows_resources()?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var_os("CARGO_FEATURE_FFMPEG").is_none()
     {
@@ -81,4 +82,24 @@ fn build_icon(out: &std::path::Path) -> io::Result<()> {
         }
     }
     fs::write(out.join("logo.rgba"), pixels)
+}
+
+/// Embeds the application icon and version information into `kinora.exe` (Windows targets only).
+#[cfg(windows)]
+fn embed_windows_resources() -> io::Result<()> {
+    println!("cargo:rerun-if-changed=assets/kinora.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return Ok(());
+    }
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("assets/kinora.ico")
+        .set("ProductName", "Kinora")
+        .set("FileDescription", "Kinora media player")
+        .set("LegalCopyright", "Kinora contributors, MPL-2.0");
+    res.compile()
+}
+
+#[cfg(not(windows))]
+fn embed_windows_resources() -> io::Result<()> {
+    Ok(())
 }

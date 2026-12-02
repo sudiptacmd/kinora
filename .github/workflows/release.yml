@@ -1,0 +1,189 @@
+name: Release
+
+# Pushing a tag such as v1.0.0 builds Linux, Windows and macOS packages and opens a DRAFT release.
+# Nothing is published until a maintainer reviews the draft and clicks "Publish".
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the tag matches the crate version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="kinora"))')"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != Cargo version v$version"; exit 1; }
+
+      - name: Linux deps + FFmpeg 9.1 (BtbN LGPL shared)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libasound2-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libvulkan-dev librsvg2-bin appstream
+          curl -fsSL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-lgpl-shared-9.1.tar.xz
+          mkdir -p third_party/ffmpeg && tar -xf ff.tar.xz --strip-components=1 -C third_party/ffmpeg
+          echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/third_party/ffmpeg/lib" >> "$GITHUB_ENV"
+
+      - name: Record FFmpeg build info and fetch its source (LGPL source offer)
+        run: |
+          mkdir -p target/dist
+          third_party/ffmpeg/bin/ffmpeg -version | tee target/dist/FFMPEG-BUILD-INFO-linux.txt
+          echo "FFMPEG_BUILD_INFO=$PWD/target/dist/FFMPEG-BUILD-INFO-linux.txt" >> "$GITHUB_ENV"
+          commit="$(grep -oE -m1 '\-g[0-9a-f]{7,40}' target/dist/FFMPEG-BUILD-INFO-linux.txt | head -1 | cut -c3-)"
+          ref="${commit:-n9.1}"
+          curl -fsSL -o "target/dist/ffmpeg-source-$ref.tar.gz" "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref"
+
+      - name: Build AppImage and tar.gz
+        run: packaging/linux/build-appimage.sh
+
+      - name: Check the AppImage contents
+        run: |
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE"/target/dist/Kinora-*.AppImage --appimage-extract >/dev/null
+          test -x squashfs-root/usr/bin/kinora
+          ls squashfs-root/usr/lib/libavcodec.so*
+          ldd squashfs-root/usr/bin/kinora | grep -i "not found" | grep -v libav | grep -v libsw && exit 1 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/dist/*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Windows FFmpeg 9.1 (BtbN LGPL shared)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ffx
+          New-Item -ItemType Directory -Force third_party | Out-Null
+          Move-Item (Get-ChildItem ffx)[0].FullName third_party/ffmpeg
+          "FFMPEG_DIR=$PWD\third_party\ffmpeg" | Out-File -Append $env:GITHUB_ENV
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append $env:GITHUB_ENV
+          "$PWD\third_party\ffmpeg\bin" | Out-File -Append $env:GITHUB_PATH
+
+      - name: Record FFmpeg build info and fetch its source (LGPL source offer)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/dist | Out-Null
+          $info = "$PWD\target\dist\FFMPEG-BUILD-INFO-windows.txt"
+          & third_party\ffmpeg\bin\ffmpeg.exe -version | Out-File -Encoding utf8 $info
+          Get-Content $info
+          "FFMPEG_BUILD_INFO=$info" | Out-File -Append $env:GITHUB_ENV
+          $m = [regex]::Match((Get-Content $info -Raw), '-g([0-9a-f]{7,40})')
+          $ref = if ($m.Success) { $m.Groups[1].Value } else { 'n9.1' }
+          Invoke-WebRequest -Uri "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref" -OutFile "target/dist/ffmpeg-source-$ref.tar.gz"
+
+      - name: Install WiX v4
+        run: |
+          dotnet tool install --global wix --version 4.0.5
+          wix extension add -g WixToolset.UI.wixext/4.0.5
+
+      - name: Build zip and MSI
+        shell: pwsh
+        run: ./packaging/windows/build-windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/dist/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build an LGPL-only FFmpeg 9.1 from source
+        run: |
+          brew install llvm pkg-config librsvg
+          mkdir -p third_party && cd third_party
+          curl -fsSL -o ffmpeg-src.tar.gz https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz
+          mkdir src && tar -xzf ffmpeg-src.tar.gz --strip-components=1 -C src
+          cd src
+          # No --enable-gpl / --enable-nonfree and no external codec libraries: stays LGPL-2.1+.
+          ./configure --prefix="$PWD/../ffmpeg" --enable-shared --disable-static --disable-programs \
+            --disable-doc --disable-debug --disable-autodetect \
+            --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          cd ../..
+          mkdir -p target/dist
+          { echo "FFmpeg n9.1 built from upstream source by the release workflow"; \
+            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox"; \
+            echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz"; } > target/dist/FFMPEG-BUILD-INFO-macos.txt
+          cp third_party/ffmpeg-src.tar.gz target/dist/ffmpeg-source-n9.1.tar.gz
+          cp third_party/src/COPYING.LGPLv2.1 third_party/ffmpeg/
+          echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "FFMPEG_BUILD_INFO=$PWD/target/dist/FFMPEG-BUILD-INFO-macos.txt" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - name: Build .app and .dmg (ad-hoc signed)
+        run: packaging/macos/build-macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: target/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # create the draft release
+      id-token: write      # sigstore signing for the attestation
+      attestations: write  # store the attestation
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          ls -l
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ## Verify your download
+          `sha256sum -c SHA256SUMS --ignore-missing`, or `gh attestation verify <file> --repo sudiptacmd/kinora`.
+          The macOS build is ad-hoc signed (not notarized): right-click the app and choose Open the first time.
+          FFmpeg source for the bundled LGPL libraries is attached as `ffmpeg-source-*.tar.gz`.
+          NOTES
+          gh release create "$TAG" --draft --verify-tag --title "Kinora $version" --notes-file notes.md dist/*

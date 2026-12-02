@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX v4 source for the Kinora MSI. Build with packaging/windows/build-windows.ps1, or:
+    wix build -arch x64 -ext WixToolset.UI.wixext -d Version=1.0.0 -d Payload=<dir> -d License=<rtf> `
+       -d Icon=apps\kinora\assets\kinora.ico -o Kinora.msi packaging\windows\kinora.wxs
+  <Payload> holds kinora.exe, the FFmpeg DLLs and the license documents.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Kinora" Manufacturer="Kinora contributors" Version="$(Version)"
+           UpgradeCode="3F6C2D5E-8B1A-4E7F-9C34-5A7D1E2B6C90" Scope="perMachine" Language="1033"
+           InstallerVersion="500" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Kinora is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="KinoraIcon" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="KinoraIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/sudiptacmd/kinora" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Kinora">
+        <!-- Everything except the exe (FFmpeg DLLs, license documents). -->
+        <Files Include="$(Payload)\**" ComponentGroup="Kinora.Files">
+          <Exclude Files="$(Payload)\kinora.exe" />
+        </Files>
+        <Component Id="KinoraExeComponent" Guid="7B2E9A14-5D03-4C6F-A8E1-0F93C4D7B215">
+          <File Id="KinoraExe" Source="$(Payload)\kinora.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcutComponent" Guid="C41D8E27-93AB-4F50-B6D2-18E7A5C09F43">
+        <Shortcut Id="KinoraStartMenuShortcut" Name="Kinora" Description="Media player and photo viewer"
+                  Target="[#KinoraExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Kinora" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- Optional file associations (off by default; enable them on the feature page). -->
+    <ComponentGroup Id="VideoAssociations" Directory="INSTALLFOLDER">
+      <Component Id="VideoAssociationsComponent" Guid="2A96F0D8-41C7-4B3E-9D85-E6B1730CA4F2">
+        <RegistryValue Root="HKCU" Key="Software\Kinora" Name="VideoAssociations" Type="integer" Value="1" KeyPath="yes" />
+        <ProgId Id="Kinora.Media" Description="Kinora media file" Icon="KinoraIcon">
+          <Extension Id="mkv" ContentType="video/x-matroska"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="mp4" ContentType="video/mp4"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="m4v" ContentType="video/x-m4v"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="avi" ContentType="video/x-msvideo"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="mov" ContentType="video/quicktime"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="webm" ContentType="video/webm"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="wmv" ContentType="video/x-ms-wmv"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="flv" ContentType="video/x-flv"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="ts" ContentType="video/mp2t"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="mpg" ContentType="video/mpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="mp3" ContentType="audio/mpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="flac" ContentType="audio/flac"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="ogg" ContentType="audio/ogg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="opus" ContentType="audio/opus"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="m4a" ContentType="audio/mp4"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="wav" ContentType="audio/wav"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="aac" ContentType="audio/aac"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+        </ProgId>
+      </Component>
+    </ComponentGroup>
+    <ComponentGroup Id="PhotoAssociations" Directory="INSTALLFOLDER">
+      <Component Id="PhotoAssociationsComponent" Guid="9E3B57C1-0A84-4D29-8F6A-D2C15B7E3480">
+        <RegistryValue Root="HKCU" Key="Software\Kinora" Name="PhotoAssociations" Type="integer" Value="1" KeyPath="yes" />
+        <ProgId Id="Kinora.Photo" Description="Kinora photo" Icon="KinoraIcon">
+          <Extension Id="jpg" ContentType="image/jpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="jpeg" ContentType="image/jpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="png" ContentType="image/png"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="gif" ContentType="image/gif"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="webp" ContentType="image/webp"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="avif" ContentType="image/avif"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="jxl" ContentType="image/jxl"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="bmp" ContentType="image/bmp"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="tif" ContentType="image/tiff"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="tiff" ContentType="image/tiff"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+        </ProgId>
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Kinora" Description="Kinora and the FFmpeg libraries it needs." Level="1" AllowAbsent="no" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="Kinora.Files" />
+      <ComponentRef Id="KinoraExeComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <Feature Id="VideoFiles" Title="Open video and audio files with Kinora" Level="2">
+        <ComponentGroupRef Id="VideoAssociations" />
+      </Feature>
+      <Feature Id="PhotoFiles" Title="Open photos with Kinora" Level="2">
+        <ComponentGroupRef Id="PhotoAssociations" />
+      </Feature>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_FeatureTree" InstallDirectory="INSTALLFOLDER" />
+  </Package>
+</Wix>
