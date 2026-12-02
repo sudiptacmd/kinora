@@ -38,6 +38,18 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   4. Recent-media thumbnails are placeholders (no real poster frames yet).
   5. Classic, Mini PiP and Watch Together screens were not screenshot-verified.
 
+## 2b. Release push (2026-12-02/03, Claude Opus orchestrating Sonnet agents) — see `docs/ROADMAP.md`
+- Wave 1 merged to main: 1A restyle deviations (overlay scrims verified, auto-hide deadline, poster cache contract
+  `<cache>/posters/<blake3(path)>/poster.png`), 1B `kinora-subtitle` crate (SRT/VTT/ASS, sidecars, OpenSubtitles/SubDL,
+  fuzz dir), 1C media (tracks/select_track, subtitle events incl. bitmaps, chapters, ThumbnailExtractor/poster_frame,
+  step back/forward, frame_to_rgba/save_png, network URLs w/ protocol whitelist + interrupt, custom AVIO reader),
+  1D audio (WSOLA TimeStretcher + StretchFeeder, audio delay in SharedAudioParams).
+- CI workflow (`.github/workflows/ci.yml`, unverified on GitHub yet) and `deny.toml` (cargo deny passes locally).
+- Linux main: 231 tests pass, clippy clean. Wave 2 running on branches `wave2a` (subs/tracks/speed/online search)
+  and `wave2b` (playlist/resume/thumbs/chapters/A-B/screenshot/URL) in `.claude/worktrees/`.
+- Gotchas: worktrees made by the Agent tool branch from origin/main (stale) — create worktrees manually from local main.
+  `KINORA_SCREENSHOT` works in debug builds only. Codex quota exhausted until ~4:38 PM.
+
 ## 3. Decisions locked with the product owner
 - Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
 - Default theme **Midnight**, default layout **Cinema**. Font **Manrope**. Logo: radial flip-card fan, `docs/design/assets/logo.svg`.
