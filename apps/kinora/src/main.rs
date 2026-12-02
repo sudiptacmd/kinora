@@ -30,6 +30,8 @@ use std::time::Instant;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> iced::Result {
+    #[cfg(feature = "ffmpeg")]
+    kinora_media::remote::run_if_requested();
     let started = Instant::now();
     let log = tracing_subscriber::fmt()
         .with_env_filter(

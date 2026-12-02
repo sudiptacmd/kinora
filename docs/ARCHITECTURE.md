@@ -42,11 +42,48 @@ late frames dropped; early frames wait. Clock exposed via atomics.
 
 ## 4. Security plan
 - `#![forbid(unsafe_code)]` in `core`, `theme`, `together`, `audio` (unless cpal interop demands otherwise).
-  `unsafe` allowed only in `media` (FFmpeg FFI) and `render` (GPU interop), each block with a `// SAFETY:` comment.
-- **Decoder sandbox (M2):** demux+decode run in `kinora-decoderd`, a child process with reduced privileges
-  (Windows: AppContainer/restricted token + job object; macOS: sandbox profile; Linux: seccomp-bpf + namespaces/landlock).
-  Frames cross via shared memory ring; control over a pipe with a tiny length-prefixed protocol. A malicious
-  file can crash the decoder, never the player — player shows an error and offers to retry.
+  `unsafe` is allowed only in `media` (FFmpeg and decoder IPC) and `render` (GPU interop). Each block has a
+  `// SAFETY:` comment.
+
+### Decoder sandbox (M2)
+
+- The desktop app uses a hidden `kinora --decoderd` mode for FFmpeg playback, seek previews, and posters.
+  Using the installed executable keeps the package small and avoids a second binary lookup. The worker
+  starts before the UI and logging initialization. `KINORA_NO_SANDBOX=1` enables in-process FFmpeg for debugging.
+  Synthetic playback uses the existing Rust source.
+- `kinora-media::remote::SandboxedSource` adapts decoded frames and audio/subtitle events to the existing
+  `MediaSource` and pipeline. Track selection, chapters, exact seeks and timestamps still flow through the
+  pipeline. Control uses versioned, length-prefixed postcard messages capped at 256 KiB. The client validates
+  metadata, time and format bounds, plane count, strides and derived ranges, PCM format and bitmap rectangles.
+  The worker monitor reports connection loss or a stalled decoder as a playback error, including while paused.
+  The player offers **Retry**, which starts a fresh worker for the same media. Close interrupts and reaps it.
+- Video, bitmap subtitles and previews use shared memory. The Linux transport cycles through 16 logical slot
+  numbers. Each publication has a byte capacity derived from its actual format and strides (128 MiB maximum).
+  The child writes FFmpeg video planes directly into a memfd and seals it against writes, shrink and growth.
+  The parent verifies the seals and length before making a read-only mapping available to the renderer.
+  Replacing a slot's backing object keeps mappings already held by the renderer immutable across reuse and seeks.
+  On Windows and macOS the parent owns a reusable shared section. The parent snapshots each published image
+  through an OS copy because the worker can still mutate the section. Control messages carry descriptors,
+  and pixel data stays in shared memory.
+- For **local files on Linux**, the worker opens the selected regular file before confinement and gives FFmpeg only custom
+  AVIO over that descriptor. Landlock grants no filesystem paths. A seccomp-BPF allowlist forbids new sockets,
+  new file access, executable mappings and subprocesses. The read-only glibc CPU-probe form of `openat` returns
+  an error so libc can fall back to CPU affinity. The worker sets `PR_SET_NO_NEW_PRIVS` and
+  `PR_SET_PDEATHSIG`, closes inherited descriptors outside stdio, and limits address space and core dumps.
+- For **URLs on Linux**, a separate seccomp profile allows IPv4/IPv6 TCP and UDP. Landlock grants read access to
+  resolver settings and system trust roots, and the existing FFmpeg protocol allowlist applies. The worker
+  supplies a PEM trust bundle to FFmpeg's TLS opener and nested stream requests, including HLS segments.
+  It uses the system bundle or a file selected through `SSL_CERT_FILE`. The URL worker requires
+  Landlock. On older kernels the local seccomp policy still blocks fresh filesystem access.
+- On **Windows**, the worker is created suspended with a privilege-stripped, low-integrity primary token and only
+  its private stdio handles inherited. The parent assigns it to a job with kill-on-close, a one-process limit,
+  and a 3 GiB memory limit before resuming. Token or job setup failures are logged and the worker starts with
+  the restrictions that succeeded.
+- On **macOS**, `sandbox_init` attempts to deny file writes, spawning and exec. The local profile also denies
+  network access. When installing the profile fails, the app logs the error and continues with process isolation.
+- The sandbox uses software video decoding. Hardware device access, including Linux VAAPI's `/dev/dri`,
+  is available through the in-process debugging mode.
+
 - **Untrusted input parsers we own** (subtitles, playlists, Together protocol) are fuzzed with `cargo-fuzz`.
 - **Supply chain:** `cargo-deny` (licenses, advisories, bans), `cargo-audit` in CI, pinned `Cargo.lock`,
   minimal dependency tree, reproducible release builds, signed artifacts.

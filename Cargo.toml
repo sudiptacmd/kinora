@@ -33,7 +33,7 @@ iroh = "1.5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
 rfd = "0.18"
 mimalloc = "0.1"
-ffmpeg-next = "9"
+ffmpeg-next = { version = "9", default-features = false, features = ["format", "software-resampling", "software-scaling"] }
 kinora-image = { path = "crates/kinora-image" }
 png = "0.18"
 zune-jpeg = "0.5"

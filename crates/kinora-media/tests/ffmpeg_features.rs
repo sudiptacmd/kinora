@@ -213,7 +213,8 @@ fn play_to_end(p: &Pipeline) -> Pump {
                 _ => {}
             }
         }
-        ended.0 && ended.1
+        // A decoder can enqueue its tail between the pump's queue read and its end event.
+        ended.0 && ended.1 && p.video_rx().is_empty() && p.audio_rx().is_empty()
     })
 }
 

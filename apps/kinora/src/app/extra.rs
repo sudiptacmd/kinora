@@ -71,6 +71,7 @@ pub struct State {
     pub ab: AbLoop,
     loop_seek_at: Option<Instant>,
     pub thumbs: Thumbs,
+    poster_interrupt: kinora_media::InterruptHandle,
     pub buffering: bool,
     pub url_dialog: Option<UrlDialog>,
 }
@@ -91,6 +92,7 @@ impl State {
             ab: AbLoop::default(),
             loop_seek_at: None,
             thumbs: Thumbs::new(wake),
+            poster_interrupt: kinora_media::InterruptHandle::new(),
             buffering: false,
             url_dialog: None,
         }
@@ -132,6 +134,7 @@ impl App {
         self.ex.ab.clear();
         self.ex.buffering = false;
         self.ex.thumbs.set_source(None);
+        self.ex.poster_interrupt.interrupt();
         save.unwrap_or_else(Task::none)
     }
 
@@ -146,10 +149,12 @@ impl App {
                 |r| r.map_or(Message::Noop, |(p, key)| Message::Extra(Msg::ResumeKey(p, key))),
             ));
             if kinora_media::media_kind_from_path(path) == kinora_media::MediaKind::Video {
-                self.ex.thumbs.set_source(Some(path.to_string_lossy().into_owned()));
                 let p = path.to_owned();
+                self.ex.thumbs.set_source(Some(p.clone()));
+                self.ex.poster_interrupt = kinora_media::InterruptHandle::new();
+                let interrupt = self.ex.poster_interrupt.clone();
                 tasks.push(blocking(
-                    move || thumbs::generate_poster(&p),
+                    move || thumbs::generate_poster(&p, interrupt),
                     |r| r.flatten().map_or(Message::Noop, |found| Message::PostersLoaded(vec![found])),
                 ));
             }
@@ -161,6 +166,8 @@ impl App {
 
     /// Window is closing: persist the position synchronously (the process is about to exit).
     pub(super) fn extra_close(&mut self) {
+        self.ex.poster_interrupt.interrupt();
+        self.ex.thumbs.set_source(None);
         if self.resume_snapshot().is_some()
             && let Some(dir) = config::config_dir()
         {

@@ -18,8 +18,14 @@ pub enum StreamKind {
     Subtitle,
 }
 
-/// Backend specific compressed payload.
+/// Payload exchanged with a decoder. Isolated sources use decoded data carried by the same queues.
 pub enum PacketPayload {
+    #[cfg(feature = "ffmpeg")]
+    DecodedVideo(VideoFrame),
+    #[cfg(feature = "ffmpeg")]
+    DecodedAudio(AudioChunk),
+    #[cfg(feature = "ffmpeg")]
+    DecodedSubtitle(SubtitleEvent),
     /// Opaque bytes (used by the synthetic source).
     Raw(Bytes),
     /// A native FFmpeg packet.
@@ -30,6 +36,12 @@ pub enum PacketPayload {
 impl std::fmt::Debug for PacketPayload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "ffmpeg")]
+            Self::DecodedVideo(_) => write!(f, "DecodedVideo(..)"),
+            #[cfg(feature = "ffmpeg")]
+            Self::DecodedAudio(_) => write!(f, "DecodedAudio(..)"),
+            #[cfg(feature = "ffmpeg")]
+            Self::DecodedSubtitle(_) => write!(f, "DecodedSubtitle(..)"),
             Self::Raw(b) => write!(f, "Raw({} bytes)", b.len()),
             #[cfg(feature = "ffmpeg")]
             Self::Ffmpeg(_) => write!(f, "Ffmpeg(..)"),
@@ -37,7 +49,7 @@ impl std::fmt::Debug for PacketPayload {
     }
 }
 
-/// A demuxed, still-compressed packet.
+/// A demuxed packet or a decoded item from an isolated source.
 #[derive(Debug)]
 pub struct Packet {
     pub stream: StreamKind,
@@ -151,7 +163,7 @@ impl InterruptHandle {
 pub trait MediaSource: Send {
     /// Probed stream information.
     fn info(&self) -> &MediaInfo;
-    /// Next compressed packet in container order; `Ok(None)` at end of stream.
+    /// Next backend-specific packet. Returns `Ok(None)` at end of stream.
     fn read_packet(&mut self) -> Result<Option<Packet>>;
     /// Reposition the demuxer. Backends may land on an earlier keyframe; the pipeline
     /// discards decoded output before `to` when `exact` is set.

@@ -58,6 +58,7 @@ pub enum Tab {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    RetryDecoder,
     WindowId(Option<window::Id>),
     Frame(Instant),
     MediaReady,
@@ -689,6 +690,14 @@ impl App {
         Task::batch(tasks)
     }
 
+    pub fn decoder_failed(&self) -> bool {
+        #[cfg(feature = "ffmpeg")]
+        if self.view == View::Player && self.state == PlaybackState::Error {
+            return self.home_error.as_deref() == Some(kinora_media::remote::DECODER_STOPPED);
+        }
+        false
+    }
+
     fn open_media(&mut self, path: PathBuf) -> Task<Message> {
         let synthetic = path.to_string_lossy().starts_with("synthetic://");
         let remote = crate::urls::is_url(&path);
@@ -706,6 +715,7 @@ impl App {
         }
         let save = Task::batch([self.save_recents(), self.extra_before_open()]);
         self.home_error = None;
+        self.toast = None;
         self.close_photo();
         self.current = Some(path.clone());
         self.info = None;
@@ -1212,6 +1222,11 @@ impl App {
             }
             Message::PickedFiles(v) => return self.extra_picked(v),
             Message::Open(p) => return self.open(p),
+            Message::RetryDecoder => {
+                if self.decoder_failed() && let Some(path) = self.current.clone() {
+                    return self.open_media(path);
+                }
+            }
             Message::OpenRecent(i) => {
                 if let Some(r) = self.recents.get(i) {
                     let p = r.path.clone();
