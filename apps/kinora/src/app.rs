@@ -17,6 +17,9 @@ use crate::engine::{Engine, RealEngine, Wake};
 use crate::photo::PhotoTransform;
 use crate::style::Tokens;
 
+mod extra;
+pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
+
 const PHOTO_DECODE_SIZE: Option<(u32, u32)> = Some((4096, 4096));
 const THUMB_SIZE: Option<(u32, u32)> = Some((224, 150));
 const FONT_FACES: &[&[u8]] = &[
@@ -129,6 +132,7 @@ pub enum Message {
     MonitorSize(Option<Size>),
     Noop,
     Sub(crate::subs::SubMsg),
+    Extra(extra::Msg),
     #[cfg(debug_assertions)]
     ScreenshotSaved(Result<PathBuf, String>),
 }
@@ -209,6 +213,7 @@ pub struct App {
     recents_ready: bool,
     posters_ready: bool,
     pub posters: crate::poster::PosterCache,
+    pub ex: extra::State,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
@@ -325,6 +330,7 @@ impl App {
             pending_resume: None,
             events: Vec::new(),
             wake: Wake(wake_rx),
+            ex: extra::State::new(wake_tx.clone()),
             wake_tx,
             started,
             first_window_frame: true,
@@ -382,6 +388,7 @@ impl App {
             window::oldest().map(Message::WindowId),
             Task::perform(async { config::load_recent() }, Message::RecentsLoaded),
             Task::perform(async { config::system_reduced_motion() }, Message::SystemReducedMotion),
+            app.extra_boot_task(),
             Task::perform(
                 async {
                     match config::config_dir() {
@@ -577,23 +584,33 @@ impl App {
                     self.chapter_starts.dedup();
                     self.info = Some(info);
                     self.subs_on_opened();
+                    self.extra_on_opened();
                     if let Some(p) = self.pending_resume.take() {
-                        self.engine.command(Command::Seek { to: p, exact: true });
+                        self.apply_resume(p);
                     }
                     self.engine.command(Command::Play);
                 }
-                CoreEvent::StateChanged(s) => self.state = s,
+                CoreEvent::StateChanged(s) => {
+                    if s == PlaybackState::Paused {
+                        self.extra_on_paused();
+                    }
+                    self.state = s;
+                }
                 CoreEvent::Error(m) => {
                     self.home_error = Some(m.clone());
                     self.toast = Some((m, Instant::now()));
                 }
-                CoreEvent::EndOfStream => tracing::info!("end of stream"),
+                CoreEvent::EndOfStream => {
+                    tracing::info!("end of stream");
+                    self.extra_on_end();
+                }
                 CoreEvent::Buffered { until } => self.buffered = until,
                 CoreEvent::Position(_) => {}
             }
         }
         self.events = evs;
         self.subs_sync();
+        self.extra_on_sync();
         self.refresh_timecode();
     }
 
@@ -672,15 +689,22 @@ impl App {
         Task::batch(tasks)
     }
 
-    fn open(&mut self, path: PathBuf) -> Task<Message> {
+    fn open_media(&mut self, path: PathBuf) -> Task<Message> {
         let synthetic = path.to_string_lossy().starts_with("synthetic://");
-        if !synthetic && !path.is_file() {
+        let remote = crate::urls::is_url(&path);
+        if !synthetic && !remote && crate::urls::looks_like_uri(&path) {
+            let msg = "That kind of link isn't supported. Use http, https, rtsp, rtmp or srt.".to_string();
+            self.home_error = Some(msg.clone());
+            self.toast = Some((msg, Instant::now()));
+            return Task::none();
+        }
+        if !synthetic && !remote && !path.is_file() {
             let msg = format!("Can't find {}. Check the path and try again.", path.display());
             self.home_error = Some(msg.clone());
             self.toast = Some((msg, Instant::now()));
             return Task::none();
         }
-        let save = self.save_recents();
+        let save = Task::batch([self.save_recents(), self.extra_before_open()]);
         self.home_error = None;
         self.close_photo();
         self.current = Some(path.clone());
@@ -720,24 +744,27 @@ impl App {
             );
             return Task::batch([save, folder, photo]);
         }
-        self.pending_resume = self.recents.iter().find(|r| r.path == path).map(|r| r.pos).filter(|p| *p > 0);
-        if !self.queue.contains(&path) {
-            self.queue.push(path.clone());
-        }
+        self.pending_resume = None;
+        let extra = self.extra_begin_media(&path);
         self.state = PlaybackState::Loading;
         self.view = View::Player;
         let scan = self.subs_on_open(&path);
         self.engine.open(&path);
-        self.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.title = if remote {
+            crate::urls::display_title(&path.to_string_lossy())
+        } else {
+            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        };
         self.sync_engine();
         #[cfg(debug_assertions)]
         match self.screenshot_view.as_deref() {
             Some("cinema") => self.menu = Menu::Quick,
             Some("mini") => self.mini_hover = true,
             Some("together") => self.together_open = true,
+            Some("playlist") => self.sidebar_open = true,
             _ => {}
         }
-        Task::batch([save, scan])
+        Task::batch([save, scan, extra])
     }
 
     fn close_photo(&mut self) {
@@ -898,6 +925,9 @@ impl App {
         if let Some(task) = self.subs_key(&key, mods) {
             return task;
         }
+        if let Some(task) = self.extra_key(&key, mods) {
+            return task;
+        }
         let big = mods.shift();
         match key.as_ref() {
             Key::Named(Named::ArrowLeft) if self.view == View::Photo && !self.settings_open => return self.move_photo(false),
@@ -979,8 +1009,9 @@ impl App {
         self.now = Instant::now();
         let task = self.handle_message(msg);
         let follow = self.subs_followup();
+        let extra = self.extra_post();
         self.refresh_chrome();
-        Task::batch([task, follow])
+        Task::batch([task, follow, extra])
     }
 
     fn handle_message(&mut self, msg: Message) -> Task<Message> {
@@ -1117,12 +1148,13 @@ impl App {
             Message::FileHover(h) => self.file_hover = h,
             Message::FileDropped(p) => {
                 self.file_hover = false;
-                return self.open(p);
+                return self.extra_dropped(p);
             }
             Message::CloseRequested => {
                 let pip = self.pip();
                 self.store_geometry(pip);
                 self.cfg.save();
+                self.extra_close();
                 if self.current.is_some() {
                     let _ = self.save_recents();
                     config::save_recent(&self.recents);
@@ -1155,7 +1187,7 @@ impl App {
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
-                            .add_filter("Media", &["mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "flv", "wmv", "mp3", "flac", "ogg", "wav", "m4a", "opus"])
+                            .add_filter("Media", &["m3u", "m3u8", "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "flv", "wmv", "mp3", "flac", "ogg", "wav", "m4a", "opus"])
                             .add_filter("Photos", &["jpg", "jpeg", "png", "apng", "gif", "webp", "avif", "jxl", "bmp", "tif", "tiff", "ico", "qoi", "heic", "heif"])
                             .add_filter("All files", &["*"])
                             .pick_file()
@@ -1175,20 +1207,10 @@ impl App {
                             .map(|v| v.into_iter().map(|f| f.path().to_path_buf()).collect())
                             .unwrap_or_default()
                     },
-                    |v: Vec<PathBuf>| Message::PickedFiles(v),
+                    |v: Vec<PathBuf>| Message::Extra(ExtraMsg::Append(v)),
                 );
             }
-            Message::PickedFiles(v) => {
-                let mut it = v.into_iter();
-                if let Some(first) = it.next() {
-                    for p in it {
-                        if !self.queue.contains(&p) {
-                            self.queue.push(p);
-                        }
-                    }
-                    return self.open(first);
-                }
-            }
+            Message::PickedFiles(v) => return self.extra_picked(v),
             Message::Open(p) => return self.open(p),
             Message::OpenRecent(i) => {
                 if let Some(r) = self.recents.get(i) {
@@ -1208,9 +1230,11 @@ impl App {
             Message::SeekStart(f) => {
                 self.scrubbing = true;
                 self.hover_seek = Some(f);
+                self.extra_seek_hover();
             }
             Message::SeekDrag(f) => {
                 self.hover_seek = Some(f);
+                self.extra_seek_hover();
             }
             Message::SeekEnd(f, hover) => {
                 self.hover_seek = hover;
@@ -1218,7 +1242,10 @@ impl App {
                 self.poke();
                 self.seek_frac(f, true);
             }
-            Message::SeekHover(h) => self.hover_seek = h,
+            Message::SeekHover(h) => {
+                self.hover_seek = h;
+                self.extra_seek_hover();
+            }
             Message::SeekFocus(focused) => self.seek_focus = focused,
             Message::SeekChapter(to) => {
                 self.menu = Menu::None;
@@ -1379,6 +1406,7 @@ impl App {
             }
             Message::Toast(s) => self.toast = (!s.is_empty()).then(|| (s, Instant::now())),
             Message::Noop => {}
+            Message::Extra(m) => return self.update_extra(m),
             #[cfg(debug_assertions)]
             Message::ScreenshotSaved(result) => match result {
                 Ok(path) => tracing::info!(?path, "screenshot saved"),
@@ -1472,6 +1500,7 @@ impl App {
             let delay = if animating { 16 } else { 100 };
             subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));
         }
+        subs.extend(self.extra_subscription());
         Subscription::batch(subs)
     }
 }

@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
@@ -66,44 +65,76 @@ pub(crate) async fn bind_endpoint(network: NetworkMode, host: bool) -> Result<En
         .map_err(Error::transport)
 }
 
-pub(crate) fn encode_ticket(addr: &EndpointAddr) -> Result<String> {
-    let bytes = postcard::to_stdvec(addr).map_err(|_| Error::InvalidTicket)?;
-    if bytes.len() > TICKET_BYTES {
-        return Err(Error::InvalidTicket);
+const B32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+const MAX_TICKET_ADDRS: usize = 32;
+
+fn base32_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for &byte in bytes {
+        acc = (acc << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(char::from(B32[((acc >> bits) & 31) as usize]));
+        }
+        acc &= (1 << bits) - 1;
     }
-    let mut ticket = String::with_capacity(TICKET_PREFIX.len() + bytes.len() * 2);
-    ticket.push_str(TICKET_PREFIX);
-    for byte in bytes {
-        write!(ticket, "{byte:02x}").map_err(|_| Error::InvalidTicket)?;
+    if bits > 0 {
+        out.push(char::from(B32[((acc << (5 - bits)) & 31) as usize]));
     }
-    Ok(ticket)
+    out
 }
 
+fn base32_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 5 / 8);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for ch in text.bytes() {
+        let value = match ch.to_ascii_lowercase() {
+            c @ b'a'..=b'z' => c - b'a',
+            c @ b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        acc = (acc << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // Reject non-canonical trailing bits so each ticket has one spelling.
+    (acc == 0 && bits < 5).then_some(out)
+}
+
+pub(crate) fn encode_ticket(addr: &EndpointAddr) -> Result<String> {
+    let bytes = postcard::to_stdvec(addr).map_err(|_| Error::InvalidTicket)?;
+    if bytes.len() > TICKET_BYTES || addr.addrs.len() > MAX_TICKET_ADDRS {
+        return Err(Error::InvalidTicket);
+    }
+    Ok(format!("{TICKET_PREFIX}{}", base32_encode(&bytes)))
+}
+
+/// Parse an untrusted ticket. Whitespace and hyphens (added by chat apps or
+/// grouping) are ignored; everything else must be canonical.
 pub(crate) fn decode_ticket(ticket: &str) -> Result<EndpointAddr> {
-    let hex = ticket
-        .trim()
-        .strip_prefix(TICKET_PREFIX)
+    if ticket.len() > 4 * TICKET_BYTES {
+        return Err(Error::InvalidTicket);
+    }
+    let compact: String = ticket
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    let body = compact
+        .strip_prefix("kinora1")
         .ok_or(Error::InvalidTicket)?;
-    if hex.is_empty() || hex.len() > 2 * TICKET_BYTES {
+    if body.is_empty() || body.len() > 2 * TICKET_BYTES {
         return Err(Error::InvalidTicket);
     }
-    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
-    if !remainder.is_empty() {
-        return Err(Error::InvalidTicket);
-    }
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err(Error::InvalidTicket),
-    };
-    let bytes = pairs
-        .iter()
-        .map(|pair| Ok((digit(pair[0])? << 4) | digit(pair[1])?))
-        .collect::<Result<Vec<_>>>()?;
+    let bytes = base32_decode(body).ok_or(Error::InvalidTicket)?;
     let (addr, rest) =
         postcard::take_from_bytes::<EndpointAddr>(&bytes).map_err(|_| Error::InvalidTicket)?;
-    if !rest.is_empty() {
+    if !rest.is_empty() || addr.addrs.len() > MAX_TICKET_ADDRS {
         return Err(Error::InvalidTicket);
     }
     Ok(addr)
@@ -167,8 +198,65 @@ pub fn local_time_us() -> Micros {
 /// Offset is the value to add to the guest clock to estimate host time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockEstimate {
+    /// Microseconds to add to this process's [`local_time_us`] to get host time.
     pub offset_us: Micros,
+    /// Round-trip time of the sample, excluding host processing time.
     pub rtt_us: Micros,
+}
+
+/// Smooths periodic NTP-style samples. Samples whose round trip is much slower
+/// than the best seen are queued behind other traffic and carry biased offsets.
+#[derive(Debug)]
+pub(crate) struct ClockFilter {
+    estimate: ClockEstimate,
+    min_rtt: Micros,
+}
+
+impl ClockFilter {
+    pub(crate) fn new(initial: ClockEstimate) -> Self {
+        Self {
+            estimate: initial,
+            min_rtt: initial.rtt_us,
+        }
+    }
+
+    pub(crate) fn update(&mut self, sample: ClockEstimate) -> ClockEstimate {
+        self.min_rtt = self.min_rtt.min(sample.rtt_us);
+        self.estimate.rtt_us = sample.rtt_us;
+        if sample.rtt_us <= self.min_rtt.saturating_mul(2).saturating_add(10_000) {
+            self.estimate.offset_us = (self.estimate.offset_us + sample.offset_us) / 2;
+        }
+        self.estimate
+    }
+}
+
+/// How packets currently reach the peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// A direct IP path (LAN or hole-punched).
+    Direct,
+    /// Traffic is relayed through an iroh relay server.
+    Relay,
+    /// No path has been selected yet.
+    Unknown,
+}
+
+/// Snapshot of the selected network path of a connection.
+pub(crate) fn sample_route(connection: &Connection) -> (Route, Option<Duration>) {
+    let paths = connection.paths();
+    for path in &paths {
+        if path.is_selected() {
+            let route = if path.is_ip() {
+                Route::Direct
+            } else if path.is_relay() {
+                Route::Relay
+            } else {
+                Route::Unknown
+            };
+            return (route, Some(path.rtt()));
+        }
+    }
+    (Route::Unknown, None)
 }
 
 impl ClockEstimate {
@@ -211,5 +299,62 @@ mod tests {
                 rtt_us: 80
             }
         );
+    }
+
+    #[test]
+    fn clock_filter_ignores_queued_samples() {
+        let mut filter = ClockFilter::new(ClockEstimate {
+            offset_us: 1_000,
+            rtt_us: 2_000,
+        });
+        let est = filter.update(ClockEstimate {
+            offset_us: 1_200,
+            rtt_us: 2_100,
+        });
+        assert_eq!(est.offset_us, 1_100);
+        let est = filter.update(ClockEstimate {
+            offset_us: 90_000,
+            rtt_us: 400_000,
+        });
+        assert_eq!(est.offset_us, 1_100);
+        assert_eq!(est.rtt_us, 400_000);
+    }
+
+    #[test]
+    fn tickets_round_trip_and_reject_garbage() {
+        let id = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let addr = EndpointAddr::new(id).with_ip_addr("192.168.1.9:4000".parse().unwrap());
+        let ticket = encode_ticket(&addr).unwrap();
+        assert!(ticket.starts_with("kinora1-"));
+        assert!(ticket.len() < 160, "{}", ticket.len());
+        assert_eq!(decode_ticket(&ticket).unwrap(), addr);
+        // Chat apps may wrap, pad or upper-case a pasted ticket.
+        let mangled = format!("  {}\n", ticket.to_uppercase().replace("KINORA1", "kinora1"));
+        assert_eq!(decode_ticket(&mangled).unwrap(), addr);
+        let (head, tail) = ticket.split_at(20);
+        assert_eq!(decode_ticket(&format!("{head}-{tail}")).unwrap(), addr);
+
+        for bad in [
+            "",
+            "kinora1-",
+            "kinora1-!!!",
+            "kinora2-abcd",
+            &ticket[..ticket.len() - 3],
+            &format!("{ticket}aa"),
+            &"a".repeat(100_000),
+            &format!("kinora1-{}", "a".repeat(20_000)),
+        ] {
+            assert!(decode_ticket(bad).is_err(), "{bad:.40}");
+        }
+        let mut state = 99_u32;
+        for len in 1..400 {
+            let junk: String = (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    char::from(B32[(state >> 27) as usize])
+                })
+                .collect();
+            let _ = decode_ticket(&format!("kinora1-{junk}"));
+        }
     }
 }

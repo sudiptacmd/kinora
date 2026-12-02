@@ -12,6 +12,7 @@ impl<T: Read + Seek + ?Sized> ReadSeek for T {}
 /// probing; for a remote file (Watch Together) every real seek can mean a network round trip.
 /// Seeks only move a logical cursor here; the inner reader is repositioned right before the next
 /// `read`, and only if its position actually differs.
+#[cfg_attr(not(feature = "ffmpeg"), allow(dead_code))]
 pub(crate) struct SizedReader {
     inner: Box<dyn ReadSeek + Send>,
     size: Option<u64>,
@@ -21,6 +22,7 @@ pub(crate) struct SizedReader {
     inner_pos: u64,
 }
 
+#[cfg_attr(not(feature = "ffmpeg"), allow(dead_code))]
 impl SizedReader {
     pub fn new(mut inner: Box<dyn ReadSeek + Send>, size: Option<u64>) -> Self {
         let start = inner.stream_position().unwrap_or(0);

@@ -72,6 +72,8 @@ icons! {
     Minus => "minus",
     Search => "search",
     Check => "check",
+    Camera => "camera",
+    Loop => "loop",
 }
 
 fn handle(cache: &OnceLock<svg::Handle>, source: &'static [u8]) -> svg::Handle {

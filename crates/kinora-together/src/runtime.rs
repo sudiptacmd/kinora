@@ -6,7 +6,7 @@ use tokio::task::JoinHandle;
 
 use crate::Result;
 
-fn runtime() -> io::Result<&'static Runtime> {
+pub(crate) fn runtime() -> io::Result<&'static Runtime> {
     static RUNTIME: OnceLock<io::Result<Runtime>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
@@ -35,4 +35,11 @@ impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// Block the calling (non-runtime) thread on a future driven by Together's runtime.
+pub(crate) fn block_on<T: Send + 'static>(
+    work: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    runtime()?.block_on(run(work))
 }

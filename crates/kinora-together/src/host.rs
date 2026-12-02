@@ -4,6 +4,7 @@ use std::fs::File;
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use iroh::{Endpoint, EndpointId};
 use kinora_core::{Micros, PlaybackState};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -33,21 +34,30 @@ const RANGE_CHUNK_BYTES: usize = 64 * 1024;
 const SOCIAL_INTERVAL: Duration = Duration::from_millis(50);
 const RANGE_REQUEST_INTERVAL: Duration = Duration::from_micros(7_812);
 const RANGE_BYTES_PER_SEC: u32 = 32 * 1024 * 1024;
+const PING_INTERVAL: Duration = Duration::from_millis(250);
 const BURST_WINDOW: Duration = Duration::from_millis(125);
 
 /// An incoming request to join, with the identity authenticated by iroh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JoinApproval {
+    /// The guest's authenticated public key.
     pub peer: EndpointId,
+    /// Whether the guest streams the file or already has an identical copy.
     pub mode: JoinMode,
 }
 
+/// Something that happened in a hosted session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
+    /// A guest was approved and finished clock calibration.
     Joined(JoinApproval),
+    /// A previously joined guest disconnected.
     Left(EndpointId),
+    /// A guest sent chat or a reaction.
     Social {
+        /// The author.
         peer: EndpointId,
+        /// The validated message.
         message: SocialMessage,
     },
 }
@@ -58,6 +68,7 @@ pub struct HostSession {
     endpoint: Endpoint,
     listening: JoinHandle<()>,
     runtime: Handle,
+    network: NetworkMode,
     file_meta: FileMeta,
     sync: watch::Sender<Option<Sync>>,
     social: broadcast::Sender<(Option<EndpointId>, SocialMessage)>,
@@ -126,6 +137,7 @@ impl HostSession {
             sync: sync.clone(),
             social: social.clone(),
             events: events.clone(),
+            asking: Mutex::new(HashSet::new()),
         });
         if network == NetworkMode::RelayAndDirect {
             // A reachable relay is useful in the initial ticket. Allow LAN hosting
@@ -137,6 +149,7 @@ impl HostSession {
             endpoint,
             listening,
             runtime: Handle::current(),
+            network,
             file_meta,
             sync,
             social,
@@ -147,18 +160,22 @@ impl HostSession {
     /// Encode the endpoint's current addresses into a shareable ticket.
     pub fn ticket(&self) -> Result<String> {
         let mut addr = self.endpoint.addr();
-        for socket in self.endpoint.bound_sockets() {
-            if socket.ip().is_loopback() {
-                addr = addr.with_ip_addr(socket);
+        if self.network == NetworkMode::Loopback {
+            for socket in self.endpoint.bound_sockets() {
+                if socket.ip().is_loopback() {
+                    addr = addr.with_ip_addr(socket);
+                }
             }
         }
         encode_ticket(&addr)
     }
 
+    /// Name, size, duration and fingerprint of the shared file.
     pub fn file_meta(&self) -> &FileMeta {
         &self.file_meta
     }
 
+    /// Subscribe to join, leave and social events that happen after this call.
     pub fn subscribe_events(&self) -> broadcast::Receiver<HostEvent> {
         self.events.subscribe()
     }
@@ -197,6 +214,7 @@ impl HostSession {
         Ok(message)
     }
 
+    /// Send chat or a reaction to every guest.
     pub fn send_social(&self, message: SocialMessage) -> Result<()> {
         message.validate()?;
         let _ = self.social.send((None, message));
@@ -219,6 +237,30 @@ struct HostState<F> {
     sync: watch::Sender<Option<Sync>>,
     social: broadcast::Sender<(Option<EndpointId>, SocialMessage)>,
     events: broadcast::Sender<HostEvent>,
+    /// Peers with an approval prompt on screen; a second request is refused.
+    asking: Mutex<HashSet<EndpointId>>,
+}
+
+/// Releases a peer's approval slot even if the request task is cancelled.
+struct AskGuard<'a>(&'a Mutex<HashSet<EndpointId>>, EndpointId);
+
+impl AskGuard<'_> {
+    fn acquire(set: &Mutex<HashSet<EndpointId>>, peer: EndpointId) -> Option<AskGuard<'_>> {
+        let fresh = set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(peer);
+        fresh.then_some(AskGuard(set, peer))
+    }
+}
+
+impl Drop for AskGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.1);
+    }
 }
 
 async fn accept_guests<F, Fut>(endpoint: Endpoint, shared: Arc<HostState<F>>)
@@ -277,9 +319,13 @@ where
         peer: connection.remote_id(),
         mode,
     };
-    let approved = tokio::select! {
-        _ = connection.closed() => return Ok(()),
-        result = timeout(APPROVAL_TIMEOUT, (shared.approve)(approval)) => result.unwrap_or(false),
+    let approved = match AskGuard::acquire(&shared.asking, approval.peer) {
+        // The same key may have only one prompt open: never stack approval dialogs.
+        None => false,
+        Some(_slot) => tokio::select! {
+            _ = connection.closed() => return Ok(()),
+            result = timeout(APPROVAL_TIMEOUT, (shared.approve)(approval)) => result.unwrap_or(false),
+        },
     };
     if !approved {
         write_control(&mut send, &Message::JoinReject).await?;
@@ -321,14 +367,16 @@ where
 
     let _ = shared.events.send(HostEvent::Joined(approval));
     let (bye, guest_left) = oneshot::channel();
+    let (pongs, pong_rx) = mpsc::channel(4);
     let control = async {
         tokio::try_join!(
             async {
-                read_guest_control(recv, approval.peer, &shared.events, &shared.social).await?;
+                read_guest_control(recv, approval.peer, &shared.events, &shared.social, pongs)
+                    .await?;
                 let _ = bye.send(());
                 Ok(())
             },
-            write_guest_control(send, connection, sync, social, guest_left)
+            write_guest_control(send, connection, sync, social, guest_left, pong_rx)
         )?;
         Ok(())
     };
@@ -352,11 +400,26 @@ async fn read_guest_control(
     peer: EndpointId,
     events: &broadcast::Sender<HostEvent>,
     social: &broadcast::Sender<(Option<EndpointId>, SocialMessage)>,
+    pongs: mpsc::Sender<Message>,
 ) -> Result<()> {
     let mut next_social = Instant::now();
+    let mut next_ping = Instant::now();
     loop {
         let message = match read_frame(&mut recv).await? {
             Message::Bye => return within(IO_TIMEOUT, "guest bye", require_end(&mut recv)).await,
+            Message::Ping { guest_send_us } => {
+                // Periodic clock refresh. Pings are rate limited per guest.
+                sleep_until(next_ping).await;
+                next_ping = Instant::now() + PING_INTERVAL;
+                let host_recv_us = local_time_us();
+                let pong = Message::Pong {
+                    guest_send_us,
+                    host_recv_us,
+                    host_send_us: local_time_us(),
+                };
+                pongs.send(pong).await.map_err(|_| Error::Closed)?;
+                continue;
+            }
             Message::Chat(text) => SocialMessage::Chat(text),
             Message::Reaction(text) => SocialMessage::Reaction(text),
             _ => return Err(ProtocolError::Unexpected("guest control message").into()),
@@ -375,6 +438,7 @@ async fn write_guest_control(
     mut sync: watch::Receiver<Option<Sync>>,
     mut social: broadcast::Receiver<(Option<EndpointId>, SocialMessage)>,
     mut guest_left: oneshot::Receiver<()>,
+    mut pongs: mpsc::Receiver<Message>,
 ) -> Result<()> {
     loop {
         let latest = *sync.borrow_and_update();
@@ -391,6 +455,7 @@ async fn write_guest_control(
                     update.map_err(|_| Error::Closed)?;
                     break;
                 }
+                Some(pong) = pongs.recv() => write_control(&mut send, &pong).await?,
                 message = social.recv() => match message {
                     Ok((author, message)) if author != Some(connection.remote_id()) => {
                         write_control(&mut send, &message.into_wire()).await?;

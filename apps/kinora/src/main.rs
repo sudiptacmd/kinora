@@ -1,17 +1,24 @@
 //! Kinora desktop app.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod abloop;
 mod app;
+mod bg;
+mod capture;
 mod config;
 mod engine;
 mod icons;
 mod photo;
+mod playlist;
 mod poster;
+mod resume;
 mod seek;
 mod speed;
 mod style;
 mod subs;
+mod thumbs;
 mod ui;
+mod urls;
 
 use app::{App, window_settings};
 use config::Config;

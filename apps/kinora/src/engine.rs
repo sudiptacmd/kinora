@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,10 @@ pub trait Engine: std::fmt::Debug {
         None
     }
     fn frames(&self) -> &FrameFeed;
+    /// A network read has stalled (rebuffering).
+    fn buffering(&self) -> bool {
+        false
+    }
     fn poll_events(&mut self, out: &mut Vec<Event>);
     /// Audio delay in microseconds (positive: audio is heard later).
     fn set_audio_delay(&mut self, _us: Micros) {}
@@ -109,6 +114,7 @@ pub struct RealEngine {
     event_tx: Sender<(u64, Event)>,
     frame: FrameFeed,
     subs: SubFeed,
+    buffering: Arc<AtomicBool>,
     session: u64,
     revision: u64,
     local_events: Vec<Event>,
@@ -126,6 +132,7 @@ impl RealEngine {
             event_tx,
             frame: FrameFeed::default(),
             subs: SubFeed::default(),
+            buffering: Arc::new(AtomicBool::new(false)),
             session: 0,
             revision: 0,
             local_events: Vec::new(),
@@ -142,6 +149,7 @@ impl RealEngine {
                 events: self.event_tx.clone(),
                 frame: self.frame.clone(),
                 subs: self.subs.clone(),
+                buffering: Arc::clone(&self.buffering),
                 session_id: 0,
                 revision: 0,
                 session: None,
@@ -244,6 +252,10 @@ impl Engine for RealEngine {
         self.subs.take()
     }
 
+    fn buffering(&self) -> bool {
+        self.buffering.load(Ordering::Relaxed)
+    }
+
     fn poll_events(&mut self, out: &mut Vec<Event>) {
         out.append(&mut self.local_events);
         out.extend(
@@ -261,6 +273,7 @@ struct Worker {
     events: Sender<(u64, Event)>,
     frame: FrameFeed,
     subs: SubFeed,
+    buffering: Arc<AtomicBool>,
     session_id: u64,
     revision: u64,
     session: Option<Session>,
@@ -304,7 +317,14 @@ impl Worker {
         }
     }
 
+    fn set_buffering(&self, buffering: bool) {
+        if self.buffering.swap(buffering, Ordering::Relaxed) != buffering {
+            let _ = self.wake.try_send(());
+        }
+    }
+
     fn reset(&mut self) {
+        self.set_buffering(false);
         self.session = None;
         self.clock.pause();
         self.clock.set(0);
@@ -358,6 +378,10 @@ impl Worker {
             }
             self.seek(0, true);
         }
+        if self.session.as_ref().is_some_and(|s| s.stepped) {
+            // Frame stepping discarded audio; re-seek so sound and picture line up again.
+            self.seek(self.clock.now(), true);
+        }
         let Some(s) = self.session.as_mut() else {
             return;
         };
@@ -388,6 +412,7 @@ impl Worker {
         s.video_eof = !s.pipeline.has_video();
         s.audio_eof = !s.pipeline.has_audio();
         s.audio_deadline = None;
+        s.stepped = false;
         self.emit(Event::Position(to));
         if self.state == PlaybackState::Ended {
             self.set_state(PlaybackState::Paused);
@@ -402,6 +427,10 @@ impl Worker {
                 self.params.set_rate(rate);
                 self.clock.set_rate(self.params.rate());
             }
+            return;
+        }
+        if let Command::FrameStep { forward } = command {
+            self.frame_step(forward);
             return;
         }
         let Some(s) = self.session.as_ref() else {
@@ -426,13 +455,53 @@ impl Worker {
             Command::SelectTrack { kind, id } => self.select_track(kind, id),
             Command::Seek { to, exact } => self.seek(to, exact),
             Command::SeekRelative(delta) => self.seek(self.clock.now().saturating_add(delta), true),
-            Command::FrameStep { forward } => {
-                let position = s.last_video_pts.unwrap_or_else(|| self.clock.now());
-                let delta = if forward { 1 } else { -s.frame_period };
-                self.pause();
-                self.seek(position.saturating_add(delta), true);
-            }
             _ => {}
+        }
+    }
+
+    /// Pauses and moves exactly one frame: forward takes the next decoded frame, backward asks the
+    /// pipeline for the frame before the current one (keyframe seek, decode forward, hold).
+    fn frame_step(&mut self, forward: bool) {
+        if !self.session.as_ref().is_some_and(|s| s.pipeline.has_video()) {
+            return;
+        }
+        self.pause();
+        let clock_now = self.clock.now();
+        let Some(s) = self.session.as_mut() else { return };
+        if forward {
+            match s.step_forward() {
+                Ok(Some(frame)) => {
+                    self.clock.set(frame.pts);
+                    self.emit(Event::Position(frame.pts));
+                    self.frame.publish(self.session_id, self.revision, frame);
+                    let _ = self.wake.try_send(());
+                }
+                Ok(None) => {}
+                Err(error) => self.fail(error),
+            }
+        } else {
+            let current = s.last_video_pts.unwrap_or(clock_now);
+            if current <= 0 {
+                return;
+            }
+            let target = (current - s.frame_period).max(0);
+            s.pipeline.step_back_from(current);
+            if let Some(audio) = &mut s.audio {
+                audio.output.flush();
+                audio.reset();
+            }
+            s.preview = true;
+            s.early_frame = None;
+            s.last_video_end = target;
+            s.last_video_pts = None;
+            s.silent_audio_end = target;
+            s.video_eof = false;
+            s.audio_eof = !s.pipeline.has_audio();
+            s.audio_deadline = None;
+            s.snap_clock = true;
+            s.stepped = true;
+            self.clock.set(target);
+            self.emit(Event::Position(target));
         }
     }
 
@@ -449,6 +518,8 @@ impl Worker {
             frame,
             ended,
             warning,
+            buffering,
+            snap,
         } = match update {
             Ok(update) => update,
             Err(error) => {
@@ -456,8 +527,11 @@ impl Worker {
                 return;
             }
         };
+        if let Some(buffering) = buffering {
+            self.set_buffering(buffering);
+        }
         if let Some(frame) = frame {
-            if !playing && frame.pts > now {
+            if !playing && (frame.pts > now || snap) {
                 // Exact seek can land between video timestamps. Anchor the paused preview
                 // to the first frame the decoder can deliver at or after the requested time.
                 self.clock.set(frame.pts);
@@ -495,12 +569,19 @@ struct Session {
     last_video_pts: Option<Micros>,
     silent_audio_end: Micros,
     frame_period: Micros,
+    /// After a frame step back: anchor the clock to the next frame shown.
+    snap_clock: bool,
+    /// Frame stepping dropped audio; resync with a seek before playing on.
+    stepped: bool,
 }
 
 struct SessionUpdate {
     frame: Option<VideoFrame>,
     ended: bool,
     warning: Option<String>,
+    /// `Some(true)` when a network read stalled, `Some(false)` when data flows again.
+    buffering: Option<bool>,
+    snap: bool,
 }
 
 impl Session {
@@ -581,6 +662,8 @@ impl Session {
                 last_video_pts: None,
                 silent_audio_end: 0,
                 frame_period,
+                snap_clock: false,
+                stepped: false,
             },
             info,
             warning,
@@ -589,9 +672,11 @@ impl Session {
 
     fn update(&mut self, now: Micros, playing: bool) -> Result<SessionUpdate, String> {
         let serial = self.pipeline.serial();
+        let mut buffering = None;
         for event in self.pipeline.events().try_iter() {
             match event {
                 PipelineEvent::Error(error) => return Err(error),
+                PipelineEvent::Buffering(percent) => buffering = Some(percent < 100),
                 PipelineEvent::VideoEnded { serial: s } if s == serial => self.video_eof = true,
                 PipelineEvent::AudioEnded { serial: s } if s == serial => self.audio_eof = true,
                 _ => {}
@@ -674,11 +759,44 @@ impl Session {
             && self
                 .audio_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline);
+        let snap = due.is_some() && std::mem::take(&mut self.snap_clock);
         Ok(SessionUpdate {
             frame: due,
             ended,
             warning,
+            buffering,
+            snap,
         })
+    }
+
+    /// The next frame after the one on screen, waiting up to 2 s. Audio is drained meanwhile so a
+    /// full audio queue cannot starve the demuxer while paused.
+    fn step_forward(&mut self) -> Result<Option<VideoFrame>, String> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut next = self.early_frame.take();
+        while next.is_none() && !self.video_eof && Instant::now() < deadline {
+            while self.pipeline.recv_audio_timeout(Duration::ZERO).is_some() {}
+            let serial = self.pipeline.serial();
+            for event in self.pipeline.events().try_iter() {
+                match event {
+                    PipelineEvent::Error(error) => return Err(error),
+                    PipelineEvent::VideoEnded { serial: s } if s == serial => self.video_eof = true,
+                    PipelineEvent::AudioEnded { serial: s } if s == serial => self.audio_eof = true,
+                    _ => {}
+                }
+            }
+            next = self
+                .pipeline
+                .recv_video_timeout(Duration::from_millis(20))
+                .filter(|frame| self.last_video_pts.is_none_or(|last| frame.pts > last));
+        }
+        if let Some(frame) = &next {
+            self.last_video_end = frame.pts.saturating_add(self.frame_period);
+            self.last_video_pts = Some(frame.pts);
+            self.preview = false;
+            self.stepped = true;
+        }
+        Ok(next)
     }
 }
 

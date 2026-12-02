@@ -3639,10 +3639,13 @@ dependencies = [
 name = "kinora-together"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "blake3",
  "bytes",
+ "crossbeam-channel",
  "iroh",
  "kinora-core",
+ "kinora-media",
  "postcard",
  "serde",
  "thiserror 2.0.21",
