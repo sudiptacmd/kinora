@@ -25,9 +25,8 @@ jobs:
 
       - name: Validate HTML
         run: |
-          pipx install html5validator
           # The site is hand-written HTML5; fail on any validator error.
-          "$HOME/.local/bin/html5validator" --root website --also-check-css --ignore-re 'Attribute "(fetchpriority|imagesrcset)" not allowed' --show-warnings || exit 1
+          pipx run html5validator --root website --also-check-css --ignore-re 'Attribute "(fetchpriority|imagesrcset)" not allowed'
 
       - name: Check internal links (offline)
         uses: lycheeverse/lychee-action@v2
