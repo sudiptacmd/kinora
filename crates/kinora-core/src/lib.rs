@@ -156,7 +156,11 @@ pub struct SharedAudioParams {
     volume_bits: AtomicU32,
     muted: AtomicBool,
     rate_bits: AtomicI64,
+    audio_delay_us: AtomicI64,
 }
+
+/// Largest audio delay magnitude accepted by [`SharedAudioParams::set_audio_delay_us`].
+pub const MAX_AUDIO_DELAY_US: Micros = 10_000_000;
 
 impl Default for SharedAudioParams {
     fn default() -> Self {
@@ -164,6 +168,7 @@ impl Default for SharedAudioParams {
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             muted: AtomicBool::new(false),
             rate_bits: AtomicI64::new(1.0f64.to_bits() as i64),
+            audio_delay_us: AtomicI64::new(0),
         }
     }
 }
@@ -189,5 +194,14 @@ impl SharedAudioParams {
     }
     pub fn set_rate(&self, r: f64) {
         self.rate_bits.store(r.clamp(0.25, 4.0).to_bits() as i64, Ordering::Relaxed);
+    }
+    /// Audio delay in media microseconds, `-10 s..=+10 s`. Positive = audio is heard later than
+    /// the video (the master clock runs ahead of the audio by this much). Live-adjustable.
+    pub fn audio_delay_us(&self) -> Micros {
+        self.audio_delay_us.load(Ordering::Relaxed)
+    }
+    pub fn set_audio_delay_us(&self, us: Micros) {
+        self.audio_delay_us
+            .store(us.clamp(-MAX_AUDIO_DELAY_US, MAX_AUDIO_DELAY_US), Ordering::Relaxed);
     }
 }

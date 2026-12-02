@@ -3542,6 +3542,7 @@ name = "kinora-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "criterion",
  "kinora-core",
  "ringbuf",
  "rubato",
