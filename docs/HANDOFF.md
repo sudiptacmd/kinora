@@ -78,6 +78,11 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Project-site limitation: robots.txt under /kinora/ is not read by crawlers (only domain root is); submit the sitemap
   in Google Search Console / Bing Webmaster Tools instead, or move to a custom domain.
 - Community files added: CODE_OF_CONDUCT, issue forms, PR template, dependabot.
+- Repo is PUBLIC; Pages live; topics/homepage/Discussions/private vulnerability reporting enabled.
+- Releases: Actions → "Cut release" (`cut-release.yml` + `.github/scripts/cut-release.sh`) bumps
+  `[workspace.package] version`, dates CHANGELOG, commits + tags vX.Y.Z as github-actions[bot], then calls
+  `release.yml` (now also `workflow_call`/`workflow_dispatch` with `tag`) → draft release. Dry run of 1.0.0 passed;
+  a real run has not been done. Branch protection on main would block the bot push. See docs/RELEASING.md.
 
 ## 3. Decisions locked with the product owner
 - Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
