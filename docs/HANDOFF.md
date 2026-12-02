@@ -59,7 +59,12 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   CHANGELOG, SECURITY, CONTRIBUTING, THIRD_PARTY_NOTICES, docs/RELEASING.md, version 1.0.0 (not tagged).
   Sandbox fix: loader access() probes now get ENOSYS instead of killing the worker (verified with LD_LIBRARY_PATH).
   Main: 327 tests pass, clippy clean. Together guest streams decode in-process (not sandboxed) — follow-up.
-- In flight: branch `perf` (worktree `.claude/worktrees/perf`, brief `docs/PERF.md`), Codex resumes from WIP commit.
+- Merged 2026-12-03: performance pass (warm spare decoder, 0% CPU paused, lower 4K RSS, trimmed deps; see
+  docs/PERF.md), native GPU backend preference (cold start ~450 → ~170 ms on Intel UHD 620/Vulkan), Together guest
+  streams now decoded inside the sandbox (`SandboxedSource::open_reader`, wire v3). Main: 330 tests pass, clippy
+  -D warnings clean, fmt clean, cargo-deny ok, decoder_worker harness ok. Nothing pushed; v1.0.0 not tagged.
+- Known gaps vs PRD targets: cold start ~170 ms (target 150), home RSS 86 MB app (+39 MB spare decoder; target 60),
+  24 MP JPEG fit decode ~123 ms (target 80). Windows/macOS sandbox + packaging untested on real machines.
 - Before tagging v1.0.0: push + green CI on GitHub, Windows/macOS package runs, live OpenSubtitles/SubDL test,
   real-network Together test.
 
@@ -102,6 +107,8 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 5. Verify the decoder policy and playback on native Windows and macOS, then merge the decoder sandbox branch.
 
 ## 7. Session log
+- 2026-12-02/03 — Release push orchestrated by Claude Opus with Sonnet agents + Codex: waves 1–2, photos,
+  sandbox, Together UI, perf, packaging/docs merged (see §2b). Main green on Linux.
 - 2026-12-02 — Research, PRD, architecture; all crates built via Sonnet + Codex agents; MSVC/LLVM/FFmpeg set up;
   design rounds 1–3 (Manrope, custom icons, HTML comps); M0 integrated and verified; first commit pushed.
 - 2026-12-02 (later) — Round-3 restyle implemented by Codex (stopped at its usage limit before final report);
