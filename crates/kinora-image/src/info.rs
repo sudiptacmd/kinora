@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::decode::{decode_jpeg, probe_dimensions, read_file, read_prefix};
 use crate::error::{Error, Result};
-use crate::format::{ImageFormat, sniff};
+use crate::format::{ImageFormat, sniff, sniff_refined};
 use crate::image::{Image, Orientation};
 use crate::meta::{ExifBlock, ExifSummary};
 
@@ -52,7 +52,7 @@ pub fn image_info(path: impl AsRef<Path>) -> Result<ImageInfo> {
 
 fn info_from_bytes(data: &[u8], file_size: u64) -> Result<ImageInfo> {
     crate::decode::guard(|| {
-        let format = sniff(data).ok_or(Error::UnsupportedFormat)?;
+        let format = sniff_refined(data).ok_or(Error::UnsupportedFormat)?;
         if !format.is_enabled() {
             return Err(Error::FormatDisabled(format));
         }
@@ -133,6 +133,19 @@ pub fn quick_preview_bytes(head: &[u8]) -> Option<Image> {
         Ok(block.orientation().apply(img))
     })
     .ok()
+}
+
+/// Small preview for filmstrips: the embedded EXIF thumbnail when the file has one (a few
+/// milliseconds regardless of resolution), otherwise a downscaled full decode. Oriented, never
+/// larger than `max`.
+pub fn thumbnail(path: impl AsRef<Path>, max: (u32, u32)) -> Result<Image> {
+    let path = path.as_ref();
+    if let Some(p) = quick_preview(path)
+        && p.width.max(p.height) >= 120
+    {
+        return crate::decode::resize_fit(p, max, false);
+    }
+    crate::decode::decode(path, &crate::DecodeOptions { max_size: Some(max), ..Default::default() })
 }
 
 #[cfg(test)]

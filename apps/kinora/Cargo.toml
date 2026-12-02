@@ -23,7 +23,9 @@ mimalloc = { workspace = true, optional = true }
 serde.workspace = true
 toml.workspace = true
 rfd.workspace = true
+trash.workspace = true
 async-channel = "2"
+bytes = "1"
 blake3.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

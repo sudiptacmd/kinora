@@ -37,6 +37,30 @@ pub struct CacheConfig {
     pub threads: usize,
 }
 
+impl CacheConfig {
+    /// Budget for decoded pixels: an eighth of the RAM currently available, clamped to
+    /// 96..=512 MiB (256 MiB when the amount of free memory cannot be determined).
+    pub fn auto() -> Self {
+        let max_bytes = available_memory_bytes()
+            .map_or(256 << 20, |avail| usize::try_from(avail / 8).unwrap_or(usize::MAX).clamp(96 << 20, 512 << 20));
+        Self { max_bytes, ..Self::default() }
+    }
+}
+
+/// Free RAM in bytes (`MemAvailable` on Linux); `None` where there is no cheap safe query.
+pub fn available_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kib: u64 = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()?;
+        kib.checked_mul(1024)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 impl Default for CacheConfig {
     fn default() -> Self {
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);

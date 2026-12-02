@@ -32,6 +32,7 @@ iced = "0.14"
 iroh = "1.5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
 rfd = "0.18"
+trash = "5"
 mimalloc = "0.1"
 ffmpeg-next = "9"
 kinora-image = { path = "crates/kinora-image" }

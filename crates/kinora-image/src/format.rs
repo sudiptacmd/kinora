@@ -25,8 +25,10 @@ pub enum ImageFormat {
     JpegXl,
     /// AVIF (decoder behind the `avif` cargo feature).
     Avif,
-    /// HEIC/HEIF (decoder behind the `heic` cargo feature; not implemented yet).
+    /// HEIC/HEIF: only the embedded EXIF JPEG thumbnail is shown (no HEVC decoder).
     Heic,
+    /// Camera RAW (DNG, NEF, ARW, CR2, CR3, ORF, RAF): the largest embedded JPEG preview is shown.
+    Raw,
 }
 
 impl ImageFormat {
@@ -44,6 +46,7 @@ impl ImageFormat {
             Self::JpegXl => "image/jxl",
             Self::Avif => "image/avif",
             Self::Heic => "image/heic",
+            Self::Raw => "image/x-raw",
         }
     }
 
@@ -51,8 +54,9 @@ impl ImageFormat {
     pub fn is_enabled(self) -> bool {
         match self {
             Self::Avif => cfg!(feature = "avif"),
-            Self::Heic => false,
             Self::Jpeg
+            | Self::Heic
+            | Self::Raw
             | Self::Png
             | Self::Gif
             | Self::WebP
@@ -82,6 +86,15 @@ impl ImageFormat {
     }
 }
 
+/// Like [`sniff`] but also tells camera RAW apart from plain TIFF, which needs the IFDs (so pass
+/// the whole file, or at least the head containing IFD0).
+pub fn sniff_refined(b: &[u8]) -> Option<ImageFormat> {
+    match sniff(b)? {
+        ImageFormat::Tiff if crate::raw::is_raw_tiff(b) => Some(ImageFormat::Raw),
+        f => Some(f),
+    }
+}
+
 /// Identify an image format from its leading bytes. Never trusts file extensions.
 pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
     if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -99,8 +112,14 @@ pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
     if b.starts_with(b"qoif") {
         return Some(ImageFormat::Qoi);
     }
+    if b.starts_with(b"FUJIFILMCCD-RAW") || (b.starts_with(&[0x49, 0x49, 0x2A, 0x00]) && b.get(8..10) == Some(b"CR")) {
+        return Some(ImageFormat::Raw); // Fujifilm RAF, Canon CR2
+    }
     if b.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || b.starts_with(&[0x4D, 0x4D, 0x00, 0x2A]) {
         return Some(ImageFormat::Tiff);
+    }
+    if b.starts_with(b"IIRO") || b.starts_with(b"IIRS") || b.starts_with(b"IIU\0") {
+        return Some(ImageFormat::Raw); // Olympus ORF, Panasonic RW2
     }
     if b.starts_with(&[0, 0, 1, 0]) && b.len() >= 6 && (b[4] != 0 || b[5] != 0) {
         return Some(ImageFormat::Ico);
@@ -131,6 +150,7 @@ fn sniff_heif_family(b: &[u8]) -> Option<ImageFormat> {
     for brand in std::iter::once(major).chain(compat) {
         match brand {
             b"avif" | b"avis" => return Some(ImageFormat::Avif),
+            b"crx " => return Some(ImageFormat::Raw),
             b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1" => heic = true,
             _ => {}
         }
@@ -149,7 +169,7 @@ pub enum MediaKind {
 
 const PHOTO_EXT: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "avif", "jxl", "bmp", "tif", "tiff", "ico", "qoi",
-    "heic", "heif",
+    "heic", "heif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "rw2", "raf", "pef", "srw",
 ];
 const VIDEO_EXT: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "3gp", "ogv", "vob",

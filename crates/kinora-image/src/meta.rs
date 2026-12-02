@@ -24,6 +24,9 @@ pub struct ExifSummary {
     pub date: Option<String>,
     /// Whether GPS coordinates are present (the coordinates themselves are never exposed here).
     pub has_gps: bool,
+    /// GPS latitude/longitude in decimal degrees. Private by default: UIs must not show this
+    /// unless the user explicitly reveals it, and it must never be logged.
+    pub gps: Option<(f64, f64)>,
     /// Stored orientation.
     pub orientation: Orientation,
 }
@@ -39,6 +42,19 @@ impl ExifBlock {
         let tiff = find_tiff(format, data)?;
         let exif = exif::Reader::new().read_raw(tiff.to_vec()).ok()?;
         Some(Self { exif })
+    }
+
+    /// Parse a bare TIFF-structured EXIF block (RAW containers, HEIF Exif items).
+    pub(crate) fn from_tiff(tiff: &[u8]) -> Option<Self> {
+        Some(Self { exif: exif::Reader::new().read_raw(tiff.to_vec()).ok()? })
+    }
+
+    /// Byte range of the IFD1 JPEG thumbnail inside the TIFF buffer.
+    pub(crate) fn thumbnail_range(&self) -> Option<(usize, usize)> {
+        let off = self.exif.get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?.value.get_uint(0)? as usize;
+        let len =
+            self.exif.get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)?.value.get_uint(0)? as usize;
+        Some((off, off.checked_add(len)?))
     }
 
     pub(crate) fn orientation(&self) -> Orientation {
@@ -105,8 +121,35 @@ impl ExifBlock {
             date: ascii(Tag::DateTimeOriginal).or_else(|| ascii(Tag::DateTime)),
             has_gps: self.exif.get_field(Tag::GPSLatitude, In::PRIMARY).is_some()
                 || self.exif.get_field(Tag::GPSLongitude, In::PRIMARY).is_some(),
+            gps: self.gps(),
             orientation: self.orientation(),
         }
+    }
+
+    fn gps(&self) -> Option<(f64, f64)> {
+        let dms = |tag: Tag| -> Option<f64> {
+            match &self.exif.get_field(tag, In::PRIMARY)?.value {
+                Value::Rational(v) if v.len() >= 3 && v.iter().take(3).all(|r| r.denom != 0) => {
+                    Some(v[0].to_f64() + v[1].to_f64() / 60.0 + v[2].to_f64() / 3600.0)
+                }
+                _ => None,
+            }
+        };
+        let reference = |tag: Tag| -> Option<u8> {
+            match &self.exif.get_field(tag, In::PRIMARY)?.value {
+                Value::Ascii(v) => v.first()?.first().copied(),
+                _ => None,
+            }
+        };
+        let mut lat = dms(Tag::GPSLatitude)?;
+        let mut lon = dms(Tag::GPSLongitude)?;
+        if reference(Tag::GPSLatitudeRef) == Some(b'S') {
+            lat = -lat;
+        }
+        if reference(Tag::GPSLongitudeRef) == Some(b'W') {
+            lon = -lon;
+        }
+        (lat.abs() <= 90.0 && lon.abs() <= 180.0).then_some((lat, lon))
     }
 }
 
@@ -124,6 +167,7 @@ fn find_tiff(format: ImageFormat, data: &[u8]) -> Option<&[u8]> {
         ImageFormat::Tiff => Some(data),
         ImageFormat::Png => png_exif(data),
         ImageFormat::WebP => webp_exif(data),
+        ImageFormat::Raw | ImageFormat::Heic => crate::raw::exif_tiff(format, data),
         _ => None,
     }
 }
@@ -169,6 +213,14 @@ pub(crate) fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     jpeg_segments(data, |m, p| {
         let is_sof = matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC);
         (is_sof && p.len() >= 5)
+            .then(|| (u32::from(u16::from_be_bytes([p[3], p[4]])), u32::from(u16::from_be_bytes([p[1], p[2]]))))
+    })
+}
+
+/// Like [`jpeg_dimensions`] but only for frames our decoder handles (baseline, extended, progressive).
+pub(crate) fn jpeg_dimensions_checked(data: &[u8]) -> Option<(u32, u32)> {
+    jpeg_segments(data, |m, p| {
+        (matches!(m, 0xC0..=0xC2) && p.len() >= 5)
             .then(|| (u32::from(u16::from_be_bytes([p[3], p[4]])), u32::from(u16::from_be_bytes([p[1], p[2]]))))
     })
 }

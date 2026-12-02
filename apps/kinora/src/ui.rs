@@ -105,6 +105,7 @@ impl App {
             );
         }
         layers = self.extra_layers(t, layers);
+        layers = self.photo_layers(t, layers);
         layers.into()
     }
 

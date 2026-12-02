@@ -49,6 +49,8 @@ pub struct Config {
     pub bicubic: bool,
     pub window: Option<Geometry>,
     pub mini: Option<Geometry>,
+    /// Seconds each photo is shown in the slideshow.
+    pub photo_slideshow_secs: u32,
 }
 
 impl Default for Config {
@@ -64,6 +66,7 @@ impl Default for Config {
             bicubic: true,
             window: None,
             mini: None,
+            photo_slideshow_secs: 3,
         }
     }
 }
