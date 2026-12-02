@@ -6,11 +6,15 @@ Packaging lives in `packaging/`; the workflow is `.github/workflows/release.yml`
 One click (`.github/workflows/cut-release.yml`):
 1. Put the release notes under `## [Unreleased]` in `CHANGELOG.md` on `main`.
 2. GitHub: **Actions -> Cut release -> Run workflow**, enter the version (`1.0.0`, `1.1.0-rc.1`; no leading `v`).
-   Tick *dry run* first if you only want to see the diff.
+   Tick *dry run* first if you only want to see the diff; tick *draft* if you want to review the release before it
+   goes public.
 3. The workflow bumps `[workspace.package] version`, refreshes `Cargo.lock`, dates the changelog section, commits
    "Release vX.Y.Z" to `main`, pushes the annotated tag and calls `release.yml`, which builds Linux, Windows and macOS
-   packages, writes `SHA256SUMS`, attests build provenance and creates a **draft** GitHub release.
-4. Review the draft release and click **Publish**.
+   packages, writes `SHA256SUMS`, attests build provenance and **publishes** the GitHub release with the installers
+   attached (pre-release versions such as `1.1.0-rc.1` are marked pre-release and never become "latest").
+4. The website's Download button reads the latest published release from the GitHub API and links each visitor's
+   OS straight to its installer, so nothing on the site needs editing. (Draft releases are invisible to it until
+   you click **Publish**.)
 
 Local alternative (if you prefer to tag yourself): run `.github/scripts/cut-release.sh X.Y.Z` (or edit `Cargo.toml`
 and `CHANGELOG.md` by hand and run `cargo update -w`), commit, then `git tag -a vX.Y.Z -m "Kinora vX.Y.Z" &&

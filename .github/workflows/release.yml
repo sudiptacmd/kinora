@@ -1,19 +1,31 @@
 name: Release
 
-# Pushing a tag such as v1.0.0 builds Linux, Windows and macOS packages and opens a DRAFT release.
-# Nothing is published until a maintainer reviews the draft and clicks "Publish".
+# Pushing a tag such as v1.0.0 builds Linux, Windows and macOS packages and PUBLISHES a GitHub release with the
+# installers attached (versions with a pre-release suffix, e.g. 1.1.0-rc.1, are marked pre-release and don't become
+# "latest"). The website's download button picks the newest published release automatically. Pass draft: true
+# (Cut release / manual run) to review before publishing.
 # It also runs from the "Cut release" workflow (workflow_call) or by hand (workflow_dispatch) with a tag name.
 on:
   push:
     tags: ["v*"]
   workflow_call:
     inputs:
+      draft:
+        description: "Create the release as a draft instead of publishing it"
+        required: false
+        type: boolean
+        default: false
       tag:
         description: "Existing tag to build, e.g. v1.0.0"
         required: true
         type: string
   workflow_dispatch:
     inputs:
+      draft:
+        description: "Create the release as a draft instead of publishing it"
+        required: false
+        type: boolean
+        default: false
       tag:
         description: "Existing tag to build, e.g. v1.0.0"
         required: true
@@ -36,6 +48,9 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
 
       - name: Check the tag matches the crate version
         run: |
@@ -86,6 +101,9 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
 
       - name: Windows FFmpeg 9.1 (BtbN LGPL shared)
         shell: pwsh
@@ -132,11 +150,27 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Cache the FFmpeg build
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          # Bump the suffix when the configure flags below change.
+          key: ffmpeg-n9.1-lgpl-macos-arm64-v1
 
       - name: Build an LGPL-only FFmpeg 9.1 from source
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          FF_CACHED: ${{ steps.ffcache.outputs.cache-hit }}
         run: |
           brew install llvm pkg-config librsvg
-          mkdir -p third_party && cd third_party
+          if [ "$FF_CACHED" != true ]; then
+          rm -rf third_party && mkdir -p third_party && cd third_party
           curl -fsSL -o ffmpeg-src.tar.gz https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz
           mkdir src && tar -xzf ffmpeg-src.tar.gz --strip-components=1 -C src
           cd src
@@ -146,13 +180,15 @@ jobs:
             --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox
           make -j"$(sysctl -n hw.ncpu)"
           make install
-          cd ../..
+          cp COPYING.LGPLv2.1 ../ffmpeg/
+          cd .. && rm -rf src
+          cd ..
+          fi
           mkdir -p target/dist
           { echo "FFmpeg n9.1 built from upstream source by the release workflow"; \
             echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox"; \
             echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz"; } > target/dist/FFMPEG-BUILD-INFO-macos.txt
           cp third_party/ffmpeg-src.tar.gz target/dist/ffmpeg-source-n9.1.tar.gz
-          cp third_party/src/COPYING.LGPLv2.1 third_party/ffmpeg/
           echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "FFMPEG_BUILD_INFO=$PWD/target/dist/FFMPEG-BUILD-INFO-macos.txt" >> "$GITHUB_ENV"
@@ -171,7 +207,7 @@ jobs:
     needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
-      contents: write      # create the draft release
+      contents: write      # create the release
       id-token: write      # sigstore signing for the attestation
       attestations: write  # store the attestation
     steps:
@@ -195,10 +231,11 @@ jobs:
         with:
           subject-path: dist/*
 
-      - name: Create draft release
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ env.RELEASE_TAG }}
+          DRAFT: ${{ inputs.draft && 'true' || 'false' }}
         run: |
           version="${TAG#v}"
           awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
@@ -209,4 +246,7 @@ jobs:
           The macOS build is ad-hoc signed (not notarized): right-click the app and choose Open the first time.
           FFmpeg source for the bundled LGPL libraries is attached as `ffmpeg-source-*.tar.gz`.
           NOTES
-          gh release create "$TAG" --draft --verify-tag --title "Kinora $version" --notes-file notes.md dist/*
+          flags=(--verify-tag --title "Kinora $version" --notes-file notes.md)
+          if [ "$DRAFT" = true ]; then flags+=(--draft); fi
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease --latest=false); else flags+=(--latest); fi
+          gh release create "$TAG" "${flags[@]}" dist/*

@@ -1,7 +1,7 @@
 name: Cut release
 
 # One-click release: bumps the version, dates the CHANGELOG, commits, tags vX.Y.Z and then calls the
-# Release workflow, which builds all platforms and opens a DRAFT GitHub release for review.
+# Release workflow, which builds all platforms and publishes the GitHub release with the installers attached.
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +9,11 @@ on:
         description: "Version to release, e.g. 1.0.0 or 1.1.0-rc.1 (no leading v)"
         required: true
         type: string
+      draft:
+        description: "Create the GitHub release as a draft (review, then Publish by hand)"
+        required: false
+        type: boolean
+        default: false
       dry_run:
         description: "Show the changes without committing, tagging or building"
         required: false
@@ -87,7 +92,8 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.tag.outputs.tag }}
+      draft: ${{ inputs.draft }}
     permissions:
-      contents: write      # draft release
+      contents: write      # create the release
       id-token: write      # sigstore signing for the attestation
       attestations: write  # store the attestation

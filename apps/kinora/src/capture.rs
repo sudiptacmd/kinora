@@ -135,6 +135,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // XDG paths are Unix paths; "/data/pics" is not absolute on Windows.
     fn user_dirs_parsing() {
         let home = Path::new("/home/u");
         let text = "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\n";
