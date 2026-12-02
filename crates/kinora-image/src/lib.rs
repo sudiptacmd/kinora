@@ -23,16 +23,17 @@ mod image;
 mod info;
 mod limits;
 mod meta;
+mod raw;
 #[doc(hidden)]
 pub mod synth;
 
 pub use anim::{AnimFrame, Animation};
-pub use cache::{CacheConfig, CacheKey, CacheStats, Completed, DecodeFn, LruBytes, PhotoCache};
+pub use cache::{CacheConfig, available_memory_bytes, CacheKey, CacheStats, Completed, DecodeFn, LruBytes, PhotoCache};
 pub use decode::{DecodeOptions, decode, decode_bytes, fit_within};
 pub use error::{Error, Result};
 pub use folder::{MediaEntry, list_media, list_photos, natural_cmp, natural_cmp_path};
-pub use format::{ImageFormat, MediaKind, media_kind, sniff};
+pub use format::{ImageFormat, MediaKind, media_kind, sniff, sniff_refined};
 pub use image::{Image, Orientation};
-pub use info::{ImageInfo, image_info, is_animated, quick_preview, quick_preview_bytes};
+pub use info::{ImageInfo, image_info, is_animated, quick_preview, quick_preview_bytes, thumbnail};
 pub use limits::{MAX_ALLOC_BYTES, MAX_DIMENSION, MAX_FILE_BYTES, MAX_PIXELS, check_dimensions};
 pub use meta::ExifSummary;

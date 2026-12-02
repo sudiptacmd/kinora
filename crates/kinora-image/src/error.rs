@@ -14,6 +14,12 @@ pub enum Error {
     /// The format is recognised but its decoder is not compiled in (see cargo features).
     #[error("{0:?} decoding is not enabled in this build")]
     FormatDisabled(ImageFormat),
+    /// RAW/HEIC container without an embedded JPEG preview we can show.
+    #[error("this {} has no embedded preview, and full decoding of this format isn't supported yet", match .0 {
+        ImageFormat::Heic => "HEIC image",
+        _ => "RAW photo",
+    })]
+    NoPreview(ImageFormat),
     /// Dimensions are zero, absurd, or exceed the pixel budget (decompression-bomb guard).
     #[error("image dimensions {width}x{height} rejected by safety limits")]
     TooLarge {

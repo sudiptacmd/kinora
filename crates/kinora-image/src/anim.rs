@@ -131,7 +131,11 @@ impl Iterator for Animation {
                 }) {
                     Ok(Some(f)) => f,
                     Ok(None) => return None,
-                    Err(e) => return Some(Err(e)),
+                    Err(e) => {
+                        // A broken stream would otherwise yield the same error forever.
+                        self.source = Source::Single(None);
+                        return Some(Err(e));
+                    }
                 };
                 let (num, den) = frame.delay().numer_denom_ms();
                 let mut ms = u64::from(num).checked_div(u64::from(den)).unwrap_or(100);

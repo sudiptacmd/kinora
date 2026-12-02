@@ -49,6 +49,8 @@ pub struct Config {
     pub bicubic: bool,
     pub window: Option<Geometry>,
     pub mini: Option<Geometry>,
+    /// Seconds each photo is shown in the slideshow.
+    pub photo_slideshow_secs: u32,
     /// Preferred subtitle languages, comma separated (`en, es`). Empty: system language, then English.
     pub subtitle_languages: String,
     /// Preferred audio languages, comma separated. Empty keeps the file's default track.
@@ -85,6 +87,7 @@ impl Default for Config {
             bicubic: true,
             window: None,
             mini: None,
+            photo_slideshow_secs: 3,
             subtitle_languages: String::new(),
             audio_languages: String::new(),
             subtitle_size: 1.0,

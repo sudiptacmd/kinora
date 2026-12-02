@@ -1,27 +1,24 @@
 //! Application state, messages, update logic and subscriptions.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::futures::StreamExt;
 use iced::{Point, Size, Subscription, Task, event, window};
-use iced::widget::image::Handle;
 use kinora_core::{Command, Event as CoreEvent, MediaInfo, Micros, PlaybackState, VideoFrame};
-use kinora_image::{ImageInfo, MediaKind, PhotoCache, image_info, list_photos, media_kind, natural_cmp_path};
+use kinora_image::{MediaKind, media_kind};
 use kinora_theme::{Catalog, Layout, TitleBar};
 
 use crate::config::{self, Config, Geometry, Recent};
 use crate::engine::{Engine, RealEngine, Wake};
-use crate::photo::PhotoTransform;
+use crate::photo::PhotoState;
 use crate::style::Tokens;
 
 mod extra;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
 
-const PHOTO_DECODE_SIZE: Option<(u32, u32)> = Some((4096, 4096));
-const THUMB_SIZE: Option<(u32, u32)> = Some((224, 150));
 const FONT_FACES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Manrope-Medium.ttf"),
     include_bytes!("../assets/fonts/Manrope-SemiBold.ttf"),
@@ -61,15 +58,7 @@ pub enum Message {
     WindowId(Option<window::Id>),
     Frame(Instant),
     MediaReady,
-    PhotoFolder(PathBuf, Vec<PathBuf>),
-    PhotoInfo(PathBuf, Box<Option<ImageInfo>>),
-    PhotoSelect(usize),
-    PhotoScroll { first: usize, count: usize },
-    PhotoZoom(f32),
-    PhotoFit,
-    PhotoRotate,
-    PhotoInfoToggle,
-    PhotoSlideshow,
+    Photo(crate::photo::Msg),
     FontLoaded(bool),
     Tick(Instant),
     Key(Key, Modifiers),
@@ -170,20 +159,10 @@ pub struct App {
     pub pending_resume: Option<Micros>,
     events: Vec<CoreEvent>,
     wake: Wake,
-    wake_tx: async_channel::Sender<()>,
+    pub(crate) wake_tx: async_channel::Sender<()>,
     started: Instant,
     first_window_frame: bool,
-    photo_cache: Option<PhotoCache>,
-    pub photo: Option<Handle>,
-    pub photo_info: Option<ImageInfo>,
-    pub photo_pixels: (u32, u32),
-    pub photo_transform: PhotoTransform,
-    pub photo_info_open: bool,
-    pub photo_thumbs: Vec<Option<Handle>>,
-    photo_strip: (usize, usize),
-    slideshow_at: Option<Instant>,
-    pub photo_paths: Vec<PathBuf>,
-    pub photo_index: usize,
+    pub ph: PhotoState,
 
     pub recents: Vec<Recent>,
     pub queue: Vec<PathBuf>,
@@ -334,17 +313,7 @@ impl App {
             wake_tx,
             started,
             first_window_frame: true,
-            photo_cache: None,
-            photo: None,
-            photo_info: None,
-            photo_pixels: (0, 0),
-            photo_transform: PhotoTransform::default(),
-            photo_info_open: false,
-            photo_thumbs: Vec::new(),
-            photo_strip: (0, 10),
-            slideshow_at: None,
-            photo_paths: Vec::new(),
-            photo_index: 0,
+            ph: PhotoState::default(),
             recents: Vec::new(),
             queue: Vec::new(),
             home_error: None,
@@ -485,10 +454,6 @@ impl App {
 
     pub fn chapter(&self, at: Micros) -> Option<&str> {
         self.info.as_ref()?.chapters.iter().rev().find(|c| c.start <= at).map(|c| c.title.as_str())
-    }
-
-    pub fn slideshow_running(&self) -> bool {
-        self.slideshow_at.is_some()
     }
 
     pub fn motion_label(&self) -> &'static str {
@@ -726,23 +691,12 @@ impl App {
             self.engine.close();
             self.state = PlaybackState::Idle;
             self.view = View::Photo;
-            self.photo_paths = vec![path.clone()];
-            self.photo_thumbs = vec![None];
-            self.photo_index = 0;
             #[cfg(debug_assertions)]
             if self.screenshot_view.as_deref() == Some("photo") {
-                self.photo_info_open = true;
+                self.ph.info_open = true;
             }
-            let photo = self.request_photo(&path);
-            let folder = Task::perform(
-                async move {
-                    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-                    let paths = list_photos(parent).unwrap_or_default();
-                    (path, paths)
-                },
-                |(path, paths)| Message::PhotoFolder(path, paths),
-            );
-            return Task::batch([save, folder, photo]);
+            let photo = self.photo_open(path);
+            return Task::batch([save, photo]);
         }
         self.pending_resume = None;
         let extra = self.extra_begin_media(&path);
@@ -765,107 +719,6 @@ impl App {
             _ => {}
         }
         Task::batch([save, scan, extra])
-    }
-
-    fn close_photo(&mut self) {
-        if let Some(cache) = &self.photo_cache {
-            cache.advance_generation();
-        }
-        self.photo = None;
-        self.photo_paths.clear();
-        self.photo_thumbs.clear();
-        self.photo_strip = (0, 10);
-        self.slideshow_at = None;
-    }
-
-    fn request_photo(&mut self, path: &Path) -> Task<Message> {
-        let cache = self.photo_cache.get_or_insert_with(|| {
-            let cache = PhotoCache::new(Default::default());
-            let wake = self.wake_tx.clone();
-            cache.set_notify(move || { let _ = wake.try_send(()); });
-            cache
-        });
-        self.title = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        self.toast = None;
-        self.home_error = None;
-        self.photo_info = None;
-        self.photo_pixels = (0, 0);
-        self.photo_transform = PhotoTransform::default();
-        let generation = cache.advance_generation();
-        let cached = cache.request(path, PHOTO_DECODE_SIZE, generation);
-        cache.prefetch_neighbours(&self.photo_paths, self.photo_index, 2, PHOTO_DECODE_SIZE, generation);
-        self.photo = cached.as_deref().map(photo_handle);
-        if let Some(image) = cached {
-            self.photo_pixels = (image.width, image.height);
-        }
-        self.request_thumbs();
-        let path = path.to_owned();
-        Task::perform(async move {
-            let info = image_info(&path).ok();
-            (path, Box::new(info))
-        }, |(path, info)| Message::PhotoInfo(path, info))
-    }
-
-    fn request_thumbs(&mut self) {
-        let Some(cache) = &self.photo_cache else { return };
-        let (first, count) = self.photo_strip;
-        let start = first.saturating_sub(3);
-        let end = (first + count + 3).min(self.photo_paths.len());
-        for i in start..end {
-            if self.photo_thumbs[i].is_none() {
-                self.photo_thumbs[i] = cache.request(&self.photo_paths[i], THUMB_SIZE, cache.generation())
-                    .as_deref().map(photo_handle);
-            }
-        }
-    }
-
-    fn sync_photo(&mut self) {
-        let Some(cache) = &self.photo_cache else { return };
-        for photo in cache.poll() {
-            if photo.key.max_size == THUMB_SIZE {
-                if let Ok(image) = photo.result
-                    && let Ok(index) = self.photo_paths.binary_search_by(|p| natural_cmp_path(p, &photo.key.path))
-                {
-                    self.photo_thumbs[index] = Some(photo_handle(&image));
-                }
-                continue;
-            }
-            match photo.result {
-                Ok(image) => {
-                    tracing::info!(path = %photo.key.path.display(), width = image.width, height = image.height, "photo ready");
-                    self.photo = Some(photo_handle(&image));
-                    self.photo_pixels = (image.width, image.height);
-                }
-                Err(error) => self.home_error = Some(error),
-            }
-        }
-    }
-
-    fn move_photo(&mut self, forward: bool) -> Task<Message> {
-        let index = if forward { self.photo_index.checked_add(1) } else { self.photo_index.checked_sub(1) };
-        index.map_or(Task::none(), |i| self.select_photo(i))
-    }
-
-    fn select_photo(&mut self, index: usize) -> Task<Message> {
-        let Some(path) = self.photo_paths.get(index).cloned() else { return Task::none() };
-        if index == self.photo_index {
-            return Task::none();
-        }
-        self.photo_index = index;
-        self.current = Some(path.clone());
-        let width = self.win_size.width;
-        let count = (width / 124.0).ceil().max(1.0) as usize;
-        let first = index.saturating_sub(count / 2);
-        let scroll = if index < self.photo_strip.0 || index >= self.photo_strip.0 + self.photo_strip.1 {
-            self.photo_strip = (first, count);
-            iced::widget::operation::scroll_to(
-                iced::widget::Id::new("photo-filmstrip"),
-                scrollable_offset(first as f32 * 124.0),
-            )
-        } else {
-            Task::none()
-        };
-        Task::batch([self.request_photo(&path), scroll])
     }
 
     fn queue_index(&self) -> Option<usize> {
@@ -928,10 +781,11 @@ impl App {
         if let Some(task) = self.extra_key(&key, mods) {
             return task;
         }
+        if let Some(task) = self.photo_key(&key, mods) {
+            return task;
+        }
         let big = mods.shift();
         match key.as_ref() {
-            Key::Named(Named::ArrowLeft) if self.view == View::Photo && !self.settings_open => return self.move_photo(false),
-            Key::Named(Named::ArrowRight) if self.view == View::Photo && !self.settings_open => return self.move_photo(true),
             Key::Named(Named::Space) if self.view == View::Player => {
                 self.cmd(Command::TogglePause);
             }
@@ -958,8 +812,8 @@ impl App {
                     self.menu = Menu::None;
                 } else if self.together_open {
                     self.together_open = false;
-                } else if self.photo_info_open && self.view == View::Photo {
-                    self.photo_info_open = false;
+                } else if self.ph.info_open && self.view == View::Photo {
+                    self.ph.info_open = false;
                 } else if self.fullscreen {
                     return self.toggle_fullscreen();
                 }
@@ -1040,43 +894,7 @@ impl App {
                 View::Player => self.sync_engine(),
                 View::Photo => self.sync_photo(),
             },
-            Message::PhotoFolder(path, mut paths) => {
-                if self.view == View::Photo && self.current.as_ref() == Some(&path) {
-                    if let Some(entry) = paths.iter_mut().find(|entry| entry.file_name() == path.file_name()) {
-                        entry.clone_from(&path);
-                    } else {
-                        paths.push(path.clone());
-                        paths.sort_by(|a, b| natural_cmp_path(a, b));
-                    }
-                    self.photo_index = paths.iter().position(|entry| *entry == path).unwrap_or_default();
-                    self.photo_paths = paths;
-                    self.photo_thumbs.resize(self.photo_paths.len(), None);
-                    self.photo_thumbs.fill(None);
-                    self.request_thumbs();
-                    if let Some(cache) = &self.photo_cache {
-                        cache.prefetch_neighbours(&self.photo_paths, self.photo_index, 2, PHOTO_DECODE_SIZE, cache.generation());
-                    }
-                }
-            }
-            Message::PhotoInfo(path, info) => {
-                if self.view == View::Photo && self.current.as_ref() == Some(&path) {
-                    self.photo_info = *info;
-                }
-            }
-            Message::PhotoSelect(i) => return self.select_photo(i),
-            Message::PhotoScroll { first, count } => {
-                if self.photo_strip != (first, count) {
-                    self.photo_strip = (first, count);
-                    self.request_thumbs();
-                }
-            }
-            Message::PhotoZoom(by) => self.photo_transform.zoom_by(by),
-            Message::PhotoFit => self.photo_transform.fit(),
-            Message::PhotoRotate => self.photo_transform.rotate(),
-            Message::PhotoInfoToggle => self.photo_info_open = !self.photo_info_open,
-            Message::PhotoSlideshow => {
-                self.slideshow_at = self.slideshow_at.is_none().then(|| self.now + Duration::from_secs(4));
-            }
+            Message::Photo(msg) => return self.update_photo(msg),
             Message::FontLoaded(loaded) => {
                 self.fonts_pending = self.fonts_pending.saturating_sub(1);
                 if !loaded {
@@ -1085,11 +903,6 @@ impl App {
             }
             Message::Tick(now) => {
                 self.now = now;
-                if self.slideshow_at.is_some_and(|at| now >= at) {
-                    let next = self.photo_index + 1;
-                    self.slideshow_at = (next < self.photo_paths.len()).then(|| now + Duration::from_secs(4));
-                    return self.select_photo(next);
-                }
                 if let Some((_, at)) = &self.toast
                     && now.saturating_duration_since(*at) > Duration::from_secs(4)
                 {
@@ -1113,10 +926,7 @@ impl App {
             Message::Poke => self.poke(),
             Message::WinResized(s) => {
                 self.win_size = s;
-                if self.view == View::Photo {
-                    self.photo_strip.1 = (s.width / 124.0).ceil() as usize;
-                    self.request_thumbs();
-                }
+                self.photo_resized();
                 let l = self.layout();
                 if l.window.borderless && l.window.lock_aspect && !self.fullscreen {
                     let target_h = (s.width / self.aspect()).round();
@@ -1429,8 +1239,7 @@ impl App {
             && match self.view {
                 View::Home => std::env::args_os().nth(1).is_none(),
                 View::Player => self.frame.is_some() || self.home_error.is_some(),
-                View::Photo => self.home_error.is_some() || (self.photo.is_some()
-                    && (self.screenshot_view.as_deref() != Some("photo") || self.photo_info.is_some())),
+                View::Photo => self.photo_screenshot_ready(),
             }
     }
 
@@ -1496,17 +1305,14 @@ impl App {
         if let Some(delay) = self.subs_deadline() {
             subs.push(iced::time::every(delay).map(|_| Message::Sub(crate::subs::SubMsg::Tick)));
         }
-        if animating || self.toast.is_some() || self.snap_deadline.is_some() || self.slideshow_at.is_some() {
+        if animating || self.toast.is_some() || self.snap_deadline.is_some() {
             let delay = if animating { 16 } else { 100 };
             subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));
         }
         subs.extend(self.extra_subscription());
+        subs.extend(self.photo_subscriptions());
         Subscription::batch(subs)
     }
-}
-
-fn photo_handle(photo: &kinora_image::Image) -> iced::widget::image::Handle {
-    iced::widget::image::Handle::from_rgba(photo.width, photo.height, photo.rgba.clone())
 }
 
 fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Option<Message> {
@@ -1525,8 +1331,4 @@ fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Opti
         Event::Window(window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
         _ => None,
     }
-}
-
-fn scrollable_offset(x: f32) -> iced::widget::scrollable::AbsoluteOffset {
-    iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 }
 }

@@ -12,7 +12,7 @@ use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
 use crate::error::{Error, Result};
-use crate::format::{ImageFormat, sniff};
+use crate::format::{ImageFormat, sniff_refined};
 use crate::image::{Image, Orientation};
 use crate::limits::{MAX_ALLOC_BYTES, MAX_DIMENSION, MAX_FILE_BYTES, check_dimensions};
 use crate::meta::{ExifBlock, jpeg_dimensions};
@@ -89,7 +89,7 @@ struct Raw {
 }
 
 fn decode_inner(data: &[u8], opts: &DecodeOptions) -> Result<Image> {
-    let fmt = sniff(data).ok_or(Error::UnsupportedFormat)?;
+    let fmt = sniff_refined(data).ok_or(Error::UnsupportedFormat)?;
     if !fmt.is_enabled() {
         return Err(Error::FormatDisabled(fmt));
     }
@@ -132,6 +132,10 @@ pub(crate) fn probe_dimensions(fmt: ImageFormat, data: &[u8]) -> Result<Option<(
     let dims = match fmt {
         ImageFormat::Jpeg => Some(jpeg_dimensions(data).ok_or_else(|| Error::Decode("no JPEG frame header".into()))?),
         ImageFormat::JpegXl => None,
+        ImageFormat::Raw | ImageFormat::Heic => {
+            let p = crate::raw::preview(fmt, data).ok_or(Error::NoPreview(fmt))?;
+            Some(jpeg_dimensions(p.jpeg).ok_or(Error::NoPreview(fmt))?)
+        }
         _ => {
             let f = fmt.image_rs().ok_or(Error::FormatDisabled(fmt))?;
             Some(
@@ -151,6 +155,17 @@ fn decode_raw(fmt: ImageFormat, data: &[u8]) -> Result<Raw> {
     match fmt {
         ImageFormat::Jpeg => Ok(Raw { image: decode_jpeg(data)?, opaque: true, orientation_override: None }),
         ImageFormat::JpegXl => decode_jxl(data),
+        ImageFormat::Raw | ImageFormat::Heic => {
+            let p = crate::raw::preview(fmt, data).ok_or(Error::NoPreview(fmt))?;
+            // Container EXIF wins; RAF/DNG previews often carry their own.
+            let orientation = p
+                .exif
+                .and_then(ExifBlock::from_tiff)
+                .or_else(|| ExifBlock::from_file_bytes(ImageFormat::Jpeg, p.jpeg))
+                .map(|b| b.orientation())
+                .unwrap_or_default();
+            Ok(Raw { image: decode_jpeg(p.jpeg)?, opaque: true, orientation_override: Some(orientation) })
+        }
         _ => decode_image_rs(fmt, data),
     }
 }
@@ -319,9 +334,9 @@ mod tests {
     }
 
     #[test]
-    fn disabled_formats_report_cleanly() {
+    fn heic_without_preview_reports_cleanly() {
         let mut heic = vec![0, 0, 0, 0x18];
         heic.extend_from_slice(b"ftypheic\0\0\0\0mif1heic");
-        assert!(matches!(decode_bytes(&heic, &DecodeOptions::default()), Err(Error::FormatDisabled(ImageFormat::Heic))));
+        assert!(matches!(decode_bytes(&heic, &DecodeOptions::default()), Err(Error::NoPreview(ImageFormat::Heic))));
     }
 }
