@@ -3,11 +3,19 @@
 Packaging lives in `packaging/`; the workflow is `.github/workflows/release.yml`.
 
 ## Cutting a release
-1. Update `version` in the root `Cargo.toml` (`[workspace.package]`), move the `CHANGELOG.md` entries under a
-   dated `## [x.y.z]` heading, run `cargo update -w` and commit.
-2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must equal `v` + the Cargo version.
-3. The workflow builds Linux, Windows and macOS packages, writes `SHA256SUMS`, attests build provenance
-   (`actions/attest-build-provenance`) and creates a **draft** GitHub release. Review it, then publish.
+One click (`.github/workflows/cut-release.yml`):
+1. Put the release notes under `## [Unreleased]` in `CHANGELOG.md` on `main`.
+2. GitHub: **Actions -> Cut release -> Run workflow**, enter the version (`1.0.0`, `1.1.0-rc.1`; no leading `v`).
+   Tick *dry run* first if you only want to see the diff.
+3. The workflow bumps `[workspace.package] version`, refreshes `Cargo.lock`, dates the changelog section, commits
+   "Release vX.Y.Z" to `main`, pushes the annotated tag and calls `release.yml`, which builds Linux, Windows and macOS
+   packages, writes `SHA256SUMS`, attests build provenance and creates a **draft** GitHub release.
+4. Review the draft release and click **Publish**.
+
+Local alternative (if you prefer to tag yourself): run `.github/scripts/cut-release.sh X.Y.Z` (or edit `Cargo.toml`
+and `CHANGELOG.md` by hand and run `cargo update -w`), commit, then `git tag -a vX.Y.Z -m "Kinora vX.Y.Z" &&
+git push origin main vX.Y.Z`. The tag push triggers `release.yml` directly; the tag must equal `v` + the Cargo version.
+An existing tag can also be rebuilt with Actions -> Release -> Run workflow (enter the tag).
 
 ## Packages
 | Platform | Script | Output (`target/dist/`) |
