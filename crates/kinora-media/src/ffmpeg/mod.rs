@@ -81,6 +81,9 @@ impl ConfinedInput {
     }
 }
 
+/// Stand-in so the plane-writing path type-checks where frame slots are not used.
+#[cfg(not(target_os = "linux"))]
+type NoPlaneWriter = fn(&[&[u8]]) -> Result<()>;
 #[cfg(target_os = "linux")]
 pub(crate) type PlaneWriter = Arc<dyn Fn(&[&[u8]]) -> Result<()> + Send + Sync>;
 
@@ -624,7 +627,7 @@ impl FfmpegVideoDecoder {
         #[cfg(target_os = "linux")]
         let writer = self.plane_writer.as_ref();
         #[cfg(not(target_os = "linux"))]
-        let writer: Option<&fn(&[&[u8]]) -> Result<()>> = None;
+        let writer: Option<&NoPlaneWriter> = None;
 
         let mut planes = Vec::with_capacity(out.planes());
         if let Some(write) = writer {
