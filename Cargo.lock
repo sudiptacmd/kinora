@@ -3578,6 +3578,7 @@ dependencies = [
  "crossbeam-channel",
  "ffmpeg-next",
  "kinora-core",
+ "png 0.18.1",
  "thiserror 2.0.21",
  "tracing",
 ]

@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use kinora_core::{
-    AudioChunk, Chapter, ColorRange, ColorSpace, MediaInfo, Micros, PixelFormat, Plane, TrackInfo,
-    TrackKind, VideoFrame,
+    AudioChunk, Chapter, ColorRange, ColorSpace, MediaInfo, Micros, PixelFormat, Plane,
+    SubtitleEvent, SubtitlePayload, TrackInfo, TrackKind, VideoFrame,
 };
 
 use crate::error::{MediaError, Result};
 use crate::source::{
-    AudioDecoder, AudioTarget, MediaSource, Packet, PacketPayload, StreamKind, VideoDecoder,
+    AudioDecoder, AudioTarget, MediaSource, Packet, PacketPayload, StreamKind, SubtitleDecoder,
+    TrackSwitch, VideoDecoder,
 };
 
 pub const WIDTH: u32 = 1280;
@@ -26,6 +27,12 @@ pub const AUDIO_CHUNK: u64 = 1024;
 /// Distance between synthetic keyframes.
 pub const GOP_FRAMES: u64 = 60;
 pub const TONE_HZ: u64 = 440;
+/// Tone of the second audio track (track id 2).
+pub const TONE2_HZ: u64 = 880;
+/// A subtitle cue starts every `CUE_PERIOD` and lasts `CUE_LEN`.
+pub const CUE_PERIOD: Micros = 2_000_000;
+pub const CUE_LEN: Micros = 1_500_000;
+const ASS_HEADER: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n";
 const AMPLITUDE: f32 = 0.2;
 const BAR_W: usize = 48;
 const BLOCK: usize = 24;
@@ -51,6 +58,9 @@ pub struct SyntheticSource {
     next_frame: u64,
     next_sample: u64,
     template: Arc<Template>,
+    sel_audio: Option<u32>,
+    sel_sub: Option<u32>,
+    next_cue: u64,
 }
 
 impl SyntheticSource {
@@ -69,20 +79,31 @@ impl SyntheticSource {
             frame_rate: Some(FPS as f64),
             tracks: vec![
                 TrackInfo {
-                    id: 0,
-                    kind: TrackKind::Video,
-                    codec: "synthetic-nv12".into(),
-                    language: None,
                     title: Some("Test pattern".into()),
                     default: true,
+                    width: Some(WIDTH),
+                    height: Some(HEIGHT),
+                    ..TrackInfo::new(0, TrackKind::Video, "synthetic-nv12")
                 },
                 TrackInfo {
-                    id: 1,
-                    kind: TrackKind::Audio,
-                    codec: "synthetic-sine".into(),
                     language: Some("und".into()),
                     title: Some("440 Hz".into()),
                     default: true,
+                    channels: Some(target.channels),
+                    sample_rate: Some(target.sample_rate),
+                    ..TrackInfo::new(1, TrackKind::Audio, "synthetic-sine")
+                },
+                TrackInfo {
+                    language: Some("und".into()),
+                    title: Some("880 Hz".into()),
+                    channels: Some(target.channels),
+                    sample_rate: Some(target.sample_rate),
+                    ..TrackInfo::new(2, TrackKind::Audio, "synthetic-sine")
+                },
+                TrackInfo {
+                    language: Some("eng".into()),
+                    title: Some("Synthetic cues".into()),
+                    ..TrackInfo::new(3, TrackKind::Subtitle, "synthetic-ass")
                 },
             ],
             chapters: (0..)
@@ -91,6 +112,7 @@ impl SyntheticSource {
                 .enumerate()
                 .map(|(i, start)| Chapter {
                     start,
+                    end: (start + 10_000_000).min(duration),
                     title: format!("Chapter {}", i + 1),
                 })
                 .collect(),
@@ -105,6 +127,9 @@ impl SyntheticSource {
             next_frame: 0,
             next_sample: 0,
             template: Arc::new(Template::new()),
+            sel_audio: Some(1),
+            sel_sub: None,
+            next_cue: 0,
         }
     }
 
@@ -135,8 +160,13 @@ impl SyntheticSource {
     }
 
     fn audio_time(&self) -> Option<Micros> {
-        (self.next_sample < self.total_samples)
+        (self.sel_audio.is_some() && self.next_sample < self.total_samples)
             .then(|| sample_pts(self.next_sample, self.target.sample_rate))
+    }
+
+    fn sub_time(&self) -> Option<Micros> {
+        let start = self.next_cue as Micros * CUE_PERIOD;
+        (self.sel_sub.is_some() && start < self.duration).then_some(start)
     }
 }
 
@@ -146,7 +176,20 @@ impl MediaSource for SyntheticSource {
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>> {
-        let take_video = match (self.video_time(), self.audio_time()) {
+        let (v, a, sub) = (self.video_time(), self.audio_time(), self.sub_time());
+        if let Some(t) = sub
+            && v.is_none_or(|v| t < v)
+            && a.is_none_or(|a| t < a)
+        {
+            let n = self.next_cue;
+            self.next_cue += 1;
+            return Ok(Some(Packet {
+                stream: StreamKind::Subtitle,
+                pts: t,
+                payload: PacketPayload::Raw(Bytes::copy_from_slice(&n.to_le_bytes())),
+            }));
+        }
+        let take_video = match (v, a) {
             (None, None) => return Ok(None),
             (Some(_), None) => true,
             (None, Some(_)) => false,
@@ -183,6 +226,7 @@ impl MediaSource for SyntheticSource {
         self.next_frame = frame.min(self.total_frames);
         self.next_sample =
             (key_us * u64::from(self.target.sample_rate) / 1_000_000).min(self.total_samples);
+        self.next_cue = (to as Micros / CUE_PERIOD) as u64;
         Ok(())
     }
 
@@ -196,7 +240,54 @@ impl MediaSource for SyntheticSource {
         // The synthetic generator can produce any rate/channel count directly.
         self.target = target;
         self.total_samples = self.duration as u64 * u64::from(target.sample_rate) / 1_000_000;
-        Ok(Some(Box::new(SyntheticAudioDecoder { target })))
+        Ok(Some(Box::new(SyntheticAudioDecoder {
+            target,
+            hz: TONE_HZ,
+        })))
+    }
+
+    fn subtitle_decoder(&mut self) -> Result<Option<Box<dyn SubtitleDecoder>>> {
+        Ok(self
+            .sel_sub
+            .map(|_| Box::new(SyntheticSubtitleDecoder) as Box<dyn SubtitleDecoder>))
+    }
+
+    fn select_track(&mut self, kind: TrackKind, index: Option<u32>) -> Result<TrackSwitch> {
+        let valid = |i: u32| self.info.tracks.iter().any(|t| t.id == i && t.kind == kind);
+        if let Some(i) = index
+            && !valid(i)
+        {
+            return Err(MediaError::Unsupported(format!("no {kind:?} track {i}")));
+        }
+        Ok(match kind {
+            TrackKind::Video => TrackSwitch::Video(match index {
+                Some(_) => self.video_decoder()?,
+                None => None,
+            }),
+            TrackKind::Audio => {
+                self.sel_audio = index;
+                TrackSwitch::Audio(index.map(|i| {
+                    Box::new(SyntheticAudioDecoder {
+                        target: self.target,
+                        hz: if i == 2 { TONE2_HZ } else { TONE_HZ },
+                    }) as Box<dyn AudioDecoder>
+                }))
+            }
+            TrackKind::Subtitle => {
+                self.sel_sub = index;
+                TrackSwitch::Subtitle(
+                    index.map(|_| Box::new(SyntheticSubtitleDecoder) as Box<dyn SubtitleDecoder>),
+                )
+            }
+        })
+    }
+
+    fn selected_track(&self, kind: TrackKind) -> Option<u32> {
+        match kind {
+            TrackKind::Video => Some(0),
+            TrackKind::Audio => self.sel_audio,
+            TrackKind::Subtitle => self.sel_sub,
+        }
     }
 }
 
@@ -314,6 +405,29 @@ impl VideoDecoder for SyntheticVideoDecoder {
 
 struct SyntheticAudioDecoder {
     target: AudioTarget,
+    hz: u64,
+}
+
+struct SyntheticSubtitleDecoder;
+
+impl SubtitleDecoder for SyntheticSubtitleDecoder {
+    fn decode(&mut self, packet: Packet, out: &mut Vec<SubtitleEvent>) -> Result<()> {
+        #[allow(irrefutable_let_patterns)] // refutable with the `ffmpeg` feature
+        let PacketPayload::Raw(raw) = &packet.payload else {
+            return Err(MediaError::Decode("unexpected packet payload".into()));
+        };
+        let n = u64::from_le_bytes(raw.as_ref().try_into().unwrap_or_default());
+        out.push(SubtitleEvent {
+            start: packet.pts,
+            end: packet.pts + CUE_LEN,
+            payload: SubtitlePayload::Text(format!("{n},0,Default,,0,0,0,,Cue {n}"), true),
+        });
+        Ok(())
+    }
+    fn flush(&mut self) {}
+    fn header(&self) -> Option<String> {
+        Some(ASS_HEADER.to_string())
+    }
 }
 
 impl AudioDecoder for SyntheticAudioDecoder {
@@ -331,7 +445,7 @@ impl AudioDecoder for SyntheticAudioDecoder {
         let ch = usize::from(self.target.channels);
         let mut samples = Vec::with_capacity(count as usize * ch);
         for n in start..start + count {
-            let cycle = ((n * TONE_HZ) % rate) as f64 / rate as f64;
+            let cycle = ((n * self.hz) % rate) as f64 / rate as f64;
             let s = (cycle * std::f64::consts::TAU).sin() as f32 * AMPLITUDE;
             samples.extend(std::iter::repeat_n(s, ch));
         }
@@ -361,6 +475,7 @@ mod tests {
             match p.stream {
                 StreamKind::Video => vd.decode(p, &mut v).unwrap(),
                 StreamKind::Audio => ad.decode(p, &mut a).unwrap(),
+                StreamKind::Subtitle => {}
             }
         }
         (v, a)
