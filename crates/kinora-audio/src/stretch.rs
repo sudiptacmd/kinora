@@ -335,25 +335,26 @@ impl TimeStretcher {
         }
     }
 
-    /// Normalised cross-correlation of the candidate at `c` against the reference, summed over
-    /// all channels (so anti-phase channels cannot cancel out) on every second frame.
-    fn score(&self, c: i64, refseg: &[f32]) -> f32 {
+    /// Normalised cross-correlation (independent of the stride) of the candidate at `c` against
+    /// the reference, summed over all channels (so anti-phase channels cannot cancel out) on
+    /// every `stride`-th frame.
+    fn score(&self, c: i64, refseg: &[f32], stride: usize) -> f32 {
         let ch = self.ch;
         let off = (c - self.in_start as i64) as usize;
         let cand = &self.inbuf[off * ch..(off + self.hs) * ch];
-        let mut dot = 0.0f32;
-        let mut e = 0.0f32;
-        for (a, b) in refseg.chunks_exact(ch).step_by(2).zip(cand.chunks_exact(ch).step_by(2)) {
-            for (x, y) in a.iter().zip(b) {
+        let (mut dot, mut e, mut er) = (0.0f32, 0.0f32, 0.0f32);
+        for (a, b) in refseg.chunks_exact(ch * stride).zip(cand.chunks_exact(ch * stride)) {
+            for (x, y) in a[..ch].iter().zip(&b[..ch]) {
                 dot += x * y;
                 e += y * y;
+                er += x * x;
             }
         }
-        dot / (e + 1e-6).sqrt()
+        dot / (e * er + 1e-9).sqrt()
     }
 
     /// Best analysis position within `center +- delta` for the natural continuation of the
-    /// previous frame.
+    /// previous frame. Coarse pass (lag step 4, frame stride 4) then a fine pass (+-3, stride 2).
     fn search(&self, center: i64) -> u64 {
         let in_start = self.in_start as i64;
         let max_c = self.in_end() as i64 - self.n as i64;
@@ -367,23 +368,26 @@ impl TimeStretcher {
         let refseg = &self.inbuf[r0 * self.ch..(r0 + self.hs) * self.ch];
         let mid = center.clamp(lo, hi);
         let mut best = mid;
-        let mut best_score = self.score(mid, refseg);
+        let mut best_score = self.score(mid, refseg, 4);
         let mut c = lo;
         while c <= hi {
-            let s = self.score(c, refseg);
+            let s = self.score(c, refseg, 4);
             if s > best_score {
                 best_score = s;
                 best = c;
             }
-            c += 2;
+            c += 4;
         }
-        for c in [best - 1, best + 1] {
-            if (lo..=hi).contains(&c) {
-                let s = self.score(c, refseg);
-                if s > best_score {
-                    best_score = s;
-                    best = c;
-                }
+        let coarse = best;
+        let mut best_score = self.score(coarse, refseg, 2);
+        for c in (coarse - 3).max(lo)..=(coarse + 3).min(hi) {
+            if c == coarse {
+                continue;
+            }
+            let s = self.score(c, refseg, 2);
+            if s > best_score {
+                best_score = s;
+                best = c;
             }
         }
         best as u64
