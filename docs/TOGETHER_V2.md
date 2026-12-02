@@ -5,6 +5,12 @@
 > floating camera tiles for 2-8 people, room lock, room A/V policy, excellent UI, tests).
 > Read with `HANDOFF.md` (locked decisions), `ARCHITECTURE.md` (sandbox), `design/DESIGN.md` (UI language).
 
+> **Status (2026-12-03): owner approved all recommended defaults in the owner-decisions list** (pure-Rust audio
+> deps, nokhwa, libvpx in the macOS FFmpeg build + pinned BtbN, sandboxed remote-video decode before beta, macOS
+> usage strings, session-only per-friend settings, policy applies to guests only, Experimental movie transcode that
+> may slip to 0.2.1, protocol 2, legacy mode for v0.1 guests, no global PTT hotkey in beta, first-run
+> headphones/speakers prompt with AEC on). Implementation starts after v0.1.0-beta is tagged.
+
 ## 0. TL;DR
 
 | Question | Decision |
