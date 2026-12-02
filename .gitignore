@@ -9,3 +9,4 @@ Thumbs.db
 
 # Headless Edge temp profiles from design renders
 **/.edge-*/
+/.claude/worktrees/
