@@ -125,6 +125,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 5. Verify the decoder policy and playback on native Windows and macOS, then merge the decoder sandbox branch.
 
 ## 7. Session log
+- 2026-12-03 — Watch Together v2 (v0.2 beta) design + implementation plan written: `docs/TOGETHER_V2.md` (branch `together-v2`, design only, no feature code).
 - 2026-12-03 — Website + Pages CI/CD, community files, secrets audit of full history (clean), repo made public.
 - 2026-12-02/03 — Release push orchestrated by Claude Opus with Sonnet agents + Codex: waves 1–2, photos,
   sandbox, Together UI, perf, packaging/docs merged (see §2b). Main green on Linux.
