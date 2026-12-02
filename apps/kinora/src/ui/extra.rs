@@ -6,7 +6,7 @@ use iced::{Alignment, Length, Padding};
 use super::{ibtn, space, txt};
 use crate::app::{App, ExtraMsg, Message, View, fmt_time};
 use crate::icons::Icon;
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 
 impl App {
     pub(super) fn extra_layers<'a>(
@@ -17,7 +17,7 @@ impl App {
         if self.view == View::Player && self.ex.buffering {
             layers = layers.push(
                 container(
-                    container(txt("Buffering...", t.sm, t.text).font(BOLD))
+                    container(txt("Buffering...", t.sm, t.text).font(style::bold()))
                         .padding([6, 12])
                         .style(style::fill(t.surface, t.r_lg)),
                 )
@@ -31,7 +31,7 @@ impl App {
                 row![
                     txt(format!("Resumed at {}", fmt_time(pos)), t.sm, t.text),
                     txt("·", t.sm, t.muted),
-                    button(txt("Start over", t.sm, t.accent).font(BOLD))
+                    button(txt("Start over", t.sm, t.accent).font(style::bold()))
                         .padding([2, 4])
                         .style(style::ghost(t))
                         .on_press(Message::Extra(ExtraMsg::ResumeStartOver)),
@@ -63,9 +63,10 @@ impl App {
         }
         if let Some(dialog) = &self.ex.url_dialog {
             let mut body = column![
-                txt("Open URL", t.lg, t.text).font(BOLD),
+                txt("Open URL", t.lg, t.text).font(style::bold()),
                 txt("http, https (HLS, DASH), rtsp, rtmp or srt", t.sm, t.muted),
                 text_input("https://example.com/stream.m3u8", &dialog.input)
+                    .font(style::font())
                     .id(crate::app::URL_INPUT_ID)
                     .on_input(|s| Message::Extra(ExtraMsg::UrlInput(s)))
                     .on_submit(Message::Extra(ExtraMsg::UrlSubmit))
@@ -85,7 +86,7 @@ impl App {
                         .height(t.ctl_h)
                         .style(style::ghost(t))
                         .on_press(Message::Extra(ExtraMsg::UrlCancel)),
-                    button(txt("Open", t.md, t.accent_text).font(BOLD))
+                    button(txt("Open", t.md, t.accent_text).font(style::bold()))
                         .padding([0, 16])
                         .height(t.ctl_h)
                         .style(style::primary(t))

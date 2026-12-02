@@ -95,6 +95,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - **Always-on-top** toggle in every layout (pin, Ctrl/Cmd+T). **Mini layout = PiP** (borderless, hover controls, snap to corners).
 - Subtitle search: **OpenSubtitles + SubDL official APIs only**; no scraping or piracy-branded sources in core (YTS-subs rejected).
 - Photos: pure-Rust decoders, super-fast open (embedded preview first, prefetch neighbours).
+- Users can choose a custom accent colour and UI font (Manrope default; Inter; system font) - owner request 2026-12-03.
 - **Never add AI attribution** (no Co-Authored-By, no "Generated with ...") to commits or PRs.
 
 ## 4. Dev environment (Windows)

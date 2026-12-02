@@ -9,7 +9,7 @@ use super::{El, ibtn, icon_button, media_thumb, space, txt, with_tip};
 use crate::app::{App, Message};
 use crate::icons::Icon;
 use crate::photo::{Msg, Photo, STRIDE};
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 
 const INFO_W: f32 = 280.0;
 const FILMSTRIP_H: f32 = 134.0;
@@ -100,7 +100,7 @@ impl App {
                 container(
                     row![
                         Icon::Info.view(20.0, if exif_active { t.accent } else { t.text }),
-                        txt("EXIF", t.sm, t.text).font(BOLD),
+                        txt("EXIF", t.sm, t.text).font(style::bold()),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -346,7 +346,7 @@ impl App {
                         _ => row![
                             txt("Location", t.sm, t.muted).width(Length::Fill),
                             txt("Location present", t.sm, t.text),
-                            button(txt("Reveal", t.sm, t.accent).font(BOLD))
+                            button(txt("Reveal", t.sm, t.accent).font(style::bold()))
                                 .padding([2, 6])
                                 .style(style::ghost(t))
                                 .on_press(pm(Msg::RevealGps)),
@@ -359,7 +359,9 @@ impl App {
         }
         container(column![
             row![
-                txt("EXIF", t.lg, t.text).font(BOLD).width(Length::Fill),
+                txt("EXIF", t.lg, t.text)
+                    .font(style::bold())
+                    .width(Length::Fill),
                 ibtn(t, Icon::Close, "Collapse EXIF", pm(Msg::InfoToggle), false),
             ]
             .align_y(Alignment::Center),
@@ -396,7 +398,7 @@ impl App {
                         pm(Msg::SlideshowInterval(-1)),
                         false
                     ),
-                    txt(format!("{secs} s"), t.sm, t.text).font(BOLD),
+                    txt(format!("{secs} s"), t.sm, t.text).font(style::bold()),
                     ibtn(
                         t,
                         Icon::Plus,
@@ -436,7 +438,7 @@ impl App {
                 .and_then(|p| p.file_name())
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let body = column![
-                txt("Move to Trash?", t.lg, t.text).font(BOLD),
+                txt("Move to Trash?", t.lg, t.text).font(style::bold()),
                 txt(name, t.sm, t.muted),
                 txt("You can restore it from the Trash.", t.sm, t.muted),
                 row![
@@ -446,7 +448,7 @@ impl App {
                         .height(t.ctl_h)
                         .style(style::ghost(t))
                         .on_press(pm(Msg::TrashCancel)),
-                    button(txt("Move to Trash", t.md, t.accent_text).font(BOLD))
+                    button(txt("Move to Trash", t.md, t.accent_text).font(style::bold()))
                         .padding([0, 16])
                         .height(t.ctl_h)
                         .style(style::primary(t))

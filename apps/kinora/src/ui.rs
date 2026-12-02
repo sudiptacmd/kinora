@@ -1,5 +1,6 @@
 //! Shared shell, Home and component styling.
 
+mod appearance;
 mod extra;
 mod photo;
 mod player;
@@ -16,7 +17,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::{App, Message, View, fmt_time};
 use crate::icons::{self, Icon};
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::style::{self, Tokens};
 
 type El<'a> = Element<'a, Message>;
 
@@ -24,7 +25,7 @@ const PANEL_W: f32 = 320.0;
 const HEADER_H: f32 = 56.0;
 
 fn txt<'a>(value: impl text::IntoFragment<'a>, size: f32, color: Color) -> iced::widget::Text<'a> {
-    text(value).size(size).color(color)
+    text(value).size(size).color(color).font(style::font())
 }
 
 fn space() -> Space {
@@ -74,9 +75,12 @@ fn icon_button<'a>(
 fn action<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message) -> El<'a> {
     button(
         container(
-            row![icon.view(20.0, t.text), txt(label, t.md, t.text).font(BOLD)]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            row![
+                icon.view(20.0, t.text),
+                txt(label, t.md, t.text).font(style::bold())
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
         .center_y(Length::Fill),
     )
@@ -224,7 +228,7 @@ impl App {
         let mut label = row![
             icons::mark(22.0, t.accent),
             txt(title, t.md, t.text)
-                .font(BOLD)
+                .font(style::bold())
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(12)
@@ -303,7 +307,7 @@ impl App {
         let intro = column![
             icons::mark(72.0, t.accent),
             space().height(16),
-            txt("Kinora", t.xl, t.text).font(BOLD),
+            txt("Kinora", t.xl, t.text).font(style::bold()),
             space().height(8),
             txt(
                 if self.file_hover {
@@ -319,7 +323,7 @@ impl App {
                 container(
                     row![
                         Icon::FolderOpen.view(20.0, t.accent_text),
-                        txt("Open file", t.md, t.accent_text).font(BOLD),
+                        txt("Open file", t.md, t.accent_text).font(style::bold()),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center)
@@ -352,7 +356,7 @@ impl App {
         if !self.recents.is_empty() {
             let mut recent = column![
                 row![
-                    txt("Recent media", t.lg, t.text).font(BOLD),
+                    txt("Recent media", t.lg, t.text).font(style::bold()),
                     space().width(Length::Fill),
                     button(txt("Clear history", t.sm, t.muted))
                         .padding(4)
@@ -377,7 +381,7 @@ impl App {
                         row![
                             media_thumb(t, self.posters.get(&entry.path), Icon::Film, 72.0, 40.5),
                             txt(entry.title.as_str(), t.md, t.text)
-                                .font(SEMIBOLD)
+                                .font(style::semibold())
                                 .width(Length::Fill)
                                 .wrapping(text::Wrapping::None),
                             txt(detail, t.sm, t.muted),
