@@ -328,7 +328,12 @@ impl OutputEngine {
                     && !self.shared.paused.load(Ordering::Acquire)
                 {
                     let offset_us = done_frames as f64 * 1_000_000.0 / f64::from(self.sample_rate);
-                    self.clock.set(pts.saturating_sub(((offset_us + latency_us as f64) * rate) as Micros));
+                    // Positive audio delay: the clock leads the audio, so video is shown earlier.
+                    let delay = self.params.audio_delay_us();
+                    self.clock.set(
+                        pts.saturating_sub(((offset_us + latency_us as f64) * rate) as Micros)
+                            .saturating_add(delay),
+                    );
                     clock_set = true;
                 }
                 self.shared.played_frames.fetch_add(got as u64, Ordering::Relaxed);
