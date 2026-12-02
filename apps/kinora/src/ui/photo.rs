@@ -86,7 +86,7 @@ impl App {
                 image(handle.clone()).width(THUMB_W).height(75).content_fit(iced::ContentFit::Cover)
                     .border_radius(t.r_sm).into()
             } else {
-                media_thumb(t, Icon::Film, THUMB_W, 75.0)
+                media_thumb(t, None, Icon::Film, THUMB_W, 75.0)
             };
             let button = button(column![
                 preview,

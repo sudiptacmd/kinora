@@ -80,6 +80,7 @@ pub enum Message {
     CloseRequested,
     CatalogLoaded(Box<(Catalog, Vec<String>)>),
     RecentsLoaded(Vec<Recent>),
+    PostersLoaded(Vec<(PathBuf, iced::widget::image::Handle)>),
     PickFile,
     PickedFiles(Vec<PathBuf>),
     AddFiles,
@@ -154,7 +155,8 @@ pub struct App {
     pub position: Micros,
     pub buffered: Micros,
     pub frame: Option<Arc<VideoFrame>>,
-    pub chapter_fracs: Vec<f32>,
+    /// Chapter start times (excluding 0), sorted; drawn as seek-bar splits.
+    pub chapter_starts: Vec<Micros>,
     pub rate: f64,
     pub timecode: [String; 3],
     timecode_secs: [i64; 3],
@@ -203,6 +205,8 @@ pub struct App {
     system_reduced_motion: bool,
     fonts_pending: usize,
     recents_ready: bool,
+    posters_ready: bool,
+    pub posters: crate::poster::PosterCache,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
@@ -309,7 +313,7 @@ impl App {
             position: 0,
             buffered: 0,
             frame: None,
-            chapter_fracs: Vec::new(),
+            chapter_starts: Vec::new(),
             rate: 1.0,
             timecode: [fmt_time(0), fmt_time(0), fmt_time(0)],
             timecode_secs: [0; 3],
@@ -356,6 +360,8 @@ impl App {
             system_reduced_motion: false,
             fonts_pending: FONT_FACES.len(),
             recents_ready: false,
+            posters_ready: false,
+            posters: crate::poster::PosterCache::default(),
             #[cfg(debug_assertions)]
             screenshot: std::env::var_os("KINORA_SCREENSHOT").map(PathBuf::from),
             #[cfg(debug_assertions)]
@@ -428,8 +434,17 @@ impl App {
         self.chrome.at(self.now)
     }
 
+    fn chrome_hold_free(&self) -> bool {
+        !(self.over_chrome || self.scrubbing || self.menu != Menu::None || self.seek_focus)
+    }
+
+    /// Auto-hide by inactivity applies (full layouts and fullscreen; PiP uses hover instead).
+    fn autohide_applies(&self) -> bool {
+        self.autohide() && !(self.pip() && !self.fullscreen)
+    }
+
     fn refresh_chrome(&mut self) {
-        let hold = self.over_chrome || self.scrubbing || self.menu != Menu::None || self.seek_focus;
+        let hold = !self.chrome_hold_free();
         let show = if self.pip() && !self.fullscreen {
             let layout = self.layout();
             !layout.controls.auto_hide
@@ -552,11 +567,10 @@ impl App {
                         self.title.clone_from(title);
                     }
                     self.selected_audio = info.tracks.iter().find(|track| track.kind == kinora_core::TrackKind::Audio).map(|track| track.id);
-                    let d = info.duration.unwrap_or(0).max(1) as f32;
-                    self.chapter_fracs = info.chapters.iter().map(|c| c.start as f32 / d).collect();
-                    self.chapter_fracs.retain(|&start| start > 0.0 && start < 1.0);
-                    self.chapter_fracs.sort_unstable_by(f32::total_cmp);
-                    self.chapter_fracs.dedup();
+                    let d = info.duration.unwrap_or(0);
+                    self.chapter_starts = info.chapters.iter().map(|c| c.start).filter(|&s| s > 0 && s < d).collect();
+                    self.chapter_starts.sort_unstable();
+                    self.chapter_starts.dedup();
                     self.info = Some(info);
                     if let Some(p) = self.pending_resume.take() {
                         self.engine.command(Command::Seek { to: p, exact: true });
@@ -672,7 +686,7 @@ impl App {
         self.over_chrome = false;
         self.menu = Menu::None;
         self.frame = None;
-        self.chapter_fracs.clear();
+        self.chapter_starts.clear();
         self.position = 0;
         self.buffered = 0;
         self.refresh_timecode();
@@ -1113,6 +1127,12 @@ impl App {
             Message::RecentsLoaded(r) => {
                 self.recents = r;
                 self.recents_ready = true;
+                let paths = self.recents.iter().map(|r| r.path.clone()).collect();
+                return Task::perform(async move { crate::poster::PosterCache::scan(paths) }, Message::PostersLoaded);
+            }
+            Message::PostersLoaded(found) => {
+                self.posters.insert_all(found);
+                self.posters_ready = true;
             }
             Message::ClearRecent => {
                 self.recents.clear();
@@ -1368,6 +1388,7 @@ impl App {
     #[cfg(debug_assertions)]
     fn screenshot_ready(&self) -> bool {
         self.screenshot.is_some() && self.win.is_some() && self.fonts_pending == 0 && self.recents_ready
+            && self.posters_ready
             && match self.view {
                 View::Home => std::env::args_os().nth(1).is_none(),
                 View::Player => self.frame.is_some() || self.home_error.is_some(),
@@ -1403,10 +1424,13 @@ impl App {
 
     pub fn room_preview(&self) -> bool {
         #[cfg(debug_assertions)]
-        if self.screenshot_view.as_deref() == Some("together") {
-            return true;
+        {
+            self.screenshot_view.as_deref() == Some("together")
         }
-        false
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
     }
 
     // ---- subscriptions -----------------------------------------------------------------------
@@ -1422,6 +1446,16 @@ impl App {
             subs.push(window::frames().map(Message::Frame));
         }
         let animating = self.view == View::Player && !self.settings_open && self.chrome.moving(self.now);
+        // One-shot deadline for hiding the chrome: no periodic ticking while idle or paused.
+        let hide_in = (self.view == View::Player && !self.settings_open && self.playing() && self.chrome.to > 0.0
+            && self.chrome_hold_free() && self.autohide_applies())
+            .then(|| {
+                let deadline = self.last_activity + Duration::from_millis(self.tokens.autohide_ms.into());
+                deadline.saturating_duration_since(self.now).max(Duration::from_millis(1))
+            });
+        if let Some(delay) = hide_in {
+            subs.push(iced::time::every(delay).map(Message::Tick));
+        }
         if animating || self.toast.is_some() || self.snap_deadline.is_some() || self.slideshow_at.is_some() {
             let delay = if animating { 16 } else { 100 };
             subs.push(iced::time::every(Duration::from_millis(delay)).map(Message::Tick));

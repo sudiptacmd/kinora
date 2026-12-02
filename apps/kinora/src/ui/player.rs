@@ -123,7 +123,7 @@ impl App {
         };
         Seek {
             t, pos: position, buffered: (self.buffered as f64 / duration) as f32,
-            chapters: &self.chapter_fracs, mini, keyboard: self.menu == Menu::None,
+            chapters: &self.chapter_starts, duration: self.duration(), mini, keyboard: self.menu == Menu::None,
         }.into()
     }
 
@@ -344,7 +344,7 @@ impl App {
                 label = label.push(txt("Now playing", t.xs, t.muted));
             }
             list = list.push(button(row![
-                media_thumb(t, Icon::Film, 70.0, 39.4),
+                media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
                 container(label).width(Length::Fill).clip(true),
                 txt(if duration > 0 { fmt_time(duration) } else { String::new() }, t.sm, t.muted),
             ].spacing(12).align_y(Alignment::Center)).padding(0).height(62).width(Length::Fill)
@@ -385,7 +385,7 @@ impl App {
                 action(t, Icon::Url, "Join a room", unavailable()),
             ]);
         }
-        let mut people = column![txt("People", t.md, t.text).font(BOLD), avatar_row(t, "RN", "You", if preview { "Host" } else { "" })].spacing(12);
+        let mut people = column![txt("In this room", t.md, t.text).font(BOLD), avatar_row(t, "RN", "You", if preview { "Host" } else { "" })].spacing(12);
         if preview {
             people = people.push(avatar_row(t, "JR", "Jules", "Guest"));
         }
@@ -415,7 +415,7 @@ impl App {
         let room = column![top, space().height(28), people, space().height(28), chat]
             .width(Length::Fill).height(Length::Fill);
         let room = if preview {
-            room.push(button(txt("End room", t.sm, t.danger).font(BOLD)).padding([0, 4]).height(t.ctl_h)
+            room.push(button(txt("End session", t.sm, t.danger).font(BOLD)).padding([0, 4]).height(t.ctl_h)
                 .on_press(unavailable()).style(style::ghost(t)))
         } else { room };
         container(room).width(Length::Fill).height(Length::Fill).padding([20, 24]).style(style::fill(t.surface, 0.0)).into()

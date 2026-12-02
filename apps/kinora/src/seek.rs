@@ -6,6 +6,7 @@ use iced::advanced::{
 };
 use iced::keyboard::{Event as KeyEvent, Key, key::Named};
 use iced::{Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse};
+use kinora_core::Micros;
 
 use crate::app::Message;
 use crate::style::Tokens;
@@ -15,7 +16,9 @@ pub struct Seek<'a> {
     pub t: Tokens,
     pub pos: f32,
     pub buffered: f32,
-    pub chapters: &'a [f32],
+    /// Chapter start times; drawn as splits in the bar (empty = one continuous bar).
+    pub chapters: &'a [Micros],
+    pub duration: Micros,
     pub mini: bool,
     pub keyboard: bool,
 }
@@ -135,7 +138,8 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
         let buffered = self.buffered.clamp(played, 1.0);
         let mut start = 0.0;
         let mut left_gap = 0.0;
-        let mut boundaries = self.chapters.iter().copied()
+        let duration = self.duration.max(1) as f64;
+        let mut boundaries = self.chapters.iter().map(|&start| (start as f64 / duration) as f32)
             .filter(|&chapter| chapter > 0.0 && chapter < 1.0).chain(std::iter::once(1.0)).peekable();
         while let Some(end) = boundaries.next() {
             let next = *boundaries.peek().unwrap_or(&1.0);
