@@ -1,0 +1,9 @@
+/* TEAM */
+Author: Sudipta Goswami
+Site: https://github.com/sudiptacmd
+
+/* SITE */
+Project: Kinora, a free open-source media player and photo viewer (MPL-2.0)
+Source: https://github.com/sudiptacmd/kinora
+Standards: HTML5, CSS3, JSON-LD
+Last update: 2026/12/03
