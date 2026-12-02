@@ -3548,6 +3548,7 @@ dependencies = [
  "kinora-image",
  "kinora-media",
  "kinora-render",
+ "kinora-subtitle",
  "kinora-theme",
  "mimalloc",
  "resvg",

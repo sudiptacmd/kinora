@@ -49,6 +49,27 @@ pub struct Config {
     pub bicubic: bool,
     pub window: Option<Geometry>,
     pub mini: Option<Geometry>,
+    /// Preferred subtitle languages, comma separated (`en, es`). Empty: system language, then English.
+    pub subtitle_languages: String,
+    /// Preferred audio languages, comma separated. Empty keeps the file's default track.
+    pub audio_languages: String,
+    /// Subtitle size multiplier (1.0 = default).
+    pub subtitle_size: f32,
+    /// OpenSubtitles API key. Stored in plain text in the user config folder.
+    pub opensubtitles_key: Secret,
+    /// SubDL API key. Stored in plain text in the user config folder.
+    pub subdl_key: Secret,
+}
+
+/// A string that never shows up in `Debug` output (and therefore never in logs).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "Secret(unset)" } else { "Secret(***)" })
+    }
 }
 
 impl Default for Config {
@@ -64,6 +85,11 @@ impl Default for Config {
             bicubic: true,
             window: None,
             mini: None,
+            subtitle_languages: String::new(),
+            audio_languages: String::new(),
+            subtitle_size: 1.0,
+            opensubtitles_key: Secret::default(),
+            subdl_key: Secret::default(),
         }
     }
 }

@@ -69,6 +69,9 @@ icons! {
     Emoji => "emoji",
     Slideshow => "slideshow",
     Plus => "plus",
+    Minus => "minus",
+    Search => "search",
+    Check => "check",
 }
 
 fn handle(cache: &OnceLock<svg::Handle>, source: &'static [u8]) -> svg::Handle {

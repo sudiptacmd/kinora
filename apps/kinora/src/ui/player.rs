@@ -4,18 +4,16 @@ use std::time::Duration;
 
 use iced::widget::{button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, text_input, tooltip};
 use iced::{Alignment, Length, Padding};
-use kinora_core::{Micros, TrackKind};
+use kinora_core::Micros;
 use kinora_render::{Scaling, widget::{VideoPrimitive, VideoProgram}};
 use kinora_theme::{Side, TitleBar};
 
 use super::{El, PANEL_W, action, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
-use crate::app::{App, Menu, Message, Tab, fmt_time};
+use crate::app::{App, Menu, Message, fmt_time};
 use crate::engine::FrameFeed;
 use crate::icons::{self, Icon};
 use crate::seek::Seek;
 use crate::style::{self, BOLD, SEMIBOLD, Tokens};
-
-const RATES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 impl App {
     fn video(&self) -> El<'_> {
@@ -48,6 +46,13 @@ impl App {
         let width = self.win_size.width - if docked { side_width } else { 0.0 };
         let inset = if width < 720.0 { 12.0 } else { 24.0 };
         let mut layers = stack![video].clip(true);
+        // Subtitles sit above the video, and above the scrims when controls are overlaid.
+        let mut subtitles = self.subtitle_layer(fade);
+        if !(overlay && visible)
+            && let Some(layer) = subtitles.take()
+        {
+            layers = layers.push(layer);
+        }
 
         if overlay && visible {
             let fade_top = self.win_size.height.min(168.0);
@@ -60,6 +65,9 @@ impl App {
                     .style(style::gradient(controls.scrim_top, 60.0 / fade_top.max(1.0), false)));
                 layers = layers.push(self.title_bar(controls, self.title_text(), None, true));
             }
+            if let Some(layer) = subtitles.take() {
+                layers = layers.push(layer);
+            }
             layers = layers.push(container(self.transport(controls, width, inset, false)).align_bottom(Length::Fill).width(Length::Fill));
         }
         if overlay && visible || !overlay {
@@ -69,6 +77,9 @@ impl App {
             if let Some(menu) = self.popup(t, width, if overlay { 88.0 } else { 8.0 }) {
                 layers = layers.push(menu);
             }
+        }
+        if let Some(panel) = self.subtitle_search_panel(t) {
+            layers = layers.push(panel);
         }
         let player: El<'_> = if overlay {
             layers.into()
@@ -205,7 +216,7 @@ impl App {
     }
 
     fn popup(&self, t: Tokens, width: f32, bottom: f32) -> Option<El<'_>> {
-        let main = |icon, label, value, next| menu_row(t, Some(icon), label, value, true, false, Message::ToggleMenu(next));
+        let main = |icon, label, value: String, next| menu_row(t, Some(icon), label, value, true, false, Message::ToggleMenu(next));
         let mut items = column![].width(Length::Fill);
         match self.menu {
             Menu::None => return None,
@@ -213,11 +224,11 @@ impl App {
                 let audio = self.info.as_ref().and_then(|i| i.tracks.iter().find(|track| Some(track.id) == self.selected_audio));
                 let audio = audio.map_or("Default", |track| track.title.as_deref().or(track.language.as_deref()).unwrap_or(track.codec.as_str()));
                 items = items
-                    .push(main(Icon::Speed, "Playback speed", rate_label(self.rate), Menu::Speed))
-                    .push(main(Icon::Subtitles, "Subtitles", "Off", Menu::Subtitles))
-                    .push(main(Icon::AudioTrack, "Audio track", audio, Menu::Audio))
-                    .push(main(Icon::Chapters, "Chapters", self.chapter(self.position).unwrap_or(""), Menu::Chapters))
-                    .push(main(Icon::VolumeHigh, "Volume", "", Menu::Volume));
+                    .push(main(Icon::Speed, "Playback speed", crate::speed::label(self.rate), Menu::Speed))
+                    .push(main(Icon::Subtitles, "Subtitles", self.subtitle_status(), Menu::Subtitles))
+                    .push(main(Icon::AudioTrack, "Audio track", audio.to_owned(), Menu::Audio))
+                    .push(main(Icon::Chapters, "Chapters", self.chapter(self.position).unwrap_or("").to_owned(), Menu::Chapters))
+                    .push(main(Icon::VolumeHigh, "Volume", String::new(), Menu::Volume));
                 if width < 720.0 {
                     items = items
                         .push(menu_row(t, Some(Icon::Playlist), "Playlist", "", false, self.sidebar_open, Message::ToggleSidebar))
@@ -227,8 +238,8 @@ impl App {
                 items = items.push(menu_row(t, Some(Icon::Appearance), "Settings", "", false, false, Message::OpenSettings(true)));
             }
             Menu::Speed => {
-                for rate in RATES {
-                    items = items.push(menu_row(t, None, rate_label(rate), "", false, self.rate == rate, Message::SetRate(rate)));
+                for (rate, label) in crate::speed::MENU {
+                    items = items.push(menu_row(t, None, label, "", false, (self.rate - rate).abs() < 1e-6, Message::SetRate(rate)));
                 }
             }
             Menu::Volume => {
@@ -248,20 +259,8 @@ impl App {
                     items = items.push(container(txt("No chapters", t.sm, t.muted)).padding(10));
                 }
             }
-            Menu::Audio => {
-                let mut tracks = self.info.iter().flat_map(|i| i.tracks.iter()).filter(|track| track.kind == TrackKind::Audio).peekable();
-                if tracks.peek().is_none() {
-                    items = items.push(container(txt("No audio tracks", t.sm, t.muted)).padding(10));
-                }
-                for track in tracks {
-                    let label = track.title.as_deref().or(track.language.as_deref()).unwrap_or(track.codec.as_str());
-                    items = items.push(menu_row(t, None, label, "", false, Some(track.id) == self.selected_audio, Message::SelectAudio(track.id)));
-                }
-            }
-            Menu::Subtitles => {
-                items = items.push(container(txt("Subtitles are off", t.sm, t.muted)).padding(10));
-                items = items.push(menu_row(t, Some(Icon::Settings), "Subtitle settings", "", false, false, Message::SettingsTab(Tab::Subtitles)));
-            }
+            Menu::Audio => items = self.audio_menu(t, items),
+            Menu::Subtitles => items = self.subtitle_menu(t, items),
         }
         let catcher = mouse_area(space().width(Length::Fill).height(Length::Fill))
             .on_press(Message::CloseMenus).interaction(iced::mouse::Interaction::Idle);
@@ -283,6 +282,9 @@ impl App {
         use iced::{mouse::Interaction as I, window::Direction as D};
         let video = mouse_area(self.video()).on_press(Message::WinDrag).on_double_click(Message::BackToFull);
         let mut layers = stack![video].clip(true);
+        if let Some(subtitles) = self.subtitle_layer(0.0) {
+            layers = layers.push(subtitles);
+        }
         let fade = self.chrome_alpha();
         if fade > 0.0 {
             let t = t.faded(fade);
@@ -456,12 +458,6 @@ fn avatar_row<'a>(t: Tokens, initials: &'a str, name: &'a str, role: &'a str) ->
         space().width(Length::Fill),
         txt(role, t.xs, t.muted),
     ].align_y(Alignment::Center).spacing(8).into()
-}
-
-fn rate_label(rate: f64) -> &'static str {
-    match rate {
-        0.5 => "0.5×", 0.75 => "0.75×", 1.25 => "1.25×", 1.5 => "1.5×", 2.0 => "2×", _ => "1×",
-    }
 }
 
 fn menu_row<'a>(

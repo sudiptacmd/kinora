@@ -8,7 +8,9 @@ mod icons;
 mod photo;
 mod poster;
 mod seek;
+mod speed;
 mod style;
+mod subs;
 mod ui;
 
 use app::{App, window_settings};

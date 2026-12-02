@@ -32,7 +32,7 @@ impl App {
             Tab::Appearance => self.appearance_tab(t),
             Tab::Playback => self.playback_tab(t),
             Tab::Shortcuts => self.shortcuts_tab(t),
-            Tab::Subtitles => settings_section(t, "Subtitles", "Subtitle rendering and search arrive in a later release."),
+            Tab::Subtitles => self.subtitles_tab(t),
             Tab::Together => settings_section(t, "Watch Together", "Room and invite settings will be available with Watch Together."),
             Tab::Privacy => settings_section(t, "Privacy", "Playback history is stored on this device. Use Clear history to remove saved entries."),
         };
@@ -134,6 +134,12 @@ impl App {
             ("Esc", "Close the open panel or exit full screen"),
             ("M", "Mute"),
             (", / .", "Step one frame back or forward"),
+            ("[ / ]", "Slower or faster by 0.1x"),
+            ("\\", "Reset speed to 1x"),
+            ("- / =", "Audio delay -50 or +50 ms"),
+            ("Z / X", "Subtitle delay -100 or +100 ms"),
+            ("V", "Cycle subtitle tracks"),
+            ("B", "Cycle audio tracks"),
             (if cfg!(target_os = "macos") { "Cmd+T" } else { "Ctrl+T" }, "Always on top"),
             ("Double-click", "Full screen, or back to full player in Mini"),
         ] {

@@ -3,6 +3,9 @@
 mod photo;
 mod player;
 mod settings;
+mod subsearch;
+mod subtitles;
+mod tracks;
 
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, stack, text, tooltip};
 use iced::{Alignment, Color, Element, Length, Padding};
