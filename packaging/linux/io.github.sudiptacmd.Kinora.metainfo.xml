@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.sudiptacmd.Kinora</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <name>Kinora</name>
+  <summary>Fast, light and secure media player and photo viewer</summary>
+  <developer id="io.github.sudiptacmd">
+    <name>Kinora contributors</name>
+  </developer>
+  <description>
+    <p>
+      Kinora is an open-source media player and photo viewer written in Rust. It plays practically
+      any audio and video format through FFmpeg, opens photos instantly, and decodes untrusted media
+      in a sandboxed helper process.
+    </p>
+    <ul>
+      <li>Wide format coverage, hardware decoding and subtitles (SRT, ASS/SSA, WebVTT, bitmap)</li>
+      <li>Playlists, resume position, seek previews, chapters, A-B loop and screenshots</li>
+      <li>Pitch-preserving playback speed, equalizer, dialogue boost and night mode</li>
+      <li>Fast photo viewer with prefetching, zoom, rotation and EXIF information</li>
+      <li>Built-in themes and layouts, including a Picture-in-Picture mini player</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.sudiptacmd.Kinora.desktop</launchable>
+  <url type="homepage">https://github.com/sudiptacmd/kinora</url>
+  <url type="bugtracker">https://github.com/sudiptacmd/kinora/issues</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Player</category>
+  </categories>
+  <provides>
+    <binary>kinora</binary>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-02">
+      <description>
+        <p>First stable release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

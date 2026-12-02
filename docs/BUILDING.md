@@ -40,3 +40,6 @@ cargo build
 On Linux and macOS, Cargo finds system FFmpeg through `pkg-config`; the `.cargo/config.toml` defaults only apply to
 `x86_64-pc-windows-msvc`.
 `rust-toolchain.toml` pins `channel = "stable"` (MSVC on Windows, GNU on Linux/macOS).
+
+## Packaging
+Release packages (AppImage/tar.gz, MSI/zip, app/dmg) are built by the scripts in `packaging/`; see `docs/RELEASING.md`.

@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Kinora</string>
+  <key>CFBundleDisplayName</key><string>Kinora</string>
+  <key>CFBundleIdentifier</key><string>io.github.sudiptacmd.Kinora</string>
+  <key>CFBundleExecutable</key><string>kinora</string>
+  <key>CFBundleIconFile</key><string>Kinora</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Kinora contributors. Licensed under MPL-2.0.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Video</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.movie</string><string>public.mpeg-4</string><string>com.apple.quicktime-movie</string>
+        <string>public.avi</string><string>public.mpeg</string><string>public.mpeg-2-transport-stream</string>
+        <string>org.matroska.mkv</string><string>org.webmproject.webm</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>mkv</string><string>mp4</string><string>m4v</string><string>mov</string><string>avi</string>
+        <string>webm</string><string>wmv</string><string>flv</string><string>ts</string><string>mpg</string>
+        <string>mpeg</string><string>3gp</string><string>ogv</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Audio</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.audio</string><string>public.mp3</string><string>public.mpeg-4-audio</string>
+        <string>org.xiph.flac</string><string>com.microsoft.waveform-audio</string><string>public.aiff-audio</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>mp3</string><string>flac</string><string>ogg</string><string>opus</string><string>m4a</string>
+        <string>wav</string><string>aac</string><string>wma</string><string>aiff</string><string>mka</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Image</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.image</string><string>public.jpeg</string><string>public.png</string><string>com.compuserve.gif</string>
+        <string>org.webmproject.webp</string><string>public.avif</string><string>public.jpeg-xl</string>
+        <string>com.microsoft.bmp</string><string>public.tiff</string><string>public.heic</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>jpg</string><string>jpeg</string><string>png</string><string>gif</string><string>webp</string>
+        <string>avif</string><string>jxl</string><string>bmp</string><string>tif</string><string>tiff</string>
+        <string>heic</string><string>qoi</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>
