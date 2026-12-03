@@ -15,13 +15,13 @@ fn sub(msg: SubMsg) -> Message {
     Message::Sub(msg)
 }
 
-fn heading<'a>(t: Tokens, label: &'static str) -> El<'a> {
+pub(super) fn heading<'a>(t: Tokens, label: &'static str) -> El<'a> {
     container(txt(label, t.xs, t.muted).font(style::bold()))
         .padding([10, 10])
         .into()
 }
 
-fn row_item<'a>(
+pub(super) fn row_item<'a>(
     t: Tokens,
     icon: Option<Icon>,
     label: String,

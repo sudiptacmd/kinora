@@ -16,6 +16,7 @@ impl App {
             (Tab::Playback, "Playback", Icon::Play),
             (Tab::Subtitles, "Subtitles", Icon::Subtitles),
             (Tab::Shortcuts, "Shortcuts", Icon::Keyboard),
+            (Tab::Audio, "Audio", Icon::Speaker),
             (Tab::Together, "Watch Together", Icon::Together),
             (Tab::Privacy, "Privacy", Icon::Privacy),
         ];
@@ -48,6 +49,7 @@ impl App {
             Tab::Playback => self.playback_tab(t),
             Tab::Shortcuts => self.keybinds_tab(t),
             Tab::Subtitles => self.subtitles_tab(t),
+            Tab::Audio => self.audio_tab(t),
             Tab::Together => settings_section(
                 t,
                 "Watch Together",
@@ -75,7 +77,7 @@ impl App {
             let mut first = row![].spacing(4);
             let mut second = row![].spacing(4);
             for (i, tab) in tabs.into_iter().enumerate() {
-                if i < 3 {
+                if i < 4 {
                     first = first.push(tab_button(tab));
                 } else {
                     second = second.push(tab_button(tab));

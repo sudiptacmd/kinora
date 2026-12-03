@@ -8,10 +8,14 @@ license.workspace = true
 [features]
 default = []
 # FFmpeg backend. Needs FFmpeg dev libraries (FFMPEG_DIR) and libclang at build time.
-ffmpeg = ["dep:ffmpeg-next", "dep:postcard", "dep:serde", "dep:memmap2", "dep:rustix", "dep:libc", "dep:landlock", "dep:seccompiler", "dep:windows-sys"]
+ffmpeg = ["dep:kinora-capture", "dep:ffmpeg-next", "dep:postcard", "dep:serde", "dep:memmap2", "dep:rustix", "dep:libc", "dep:landlock", "dep:seccompiler", "dep:windows-sys"]
+
+# Real cameras (nokhwa) for the Watch Together webcam engine; the fake camera is always available.
+native-camera = ["kinora-capture?/native"]
 
 [dependencies]
 kinora-core.workspace = true
+kinora-capture = { workspace = true, optional = true }
 bytes.workspace = true
 crossbeam-channel.workspace = true
 thiserror.workspace = true
@@ -45,4 +49,8 @@ required-features = ["ffmpeg"]
 [[test]]
 name = "movie_transcode"
 harness = false
+required-features = ["ffmpeg"]
+
+[[test]]
+name = "camera_rt"
 required-features = ["ffmpeg"]

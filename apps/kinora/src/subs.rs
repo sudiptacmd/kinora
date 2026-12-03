@@ -692,6 +692,11 @@ impl App {
                 "toast" => tasks.push(self.update(Message::Toast(value.to_owned()))),
                 "sidebar" => tasks.push(self.update(Message::ToggleSidebar)),
                 "together" => tasks.push(self.update(Message::ToggleTogether)),
+                other if other.starts_with("rt_") => {
+                    if let Some(task) = self.rt_debug_action(other, value) {
+                        tasks.push(task);
+                    }
+                }
                 "url" => tasks.push(self.update(Message::Extra(ExtraMsg::ShowUrl))),
                 "ab" => {
                     tasks.push(self.update(Message::Extra(ExtraMsg::AbLoop)));

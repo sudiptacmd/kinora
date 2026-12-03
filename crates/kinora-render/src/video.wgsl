@@ -8,7 +8,7 @@ struct Params {
     yuv: vec4<f32>,    // y_offset, y_scale, chroma_offset, chroma_scale
     coef: vec4<f32>,   // Cr->R, Cb->G, Cr->G, Cb->B
     view: vec4<f32>,   // viewport width, height in pixels, corner radius in pixels, _
-    flags: vec4<u32>,  // mode (0 NV12, 1 I420, 2 RGBA, 3 P010, 4 I010), scaler (0 linear, 1 cubic), srgb_target, _
+    flags: vec4<u32>,  // mode (0 NV12, 1 I420, 2 RGBA, 3 P010, 4 I010), scaler (0 linear, 1 cubic), srgb_target, mirror
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -28,7 +28,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     let xy = mix(p.dest.xy, p.dest.zw, corner);
     var o: VsOut;
     o.pos = vec4<f32>(xy.x * 2.0 - 1.0, 1.0 - xy.y * 2.0, 0.0, 1.0);
-    o.uv = corner;
+    // flags.w = 1 mirrors the picture horizontally (self-view tiles).
+    o.uv = vec2<f32>(select(corner.x, 1.0 - corner.x, p.flags.w == 1u), corner.y);
     return o;
 }
 

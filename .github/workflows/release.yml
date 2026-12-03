@@ -372,7 +372,7 @@ jobs:
         with:
           path: third_party
           # Bump the suffix when the configure flags below change. The key includes the architecture.
-          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-v4
+          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-libvpx1.15.0-v5
 
       - name: Build an LGPL-only FFmpeg 9.1 from source
         env:
@@ -386,21 +386,37 @@ jobs:
           rm -rf third_party && mkdir -p third_party && cd third_party
           curl -fsSL -o ffmpeg-src.tar.gz https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz
           mkdir src && tar -xzf ffmpeg-src.tar.gz --strip-components=1 -C src
+          # libvpx (BSD-3-Clause + patent grant) for the Watch Together webcam encoder (VP8). Built static and
+          # position-independent so it ends up inside the FFmpeg dylibs; nothing else is linked.
+          curl -fsSL -o libvpx-src.tar.gz https://github.com/webmproject/libvpx/archive/refs/tags/v1.15.0.tar.gz
+          mkdir vpx-src && tar -xzf libvpx-src.tar.gz --strip-components=1 -C vpx-src
+          (cd vpx-src && ./configure --prefix="$(cd .. && pwd -P)/libvpx" --enable-pic --enable-vp8 --enable-vp9 \
+            --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-shared --enable-static \
+            --enable-realtime-only --enable-runtime-cpu-detect \
+            && make -j"$(sysctl -n hw.ncpu)" && make install)
+          cp vpx-src/LICENSE ./LIBVPX-LICENSE.txt
           cd src
-          # No --enable-gpl / --enable-nonfree and no external codec libraries: stays LGPL-2.1+.
+          # No --enable-gpl / --enable-nonfree; libvpx is the only external codec library: stays LGPL-2.1+.
           # Absolute prefix without "src/..": the dylib install names must survive deleting src/.
-          ./configure --prefix="$(cd .. && pwd -P)/ffmpeg" --enable-shared --disable-static --disable-programs \
+          PKG_CONFIG_PATH="$(cd .. && pwd -P)/libvpx/lib/pkgconfig" ./configure --prefix="$(cd .. && pwd -P)/ffmpeg" \
+            --enable-shared --disable-static --disable-programs \
             --disable-doc --disable-debug --disable-autodetect \
-            --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox
+            --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox \
+            --enable-libvpx
+          # Fail the build early if the encoder did not make it in.
+          grep -q "define CONFIG_LIBVPX_VP8_ENCODER 1" config_components.h
           make -j"$(sysctl -n hw.ncpu)"
           make install
           cp COPYING.LGPLv2.1 ../ffmpeg/
-          cd .. && rm -rf src
+          cp ../LIBVPX-LICENSE.txt ../ffmpeg/
+          # CI check: the built libavcodec must expose the libvpx VP8 encoder (webcam sender for Watch Together).
+          nm -gU ../ffmpeg/lib/libavcodec.*.dylib | grep -q ff_libvpx_vp8_encoder
+          cd .. && rm -rf src vpx-src
           cd ..
           fi
           mkdir -p target/ffmpeg-compliance
           { echo "FFmpeg n9.1 built from upstream source by the release workflow ($ARCH, native build)"; \
-            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox"; \
+            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox --enable-libvpx (libvpx 1.15.0 built static from source, BSD-3-Clause)"; \
             echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz"; } > "target/ffmpeg-compliance/FFMPEG-BUILD-INFO-macos-$ARCH.txt"
           # The source tarball is identical for both architectures: attach it once.
           if [ "$ARCH" = aarch64 ]; then cp third_party/ffmpeg-src.tar.gz target/ffmpeg-compliance/ffmpeg-source-n9.1.tar.gz; fi

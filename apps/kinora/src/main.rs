@@ -8,6 +8,7 @@ mod bg;
 mod capture;
 mod config;
 mod engine;
+mod fakert;
 mod icons;
 mod keymap;
 mod photo;
@@ -20,6 +21,7 @@ mod speed;
 mod style;
 mod subs;
 mod thumbs;
+mod tiles;
 mod ui;
 mod urls;
 

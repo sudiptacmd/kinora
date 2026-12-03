@@ -18,9 +18,12 @@ use crate::style::Tokens;
 
 mod appearance;
 mod extra;
+mod rt;
 mod together;
 pub use appearance::Msg as AppearanceMsg;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
+pub use rt::{Msg as RtMsg, Participant, TileAct, cam_tier_label, mode_label, tier_label};
+pub use rt::{PolicyEdit, projected_upload_kbps};
 pub use together::Msg as TogetherMsg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +42,10 @@ pub enum Menu {
     Chapters,
     Audio,
     Subtitles,
+    /// Microphone, speaker and camera pickers (Watch Together).
+    Devices,
+    /// Movie quality chip (Watch Together viewers).
+    Quality,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +54,7 @@ pub enum Tab {
     Playback,
     Shortcuts,
     Subtitles,
+    Audio,
     Together,
     Privacy,
 }
@@ -61,6 +69,7 @@ pub enum Message {
     FontLoaded(bool),
     Tick(Instant),
     Key(Key, Modifiers),
+    KeyUp(Key, Modifiers),
     Keybinds(crate::ui::keybinds::Msg),
     CursorMoved(Point),
     WinResized(Size),
@@ -124,6 +133,7 @@ pub enum Message {
     Appearance(appearance::Msg),
     Extra(extra::Msg),
     Together(together::Msg),
+    Rt(rt::Msg),
     #[cfg(debug_assertions)]
     ScreenshotSaved(Result<PathBuf, String>),
 }
@@ -202,6 +212,7 @@ pub struct App {
     pub keymap: Keymap,
     pub kb: crate::ui::keybinds::Editor,
     pub tg: together::State,
+    pub rt: rt::State,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
@@ -319,6 +330,7 @@ impl App {
         engine.command(Command::SetVolume(cfg.volume));
         engine.command(Command::SetMuted(cfg.muted));
         let ap = appearance::State::new(&cfg);
+        let cfg_rt = cfg.rt.clone();
         let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
@@ -355,6 +367,7 @@ impl App {
             keymap,
             kb: Default::default(),
             tg: together::State::new(),
+            rt: rt::State::new(&cfg_rt),
             wake_tx,
             startup,
             first_window_frame: true,
@@ -963,6 +976,12 @@ impl App {
             };
         }
         let action = self.keymap.lookup(self.key_scope(), &key, mods);
+        if let Some(task) = self.rt_key(&key, mods) {
+            return task;
+        }
+        if let Some(task) = action.and_then(|a| self.rt_action(a)) {
+            return task;
+        }
         if let Some(task) = self.subs_key(action) {
             return task;
         }
@@ -1009,6 +1028,10 @@ impl App {
                     self.subs.search.open = false;
                 } else if self.menu != Menu::None {
                     self.menu = Menu::None;
+                } else if self.rt.tile_menu.is_some() {
+                    self.rt.tile_menu = None;
+                } else if self.rt.settings_open {
+                    self.rt.settings_open = false;
                 } else if self.together_open {
                     self.together_open = false;
                 } else if self.ph.info_open && self.view == View::Photo {
@@ -1033,6 +1056,7 @@ impl App {
         let follow = self.subs_followup();
         let extra = self.extra_post();
         let together = self.together_post();
+        self.rt_post();
         self.refresh_chrome();
         Task::batch([task, follow, extra, together])
     }
@@ -1093,6 +1117,7 @@ impl App {
                 }
             }
             Message::Key(k, m) => return self.key(k, m),
+            Message::KeyUp(k, m) => self.rt_key_up(&k, m),
             Message::Keybinds(m) => return self.update_keybinds(m),
             Message::WinResized(s) => {
                 self.win_size = s;
@@ -1405,6 +1430,7 @@ impl App {
             Message::Appearance(m) => return self.update_appearance(m),
             Message::Extra(m) => return self.update_extra(m),
             Message::Together(m) => return self.update_together(m),
+            Message::Rt(m) => return self.update_rt(m),
             #[cfg(debug_assertions)]
             Message::ScreenshotSaved(result) => match result {
                 Ok(path) => tracing::info!(?path, "screenshot saved"),
@@ -1517,6 +1543,7 @@ impl App {
         }
         subs.extend(self.extra_subscription());
         subs.extend(self.together_subscription());
+        subs.extend(self.rt_subscription());
         subs.extend(self.photo_subscriptions());
         Subscription::batch(subs)
     }
@@ -1529,6 +1556,9 @@ fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Opti
             if status == event::Status::Ignored =>
         {
             Some(Message::Key(key, modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyReleased { key, modifiers, .. }) => {
+            Some(Message::KeyUp(key, modifiers))
         }
         Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             Some(Message::CursorMoved(position))

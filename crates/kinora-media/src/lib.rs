@@ -19,6 +19,8 @@ pub mod ffmpeg;
 #[cfg(feature = "ffmpeg")]
 pub mod remote;
 #[cfg(feature = "ffmpeg")]
+pub mod rt;
+#[cfg(feature = "ffmpeg")]
 pub mod transcode;
 
 pub use error::{MediaError, Result};
