@@ -153,16 +153,19 @@ impl App {
             .style(pick_style(t))
             .menu_style(menu_style(t));
         let go = button(
-            txt(
-                if search.busy == Busy::Searching {
-                    "Searching..."
-                } else {
-                    "Search"
-                },
-                t.sm,
-                t.accent_text,
+            container(
+                txt(
+                    if search.busy == Busy::Searching {
+                        "Searching..."
+                    } else {
+                        "Search"
+                    },
+                    t.sm,
+                    t.accent_text,
+                )
+                .font(style::bold()),
             )
-            .font(style::bold()),
+            .center_y(Length::Fill),
         )
         .padding([0, 16])
         .height(40)

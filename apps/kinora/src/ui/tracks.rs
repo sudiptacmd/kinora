@@ -30,8 +30,20 @@ fn row_item<'a>(
     message: Message,
 ) -> El<'a> {
     let mut body = row![].spacing(8).align_y(Alignment::Center);
-    if let Some(icon) = icon {
-        body = body.push(icon.view(20.0, if selected { t.accent } else { t.text }));
+    match icon {
+        Some(icon) => {
+            body = body.push(icon.view(20.0, if selected { t.accent } else { t.text }));
+        }
+        // Choices without an icon keep a check slot, so labels line up with the rows that have one.
+        None => {
+            body = body.push(if selected {
+                container(Icon::Check.view(16.0, t.accent))
+                    .center(Length::Fixed(20.0))
+                    .into()
+            } else {
+                El::from(space().width(20))
+            });
+        }
     }
     body = body
         .push(
@@ -40,9 +52,6 @@ fn row_item<'a>(
                 .wrapping(text::Wrapping::None),
         )
         .push(txt(value, t.sm, t.muted).wrapping(text::Wrapping::None));
-    if selected {
-        body = body.push(Icon::Check.view(16.0, t.accent));
-    }
     button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
@@ -73,9 +82,22 @@ fn delay_row<'a>(
         ibtn(t, Icon::Plus, later.0, later.1, false),
     ]
     .spacing(2)
-    .padding([0, 6])
+    .padding([0, 10])
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Human-friendly name of a subtitle codec.
+fn codec_label(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "mov_text" | "text" | "tx3g" => "Text".into(),
+        "subrip" | "srt" => "SRT".into(),
+        "ass" | "ssa" => "ASS".into(),
+        "webvtt" => "WebVTT".into(),
+        "hdmv_pgs_subtitle" => "PGS".into(),
+        "dvd_subtitle" => "VobSub".into(),
+        other => other.to_uppercase(),
+    }
 }
 
 fn empty_note<'a>(t: Tokens, text: &'static str) -> El<'a> {
@@ -123,7 +145,7 @@ impl App {
             sub(SubMsg::Select(Selection::Off)),
         ));
         for track in self.tracks_of(TrackKind::Subtitle) {
-            let mut value = track.codec.to_uppercase();
+            let mut value = codec_label(&track.codec);
             if track.forced {
                 value = format!("Forced · {value}");
             }

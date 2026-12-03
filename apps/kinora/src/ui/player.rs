@@ -22,17 +22,21 @@ use crate::seek::Seek;
 use crate::style::{self, Tokens};
 
 impl App {
+    fn video_radius(&self) -> f32 {
+        if self.frameless() && !self.fullscreen && !self.maximized {
+            self.tokens.r_lg
+        } else {
+            0.0
+        }
+    }
+
     fn video(&self) -> El<'_> {
         let scaling = if self.cfg.bicubic {
             Scaling::Bicubic
         } else {
             Scaling::Linear
         };
-        let radius = if self.frameless() && !self.fullscreen && !self.maximized {
-            self.tokens.r_lg
-        } else {
-            0.0
-        };
+        let radius = self.video_radius();
         let hz = self
             .info
             .as_ref()
@@ -87,7 +91,10 @@ impl App {
         let side_left = playlist && self.layout().sidebar.position == Side::Left;
         let width = self.win_size.width - if docked { side_width } else { 0.0 };
         let inset = if width < 720.0 { 12.0 } else { 24.0 };
-        let mut layers = stack![video].clip(true);
+        // Letterbox bars are black, as in a cinema, whatever the theme background is.
+        let bed = container(space().width(Length::Fill).height(Length::Fill))
+            .style(style::fill(Color::BLACK, self.video_radius()));
+        let mut layers = stack![bed, video].clip(true);
         // Subtitles sit above the video, and above the scrims when controls are overlaid.
         let mut subtitles = self.subtitle_layer(fade);
         if !(overlay && visible)
@@ -468,13 +475,7 @@ impl App {
                         .iter()
                         .find(|track| Some(track.id) == self.selected_audio)
                 });
-                let audio = audio.map_or("Default", |track| {
-                    track
-                        .title
-                        .as_deref()
-                        .or(track.language.as_deref())
-                        .unwrap_or(track.codec.as_str())
-                });
+                let audio = audio.map_or_else(|| "Default".to_owned(), crate::subs::track_label);
                 items = items
                     .push(main(
                         Icon::Speed,
@@ -488,12 +489,7 @@ impl App {
                         self.subtitle_status(),
                         Menu::Subtitles,
                     ))
-                    .push(main(
-                        Icon::AudioTrack,
-                        "Audio track",
-                        audio.to_owned(),
-                        Menu::Audio,
-                    ))
+                    .push(main(Icon::AudioTrack, "Audio track", audio, Menu::Audio))
                     .push(main(
                         Icon::Chapters,
                         "Chapters",
@@ -684,21 +680,24 @@ impl App {
                 label = label.push(txt("Now playing", t.xs, t.muted));
             }
             let item = button(
-                row![
-                    media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
-                    container(label).width(Length::Fill).clip(true),
-                    txt(
-                        if duration > 0 {
-                            fmt_time(duration)
-                        } else {
-                            String::new()
-                        },
-                        t.sm,
-                        t.muted
-                    ),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
+                        container(label).width(Length::Fill).clip(true),
+                        txt(
+                            if duration > 0 {
+                                fmt_time(duration)
+                            } else {
+                                String::new()
+                            },
+                            t.sm,
+                            t.muted
+                        ),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .center_y(Length::Fill),
             )
             .padding(0)
             .height(62)
