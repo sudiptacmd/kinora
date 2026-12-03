@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Build Kinora.app and a .dmg on macOS.
 #
-#   packaging/macos/build-macos.sh
+#   packaging/macos/build-macos.sh                       # single-architecture .app + .dmg (native arch)
+#   packaging/macos/build-macos.sh --app-only            # release step 1: bundle + license docs, no signing/dmg;
+#                                                        #   leaves target/macos-work/Kinora.app
+#   packaging/macos/build-macos.sh --universal ARM.app X86.app
+#                                                        # release step 2: lipo-merge the two --app-only bundles
+#                                                        #   into one universal app, sign it, write the .dmg
 #
 # Environment:
 #   FFMPEG_DIR   prefix of an LGPL-only FFmpeg 9.1 shared build (lib/*.dylib). Required for releases
@@ -20,12 +25,36 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 version="${VERSION:-$(cargo metadata --no-deps --format-version 1 | python3 -c \
   'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="kinora"))')}"
 arch="$(uname -m)"; [ "$arch" = arm64 ] && arch=aarch64
+mode=full
+case "${1:-}" in
+  --app-only) mode=app ;;
+  --universal) mode=universal; arm_app="${2:?arm64 .app}"; x86_app="${3:?x86_64 .app}"; arch=universal ;;
+  "") ;;
+  *) echo "unknown argument $1" >&2; exit 2 ;;
+esac
 name="Kinora-$version-macos-$arch"
 out="$target/dist"
 work="$target/macos-work"
 app="$work/Kinora.app"
 frameworks="$app/Contents/Frameworks"
 
+if [ "$mode" = universal ]; then
+  # Merge two single-architecture bundles that were built with identical layouts: every Mach-O file
+  # (the executable and the bundled FFmpeg dylibs) becomes a fat file; install names are identical.
+  rm -rf "$work"; mkdir -p "$work" "$out"
+  cp -R "$arm_app" "$app"
+  while IFS= read -r f; do
+    rel="${f#"$app"/}"
+    [ -f "$x86_app/$rel" ] || { echo "$rel missing from the x86_64 bundle" >&2; exit 1; }
+    lipo -create "$f" "$x86_app/$rel" -output "$f.fat"; mv "$f.fat" "$f"
+  done < <(find "$app/Contents/MacOS" "$app/Contents/Frameworks" -type f)
+  [ "$(find "$app/Contents/Frameworks" -type f | wc -l)" = "$(find "$x86_app/Contents/Frameworks" -type f | wc -l)" ] \
+    || { echo "the two bundles ship different libraries" >&2; exit 1; }
+  # Each architecture was built from the same FFmpeg source with the same flags; ship both build records.
+  lic="$app/Contents/Resources/licenses"
+  mv "$lic/FFMPEG-BUILD-INFO.txt" "$lic/FFMPEG-BUILD-INFO-aarch64.txt"
+  cp "$x86_app/Contents/Resources/licenses/FFMPEG-BUILD-INFO.txt" "$lic/FFMPEG-BUILD-INFO-x86_64.txt"
+else
 [ -n "${SKIP_BUILD:-}" ] || cargo build --release --locked -p kinora
 rm -rf "$work"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$frameworks" "$out"
 
@@ -67,6 +96,9 @@ cp apps/kinora/assets/fonts/OFL-Inter.txt "$docs/OFL-Inter.txt"
 [ -f "${FFMPEG_DIR:-/nonexistent}/COPYING.LGPLv2.1" ] && cp "$FFMPEG_DIR/COPYING.LGPLv2.1" "$docs/FFMPEG-LICENSE.txt"
 [ -f "${FFMPEG_BUILD_INFO:-/nonexistent}" ] && cp "$FFMPEG_BUILD_INFO" "$docs/FFMPEG-BUILD-INFO.txt"
 python3 -I packaging/common/gen-rust-notices.py "$docs/THIRD_PARTY_RUST_CRATES.txt"
+fi
+
+[ "$mode" != app ] || { echo "bundle ready: $app"; exit 0; }
 
 # ---- sign (ad-hoc by default) --------------------------------------------------------------
 identity="${SIGN_IDENTITY:--}"

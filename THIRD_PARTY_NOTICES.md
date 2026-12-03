@@ -3,20 +3,28 @@
 Kinora itself is licensed under the [Mozilla Public License 2.0](LICENSE). It includes or links
 to the following third-party software.
 
-## FFmpeg (LGPL-2.1-or-later)
+## FFmpeg (LGPL-3.0-or-later on Windows and Linux, LGPL-2.1-or-later on macOS)
 
 Kinora decodes media with the [FFmpeg](https://ffmpeg.org) libraries (libavcodec, libavformat,
 libavutil, libavfilter, libavdevice, libswscale, libswresample). Release packages ship them as
 **shared libraries** (`.dll` / `.so` / `.dylib`) next to the executable, built **without**
 `--enable-gpl` or `--enable-nonfree`, so you may replace them with a compatible build of your own.
 
-* Windows and Linux packages use the unmodified `lgpl-shared` builds from
-  [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (FFmpeg 9.1).
-* macOS packages bundle dylibs built by the release workflow directly from the upstream FFmpeg
-  `n9.1` source tarball, configured LGPL-only (no GPL or non-free components, no external codec
-  libraries); the exact version and configure flags are recorded in `FFMPEG-BUILD-INFO.txt`.
+* Windows (x64, ARM64) and Linux (x86_64, aarch64; AppImage, tar.gz, .deb and .rpm) packages use the
+  unmodified `lgpl-shared` builds from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)
+  (FFmpeg 9.1), one build per platform and architecture. Those builds are configured with
+  `--enable-version3` (and without `--enable-gpl` / `--enable-nonfree`), so the FFmpeg libraries in them are
+  licensed under the **LGPL version 3 or later**. The licence text shipped as `FFMPEG-LICENSE.txt` is the one
+  that comes with the build.
+* macOS packages (one universal dmg containing arm64 and x86_64 code) bundle dylibs built by the release
+  workflow directly from the upstream FFmpeg `n9.1` source tarball, once per architecture on a native runner,
+  configured LGPL-only without `--enable-version3` (no GPL or non-free components, no external codec
+  libraries), so they are licensed under the **LGPL version 2.1 or later**. The exact version and configure
+  flags are recorded in `FFMPEG-BUILD-INFO-aarch64.txt` and `FFMPEG-BUILD-INFO-x86_64.txt` inside the app.
+* Each release carries one `FFMPEG-BUILD-INFO-<os>-<arch>.txt` per build, and the `ffmpeg-source-*.tar.gz`
+  archive(s) of the FFmpeg commit(s) used (identical sources are attached once).
 * **Source offer:** the exact FFmpeg source used for each release is attached to that GitHub release
-  as `ffmpeg-source-<commit>.tar.gz`. See also `FFMPEG-SOURCE-OFFER.txt` in every package. Upstream:
+  as `ffmpeg-source-<commit>.tar.gz` (for macOS `ffmpeg-source-n9.1.tar.gz`). See also `FFMPEG-SOURCE-OFFER.txt` in every package. Upstream:
   <https://github.com/FFmpeg/FFmpeg>. The full LGPL text is shipped as `FFMPEG-LICENSE.txt`.
 * FFmpeg is a trademark of Fabrice Bellard. Kinora is not endorsed by the FFmpeg project.
 

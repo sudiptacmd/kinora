@@ -1,10 +1,24 @@
 name: Release
 
-# Pushing a tag such as v1.0.0 builds Linux, Windows and macOS packages and PUBLISHES a GitHub release with the
-# installers attached (versions with a pre-release suffix, e.g. 1.1.0-rc.1, are marked pre-release and don't become
-# "latest"). The website's download button picks the newest published release automatically. Pass draft: true
-# (Cut release / manual run) to review before publishing.
-# It also runs from the "Cut release" workflow (workflow_call) or by hand (workflow_dispatch) with a tag name.
+# Pushing a tag such as v1.0.0 builds every installer and PUBLISHES a GitHub release with them attached
+# (versions with a pre-release suffix, e.g. 1.1.0-rc.1, are marked pre-release and don't become "latest").
+# The website's download button picks the newest published release automatically.
+#
+# Targets (one parallel job each; all on free GitHub-hosted runners):
+#   Linux   x86_64   ubuntu-24.04       AppImage, tar.gz, deb, rpm
+#   Linux   aarch64  ubuntu-24.04-arm   AppImage, tar.gz, deb, rpm
+#   Windows x64      windows-2022       msi, zip
+#   Windows arm64    windows-11-arm     msi, zip
+#   macOS   universal (arm64 on macos-15 + x86_64 on macos-15-intel, merged with lipo)   dmg
+#
+# Other ways to run it:
+#   * "Cut release" calls it (workflow_call) with the tag it just pushed (publishes; draft optional).
+#   * Actions -> Release -> Run workflow:
+#       publish = false (default): BUILD ONLY. Builds every package from `ref` (a branch or tag) and uploads
+#                  them as workflow artifacts, nothing is released. Use it to prove the installers build
+#                  before tagging.
+#       publish = true: rebuilds the existing tag in `tag` and creates its GitHub release (fails if that
+#                  release already exists).
 on:
   push:
     tags: ["v*"]
@@ -19,17 +33,31 @@ on:
         description: "Existing tag to build, e.g. v1.0.0"
         required: true
         type: string
+      publish:
+        description: "Publish a release (true) or only upload the packages as workflow artifacts (false)"
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
-      draft:
-        description: "Create the release as a draft instead of publishing it"
+      ref:
+        description: "Build-only: branch or tag to build (default: the branch this workflow was started from)"
+        required: false
+        type: string
+      publish:
+        description: "Publish a release for `tag` (otherwise build only and upload workflow artifacts)"
         required: false
         type: boolean
         default: false
       tag:
-        description: "Existing tag to build, e.g. v1.0.0"
-        required: true
+        description: "Publish only: existing tag to release, e.g. v1.0.0"
+        required: false
         type: string
+      draft:
+        description: "Publish only: create the release as a draft instead of publishing it"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,48 +65,111 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # Tag push: the pushed tag. workflow_call / workflow_dispatch: the tag input.
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  linux:
+  prepare:
     runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.meta.outputs.ref }}
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
+      draft: ${{ steps.meta.outputs.draft }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Work out what to build
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_PUBLISH: ${{ inputs.publish }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_REF: ${{ inputs.ref }}
+          IN_DRAFT: ${{ inputs.draft }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            publish=true; tag="$REF_NAME"; draft=false
+          else
+            publish="${IN_PUBLISH:-false}"; tag="$IN_TAG"; draft="${IN_DRAFT:-false}"
+          fi
+          if [ "$publish" = true ]; then
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::publishing needs a tag like v1.0.0 (got '$tag')"; exit 1; }
+            ref="refs/tags/$tag"
+          else
+            ref="${IN_REF:-$REF_NAME}"
+            [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref '$ref'"; exit 1; }
+            draft=false
+          fi
+          { echo "ref=$ref"; echo "tag=$tag"; echo "publish=$publish"; echo "draft=$draft"; } >> "$GITHUB_OUTPUT"
+          echo "publish=$publish tag=$tag ref=$ref draft=$draft"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+          persist-credentials: false
+
+      - name: Check the tag matches the crate version
+        id: ver
+        env:
+          PUBLISH: ${{ steps.meta.outputs.publish }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="kinora"))')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "v$version" != "$TAG" ]; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::tag $TAG != Cargo version v$version"; exit 1
+            elif [ -n "$TAG" ]; then
+              echo "::warning::tag $TAG != Cargo version v$version (build-only run, continuing)"
+            fi
+          fi
+
+  linux:
+    name: linux-${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,  runner: ubuntu-24.04,     btbn: linux64 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, btbn: linuxarm64 }
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
-
-      - name: Check the tag matches the crate version
-        run: |
-          version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="kinora"))')"
-          test "v$version" = "$RELEASE_TAG" || { echo "tag $RELEASE_TAG != Cargo version v$version"; exit 1; }
+          shared-key: release-linux-${{ matrix.arch }}
 
       - name: Linux deps + FFmpeg 9.1 (BtbN LGPL shared)
         run: |
           sudo apt-get update
           sudo apt-get install -y clang pkg-config libasound2-dev libx11-dev libxcursor-dev \
-            libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libvulkan-dev librsvg2-bin appstream
-          curl -fsSL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-lgpl-shared-9.1.tar.xz
+            libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libvulkan-dev librsvg2-bin appstream rpm
+          curl -fsSL -o ff.tar.xz "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-${{ matrix.btbn }}-lgpl-shared-9.1.tar.xz"
           mkdir -p third_party/ffmpeg && tar -xf ff.tar.xz --strip-components=1 -C third_party/ffmpeg
+          rm ff.tar.xz
           echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$PWD/third_party/ffmpeg/lib" >> "$GITHUB_ENV"
 
       - name: Record FFmpeg build info and fetch its source (LGPL source offer)
         run: |
-          mkdir -p target/dist
-          third_party/ffmpeg/bin/ffmpeg -version | tee target/dist/FFMPEG-BUILD-INFO-linux.txt
-          echo "FFMPEG_BUILD_INFO=$PWD/target/dist/FFMPEG-BUILD-INFO-linux.txt" >> "$GITHUB_ENV"
-          commit="$(grep -oE -m1 '\-g[0-9a-f]{7,40}' target/dist/FFMPEG-BUILD-INFO-linux.txt | head -1 | cut -c3-)"
+          mkdir -p target/dist target/ffmpeg-compliance
+          info="target/dist/FFMPEG-BUILD-INFO-linux-${{ matrix.arch }}.txt"
+          third_party/ffmpeg/bin/ffmpeg -version | tee "$info"
+          echo "FFMPEG_BUILD_INFO=$PWD/$info" >> "$GITHUB_ENV"
+          commit="$(grep -oE -m1 '\-g[0-9a-f]{7,40}' "$info" | head -1 | cut -c3-)"
           ref="${commit:-n9.1}"
-          curl -fsSL -o "target/dist/ffmpeg-source-$ref.tar.gz" "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref"
+          curl -fsSL -o "target/ffmpeg-compliance/ffmpeg-source-$ref.tar.gz" "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref"
 
+      # One release build feeds the AppImage, the tar.gz, the .deb and the .rpm.
       - name: Build AppImage and tar.gz
         run: packaging/linux/build-appimage.sh
+
+      - name: Build .deb and .rpm (nfpm)
+        run: packaging/linux/build-native-packages.sh
 
       - name: Check the AppImage contents
         run: |
@@ -86,125 +177,310 @@ jobs:
           "$GITHUB_WORKSPACE"/target/dist/Kinora-*.AppImage --appimage-extract >/dev/null
           test -x squashfs-root/usr/bin/kinora
           ls squashfs-root/usr/lib/libavcodec.so*
-          ldd squashfs-root/usr/bin/kinora | grep -i "not found" | grep -v libav | grep -v libsw && exit 1 || true
+          # LD_LIBRARY_PATH (set for the build) would hide missing libraries.
+          env -u LD_LIBRARY_PATH ldd squashfs-root/usr/bin/kinora | tee ldd.txt
+          ! grep -i "not found" ldd.txt
+
+      - name: Check the .deb installs
+        run: |
+          deb="$(ls target/dist/Kinora-*.deb)"
+          dpkg-deb -I "$deb"
+          test "$(dpkg-deb -f "$deb" Architecture)" = "${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }}"
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          test -L /usr/bin/kinora && test -x /opt/kinora/bin/kinora
+          test -f /usr/share/applications/io.github.sudiptacmd.Kinora.desktop
+          test -f /usr/share/metainfo/io.github.sudiptacmd.Kinora.metainfo.xml
+          ls /opt/kinora/lib/libavcodec.so*
+          # The binary has no non-GUI flag, so check that every library resolves instead.
+          env -u LD_LIBRARY_PATH ldd /usr/bin/kinora | tee ldd.txt
+          ! grep -i "not found" ldd.txt
+          sudo apt-get remove -y kinora
+          test ! -e /opt/kinora && test ! -e /usr/bin/kinora
+
+      - name: Check the .rpm (contents + install on Fedora)
+        run: |
+          rpm_file="$(ls target/dist/Kinora-*.rpm)"
+          rpm -qpi "$rpm_file"
+          test "$(rpm -qp --qf '%{ARCH}' "$rpm_file")" = "${{ matrix.arch }}"
+          rpm -qp --requires "$rpm_file"
+          rpm -qlp "$rpm_file" | tee rpm-files.txt
+          grep -qx /opt/kinora/bin/kinora rpm-files.txt
+          grep -qx /usr/bin/kinora rpm-files.txt
+          grep -q 'libavcodec\.so' rpm-files.txt
+          grep -qx /usr/share/applications/io.github.sudiptacmd.Kinora.desktop rpm-files.txt
+          # Resolve the dependencies for real on Fedora (dnf maps the soname requirements to packages).
+          docker run --rm -v "$PWD/target/dist:/pkgs:ro" fedora:latest sh -ec '
+            dnf install -y --setopt=install_weak_deps=False /pkgs/Kinora-*.rpm
+            ldd /opt/kinora/bin/kinora | tee /tmp/ldd.txt
+            ! grep -i "not found" /tmp/ldd.txt
+            test -x /usr/bin/kinora'
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: pkg-linux-${{ matrix.arch }}
           path: target/dist/*
           if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffsrc-linux-${{ matrix.arch }}
+          path: target/ffmpeg-compliance/*
+          if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
 
   windows:
-    runs-on: windows-2022
+    name: windows-${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64,   runner: windows-2022,   btbn: win64,    machine: '0x8664', rust: stable-x86_64-pc-windows-msvc }
+          - { arch: arm64, runner: windows-11-arm, btbn: winarm64, machine: '0xAA64', rust: stable-aarch64-pc-windows-msvc }
+    env:
+      # Overrides rust-toolchain.toml's plain "stable" so the host triple matches the runner.
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # Pin the host triple so the ARM64 runner builds a native aarch64 exe, not an emulated x64 one.
+          toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
+          shared-key: release-windows-${{ matrix.arch }}
+
+      # The ARM64 image ships fewer tools; make sure the ones the build scripts use exist.
+      - uses: actions/setup-python@v5
+        if: matrix.arch == 'arm64'
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        if: matrix.arch == 'arm64'
+        with:
+          dotnet-version: "8.0.x"
 
       - name: Windows FFmpeg 9.1 (BtbN LGPL shared)
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip -OutFile ff.zip
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-${{ matrix.btbn }}-lgpl-shared-9.1.zip" -OutFile ff.zip
           Expand-Archive ff.zip -DestinationPath ffx
+          Remove-Item ff.zip
           New-Item -ItemType Directory -Force third_party | Out-Null
           Move-Item (Get-ChildItem ffx)[0].FullName third_party/ffmpeg
           "FFMPEG_DIR=$PWD\third_party\ffmpeg" | Out-File -Append $env:GITHUB_ENV
-          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append $env:GITHUB_ENV
           "$PWD\third_party\ffmpeg\bin" | Out-File -Append $env:GITHUB_PATH
+
+      - name: libclang for bindgen
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path "$dir\libclang.dll")) {
+            Write-Warning 'LLVM not preinstalled; installing it with Chocolatey'
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path "$dir\libclang.dll")) { throw 'libclang.dll not found' }
+          "LIBCLANG_PATH=$dir" | Out-File -Append $env:GITHUB_ENV
+          rustc -vV
 
       - name: Record FFmpeg build info and fetch its source (LGPL source offer)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force target/dist | Out-Null
-          $info = "$PWD\target\dist\FFMPEG-BUILD-INFO-windows.txt"
+          New-Item -ItemType Directory -Force target/dist, target/ffmpeg-compliance | Out-Null
+          $info = "$PWD\target\dist\FFMPEG-BUILD-INFO-windows-${{ matrix.arch }}.txt"
           & third_party\ffmpeg\bin\ffmpeg.exe -version | Out-File -Encoding utf8 $info
           Get-Content $info
           "FFMPEG_BUILD_INFO=$info" | Out-File -Append $env:GITHUB_ENV
           $m = [regex]::Match((Get-Content $info -Raw), '-g([0-9a-f]{7,40})')
           $ref = if ($m.Success) { $m.Groups[1].Value } else { 'n9.1' }
-          Invoke-WebRequest -Uri "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref" -OutFile "target/dist/ffmpeg-source-$ref.tar.gz"
+          Invoke-WebRequest -Uri "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref" -OutFile "target/ffmpeg-compliance/ffmpeg-source-$ref.tar.gz"
 
-      - name: Install WiX v4
+      - name: Install WiX v5
         run: |
-          dotnet tool install --global wix --version 4.0.5
-          wix extension add -g WixToolset.UI.wixext/4.0.5
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
 
       - name: Build zip and MSI
         shell: pwsh
-        run: ./packaging/windows/build-windows.ps1
+        run: ./packaging/windows/build-windows.ps1 -Arch ${{ matrix.arch }}
+
+      - name: Check the MSI and zip
+        shell: pwsh
+        run: |
+          function Get-Machine($path) {
+            $b = [IO.File]::ReadAllBytes($path)
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            '0x{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
+          }
+          $msi = (Get-ChildItem target/dist/Kinora-*.msi).FullName
+          $out = Join-Path $PWD 'msi-extract'
+          $p = Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$out`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a failed: $($p.ExitCode)" }
+          $exe = Get-ChildItem $out -Recurse -Filter kinora.exe | Select-Object -First 1
+          if (-not $exe) { throw 'kinora.exe missing from the MSI' }
+          if (-not (Get-ChildItem $exe.Directory.FullName -Filter 'avcodec-*.dll')) { throw 'FFmpeg DLLs missing from the MSI' }
+          $m = Get-Machine $exe.FullName
+          if ($m -ne '${{ matrix.machine }}') { throw "MSI exe machine type $m, expected ${{ matrix.machine }}" }
+          $zip = (Get-ChildItem target/dist/Kinora-*.zip).FullName
+          Expand-Archive $zip -DestinationPath zip-extract
+          $zexe = Get-ChildItem zip-extract -Recurse -Filter kinora.exe | Select-Object -First 1
+          if (-not $zexe) { throw 'kinora.exe missing from the zip' }
+          if ((Get-Machine $zexe.FullName) -ne '${{ matrix.machine }}') { throw 'zip exe has the wrong machine type' }
+          Write-Host "OK: $($exe.FullName) is $m"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
+          name: pkg-windows-${{ matrix.arch }}
           path: target/dist/*
           if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffsrc-windows-${{ matrix.arch }}
+          path: target/ffmpeg-compliance/*
+          if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
 
-  macos:
-    runs-on: macos-latest
+  # One Kinora.app per CPU architecture (each on a native runner, with its own FFmpeg build) ...
+  macos-app:
+    name: macos-app-${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: aarch64, runner: macos-15 }
+          - { arch: x86_64,  runner: macos-15-intel }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
+          shared-key: release-macos-${{ matrix.arch }}
 
       - name: Cache the FFmpeg build
         id: ffcache
         uses: actions/cache@v4
         with:
           path: third_party
-          # Bump the suffix when the configure flags below change.
-          key: ffmpeg-n9.1-lgpl-macos-arm64-v1
+          # Bump the suffix when the configure flags below change. The key includes the architecture.
+          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-v4
 
       - name: Build an LGPL-only FFmpeg 9.1 from source
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           FF_CACHED: ${{ steps.ffcache.outputs.cache-hit }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          brew install llvm pkg-config librsvg
+          brew install llvm pkg-config librsvg nasm
           if [ "$FF_CACHED" != true ]; then
           rm -rf third_party && mkdir -p third_party && cd third_party
           curl -fsSL -o ffmpeg-src.tar.gz https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz
           mkdir src && tar -xzf ffmpeg-src.tar.gz --strip-components=1 -C src
           cd src
           # No --enable-gpl / --enable-nonfree and no external codec libraries: stays LGPL-2.1+.
-          ./configure --prefix="$PWD/../ffmpeg" --enable-shared --disable-static --disable-programs \
+          # Absolute prefix without "src/..": the dylib install names must survive deleting src/.
+          ./configure --prefix="$(cd .. && pwd -P)/ffmpeg" --enable-shared --disable-static --disable-programs \
             --disable-doc --disable-debug --disable-autodetect \
-            --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox
+            --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox
           make -j"$(sysctl -n hw.ncpu)"
           make install
           cp COPYING.LGPLv2.1 ../ffmpeg/
           cd .. && rm -rf src
           cd ..
           fi
-          mkdir -p target/dist
-          { echo "FFmpeg n9.1 built from upstream source by the release workflow"; \
-            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox"; \
-            echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz"; } > target/dist/FFMPEG-BUILD-INFO-macos.txt
-          cp third_party/ffmpeg-src.tar.gz target/dist/ffmpeg-source-n9.1.tar.gz
+          mkdir -p target/ffmpeg-compliance
+          { echo "FFmpeg n9.1 built from upstream source by the release workflow ($ARCH, native build)"; \
+            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox"; \
+            echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz"; } > "target/ffmpeg-compliance/FFMPEG-BUILD-INFO-macos-$ARCH.txt"
+          # The source tarball is identical for both architectures: attach it once.
+          if [ "$ARCH" = aarch64 ]; then cp third_party/ffmpeg-src.tar.gz target/ffmpeg-compliance/ffmpeg-source-n9.1.tar.gz; fi
           echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "FFMPEG_BUILD_INFO=$PWD/target/dist/FFMPEG-BUILD-INFO-macos.txt" >> "$GITHUB_ENV"
+          echo "FFMPEG_BUILD_INFO=$PWD/target/ffmpeg-compliance/FFMPEG-BUILD-INFO-macos-$ARCH.txt" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
 
-      - name: Build .app and .dmg (ad-hoc signed)
-        run: packaging/macos/build-macos.sh
+      - name: Build Kinora.app (unsigned, single architecture)
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$([ "$ARCH" = aarch64 ] && echo arm64 || echo x86_64)"
+          packaging/macos/build-macos.sh --app-only
+          tar -czf "target/Kinora-app-$ARCH.tar.gz" -C target/macos-work Kinora.app
+          lipo -info target/macos-work/Kinora.app/Contents/MacOS/kinora
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-app-${{ matrix.arch }}
+          path: target/Kinora-app-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffsrc-macos-${{ matrix.arch }}
+          path: target/ffmpeg-compliance/*
+          if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
+
+  # ... merged into one universal (arm64 + x86_64) Kinora.app, ad-hoc signed and wrapped in a dmg.
+  macos-universal:
+    needs: [prepare, macos-app]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-app-*
+          path: apps
+      - name: Merge with lipo, sign and build the dmg
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          for a in aarch64 x86_64; do mkdir "apps/$a" && tar -xzf "apps/macos-app-$a/Kinora-app-$a.tar.gz" -C "apps/$a"; done
+          packaging/macos/build-macos.sh --universal apps/aarch64/Kinora.app apps/x86_64/Kinora.app
+
+      - name: Check the dmg
+        run: |
+          dmg="$(ls target/dist/Kinora-*-macos-universal.dmg)"
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          trap 'hdiutil detach "$mnt" -force' EXIT
+          app="$mnt/Kinora.app"
+          bin="$app/Contents/MacOS/kinora"
+          lipo -info "$bin"
+          file "$bin"
+          test "$(lipo -archs "$bin" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+          ls "$app"/Contents/Frameworks/libavcodec*.dylib
+          for f in "$app"/Contents/Frameworks/*.dylib; do
+            test "$(lipo -archs "$f" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 " || { echo "$f is not universal"; exit 1; }
+          done
+          # Everything must be linked from inside the bundle or from the OS.
+          ! otool -L "$bin" "$app"/Contents/Frameworks/*.dylib | grep -v ':$' | awk '{print $1}' | grep -vE '^(@executable_path/|/usr/lib/|/System/)'
+          codesign --verify --deep --strict "$app"
+          ls "$app"/Contents/Resources/licenses
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-macos-universal
           path: target/dist/*
           if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
 
   release:
-    needs: [linux, windows, macos]
+    # Build-only runs (publish=false) stop above: their packages are the workflow artifacts.
+    if: ${{ needs.prepare.outputs.publish == 'true' }}
+    needs: [prepare, linux, windows, macos-universal]
     runs-on: ubuntu-24.04
     permissions:
       contents: write      # create the release
@@ -213,12 +489,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.ref }}
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: pkg-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ffsrc-*
+          path: dist-src
+
+      - name: Collect the FFmpeg build info and source (LGPL source offer)
+        run: |
+          # Build-info files are unique per target; identical source tarballs (same FFmpeg commit on every
+          # target) are attached once. Same name but different content would be an error.
+          for f in dist-src/*/*; do
+            dest="dist/$(basename "$f")"
+            if [ -e "$dest" ]; then
+              cmp -s "$f" "$dest" || { echo "::error::$dest differs between targets"; exit 1; }
+            else
+              cp "$f" "$dest"
+            fi
+          done
 
       - name: Checksums
         working-directory: dist
@@ -234,12 +528,17 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
-          DRAFT: ${{ inputs.draft && 'true' || 'false' }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
         run: |
           version="${TAG#v}"
           awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
           cat >> notes.md <<'NOTES'
+
+          ## Which file?
+          - **Windows:** `-windows-x64.msi` (Intel/AMD) or `-windows-arm64.msi` (Snapdragon etc.); `.zip` is the portable build.
+          - **macOS:** `-macos-universal.dmg` runs natively on Apple Silicon and Intel Macs.
+          - **Linux:** `.deb` (Debian, Ubuntu, Mint), `.rpm` (Fedora, openSUSE), `.AppImage` or `.tar.gz` (any distribution), each for `x86_64` and `aarch64`.
 
           ## Verify your download
           `sha256sum -c SHA256SUMS --ignore-missing`, or `gh attestation verify <file> --repo sudiptacmd/kinora`.
