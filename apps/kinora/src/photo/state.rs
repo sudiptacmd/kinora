@@ -105,6 +105,9 @@ pub struct PhotoState {
     anim_started: bool,
     boxed: (u32, u32),
     full_requested: bool,
+    /// Debug screenshots only: when the current main texture was handed to the renderer.
+    #[cfg(debug_assertions)]
+    shown_at: Option<Instant>,
 }
 
 impl std::fmt::Debug for PhotoState {
@@ -140,6 +143,8 @@ impl Default for PhotoState {
             anim_started: false,
             boxed: (1280, 768),
             full_requested: false,
+            #[cfg(debug_assertions)]
+            shown_at: None,
         }
     }
 }
@@ -198,6 +203,10 @@ impl PhotoState {
         self.decoded = (img.width, img.height);
         self.tier = tier;
         self.error = None;
+        #[cfg(debug_assertions)]
+        {
+            self.shown_at = Some(Instant::now());
+        }
     }
 
     /// True once the current photo is fully presentable (used to time debug screenshots).
@@ -845,5 +854,18 @@ impl App {
     #[cfg(debug_assertions)]
     pub(crate) fn photo_screenshot_ready(&self) -> bool {
         self.home_error.is_some() || self.ph.settled()
+    }
+
+    /// iced_wgpu uploads raster images of 2 MiB or more on a worker thread and draws nothing
+    /// until that finishes (then it requests a redraw), so a screenshot taken straight after the
+    /// texture appears would show a blank photo. Give the upload time to land first.
+    #[cfg(debug_assertions)]
+    pub(crate) fn photo_texture_resident(&self) -> bool {
+        const UPLOAD_GRACE: Duration = Duration::from_millis(600);
+        self.home_error.is_some()
+            || self
+                .ph
+                .shown_at
+                .is_some_and(|at| at.elapsed() >= UPLOAD_GRACE)
     }
 }
