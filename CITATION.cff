@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use Kinora in your work, please cite it as below."
+title: "Kinora"
+abstract: "A free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust, with peer-to-peer Watch Together and a sandboxed decoder."
+type: software
+authors:
+  - given-names: "Sudipta"
+    family-names: "Goswami"
+license: MPL-2.0
+repository-code: "https://github.com/sudiptacmd/kinora"
+url: "https://sudiptacmd.github.io/kinora/"
+keywords:
+  - media player
+  - video player
+  - photo viewer
+  - watch together
+  - rust

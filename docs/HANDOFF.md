@@ -1,7 +1,7 @@
 # Kinora — Handoff / Project State
 
 > Living document. **Update it at the end of every working session** (what changed, what's next).
-> Last updated: 2026-12-03.
+> Last updated: 2026-12-03 (v0.1.0-beta).
 
 ## 1. What this is
 Kinora: open-source (MPL-2.0) media player + photo viewer in Rust. Fast, light, secure, cross-platform,
@@ -68,23 +68,31 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Before tagging v1.0.0: push + green CI on GitHub, Windows/macOS package runs, live OpenSubtitles/SubDL test,
   real-network Together test.
 
-## 2c. Website and public repo (2026-12-03)
-- Static site in `website/` (brief: `docs/WEBSITE.md`), deployed by `.github/workflows/pages.yml` to
-  https://sudiptacmd.github.io/kinora/ (HTML validation, offline link check, JSON-LD check, then deploy).
-- SEO/AEO/GEO: per-page titles/descriptions/canonicals, OG image, JSON-LD (SoftwareApplication, FAQPage, HowTo,
-  BreadcrumbList), sitemap, `llms.txt` + `llms-full.txt`, answer-first TL;DRs, 18-question FAQ.
-- Images are the design comps (site says so); swap for real screenshots and update /download/ at v1.0.0.
-  Compare-page competitor cells come from general knowledge; re-verify before announcing.
-- Project-site limitation: robots.txt under /kinora/ is not read by crawlers (only domain root is); submit the sitemap
-  in Google Search Console / Bing Webmaster Tools instead, or move to a custom domain.
-- Community files added: CODE_OF_CONDUCT, issue forms, PR template, dependabot.
-- Repo is PUBLIC; Pages live; topics/homepage/Discussions/private vulnerability reporting enabled.
-- Releases: Actions → "Cut release" (`cut-release.yml` + `.github/scripts/cut-release.sh`) bumps
-  `[workspace.package] version`, dates CHANGELOG, commits + tags vX.Y.Z as github-actions[bot], then calls
-  `release.yml` (now also `workflow_call`/`workflow_dispatch` with `tag`) → draft release. Dry run of 1.0.0 passed;
-  a real run has not been done.
-- CI green needs: `http_stall_emits_buffering_and_recovers` is ignored on macOS (the 1.5 s HTTP stall produced no
-  Buffering events on macos-latest); investigate whether stall detection works on macOS. Branch protection on main would block the bot push. See docs/RELEASING.md.
+## 2c. Website, releases and repo (updated 2026-12-03, v0.1.0-beta)
+- **Website** `website/` rebuilt by Codex with a minimal theme (owner: first version looked "vibecoded"; design
+  system in `docs/WEBSITE.md`, built with the impeccable / design-taste-frontend / ui-ux-pro-max skills copied from
+  the owner's akij-bicycle project; no GSAP). Light/dark, real app screenshots (`website/assets/img/shots/`, captured by
+  `target/openmedia/shots.sh`-style debug runs with the Sintel and Big Buck Bunny trailers, CC BY 3.0, credited).
+  Deployed by `pages.yml` (validator ignores `fetchpriority`, `imagesrcset`, `meta media`). Keeps every indexed URL incl.
+  /vlc-alternative/, /watch-movies-with-friends/, /lightweight-video-player/, SEO/AEO/GEO JSON-LD, llms files.
+- **Download button** (`site.js`): GitHub API `releases?per_page=10` → newest stable, else newest pre-release; detects
+  OS + arch; assets matched by suffix: `-windows-(x64|arm64).(msi|zip)`, `-macos-universal.dmg`,
+  `-linux-(x86_64|aarch64).(AppImage|tar.gz|deb|rpm)`; falls back to per-OS install anchors.
+- **README** rewritten short with `docs/poster/kinora-poster.png` (3200x1800, HTML source `docs/poster/poster.html`)
+  and `docs/poster/kinora-social.png` (1280x640, for GitHub's social preview — upload is web-UI only, owner task).
+- **Release pipeline** `release.yml`: parallel matrix Linux x86_64/aarch64 (AppImage, tar.gz, deb+rpm via pinned nfpm),
+  Windows x64/arm64 (WiX 5 MSI + zip), macOS arm64 + x86_64 merged into one universal dmg (FFmpeg built from source,
+  cached per arch). Smoke tests per package (apt/dnf install, msiexec /a, lipo/codesign). Publishes the release
+  (pre-release for `-suffix` versions) unless `draft`. `workflow_dispatch` with `publish=false` = build-only check
+  (green on all 7 targets 2026-12-03, run 47018335215). Cut release: Actions → "Cut release" → version.
+- **CI** `ci.yml`: skips docs/website-only pushes, separate fmt job, no debuginfo, cache kept on failure, no release
+  build. Green on Linux/Windows/macOS. `http_stall_emits_buffering_and_recovers` still ignored on macOS (investigate).
+- **Repo**: public; Pages; Discussions; private vuln reporting; secret scanning + push protection; Dependabot alerts +
+  security fixes; delete merged branches; ruleset "Protect main" (no force-push/deletion; bot pushes still work);
+  CITATION.cff, .editorconfig. FFmpeg notices: BtbN builds are LGPL-3.0-or-later, macOS build LGPL-2.1-or-later.
+- **Owner-only actions** (free): upload `docs/poster/kinora-social.png` as the social preview (Settings → General);
+  verify the site in Google Search Console + Bing Webmaster Tools and submit `sitemap.xml`; list on AlternativeTo,
+  Flathub/winget/Homebrew/AUR later; launch posts once installers are out.
 
 ## 3. Decisions locked with the product owner
 - Name **Kinora**; license **MPL-2.0**; desktop first (Win/macOS/Linux), mobile later.
@@ -117,15 +125,23 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Codex's sandbox can't launch headless Edge; run `build.py --render` from Claude's shell instead.
 
 ## 6. Next steps (priority order)
-0. **Finish the round-3 restyle deviations** listed in §2a (Cinema scrims first), re-screenshot, compare with comps.
-1. **Performance pass** (biggest gap vs PRD): startup < 150 ms to window (lazy wgpu/FFmpeg/font init, defer probing),
-   RAM (keep frames on GPU / zero-copy HW surfaces, smaller queues, frame pools, avoid CPU NV12 copies), 4K memory.
-3. M1 features: ~~subtitles, online search, track selection, pitch-corrected speed~~ (Wave 2A, branch `wave2a`, see session log),
-   playlist/folder playback, thumbnails on seek, frame step back, HLS/DASH/RTSP.
-4. Wire Watch Together into the UI (host/guest panel, RemoteFile → FFmpeg AVIO).
-5. Verify the decoder policy and playback on native Windows and macOS, then merge the decoder sandbox branch.
+1. **v0.2.0-beta — Watch Together v2** (voice, webcams, floating tiles, room lock, cam/mic policy, per-viewer quality
+   ladder, mic/output device selection). Design approved: `docs/TOGETHER_V2.md` on branch `together-v2` (owner approved
+   all defaults; quality ladder + device selection are MUSTs). Implement in the waves listed there.
+2. Verify on real Windows/macOS machines: installers, sandbox policies, Mini frameless window (resize/drag/buttons).
+3. Perf gaps vs PRD: cold start ~170 ms (target 150); 24 MP JPEG fit ~123 ms (target 80; needs a new decode
+   strategy, re-measure on an idle machine); home RSS ~60 MB Linux (met), unmeasured on Windows/macOS.
+4. Photo viewer: large images are uploaded to the GPU asynchronously, so switching photos can show 1–2 blank frames;
+   fix by pre-allocating the texture before swapping handles (needs iced `image` allocation API).
+5. macOS: HTTP stall test ignored — check stall detection; keyboard focus rings for buttons (iced limitation).
 
 ## 7. Session log
+- 2026-12-03 (Claude Opus as manager; Sonnet/Haiku agents + Codex gpt-6.2-sol) — CI fixed and sped up; website v1
+  (responsive, OS-aware download, SEO) then rebuilt minimal by Codex with real screenshots; finished the other chats'
+  leftovers (Mini frameless, JPEG tests, Linux RAM 82→60 MB); accent colour + font choice; editable keybinds; UI/UX
+  pass (`docs/UX_AUDIT.md`); button/menu text alignment fix; white-poster fix; installers for all OS/arch (5 build-only
+  iterations: WiX 5, iconv, FFmpeg prefix, ProgId icon, duplicate verbs); poster + concise README; repo hardening;
+  Watch Together v2 designed and approved; v0.1.0-beta cut.
 - 2026-12-03 — Website + Pages CI/CD, community files, secrets audit of full history (clean), repo made public.
 - 2026-12-02/03 — Release push orchestrated by Claude Opus with Sonnet agents + Codex: waves 1–2, photos,
   sandbox, Together UI, perf, packaging/docs merged (see §2b). Main green on Linux.
