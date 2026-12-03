@@ -23,6 +23,7 @@ use crate::protocol::{
     self, AuthoredSocial, ClosedReason, Dialect, FileIdentity, FileMeta, JoinMode, JoinRequestV2,
     Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
 };
+use crate::rt::movie::{GuestMovie, MOVIE_FEATURE};
 use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
 use crate::runtime;
 use crate::session::{
@@ -87,6 +88,8 @@ pub struct GuestSession {
     sync: watch::Receiver<Option<Sync>>,
     social: broadcast::Receiver<SocialMessage>,
     remote: Option<RemoteFile>,
+    options: GuestOptions,
+    movie: Option<GuestMovie>,
     remote_stats: Option<Arc<RemoteStats>>,
     canceller: Option<ReadCanceller>,
 }
@@ -198,6 +201,19 @@ impl GuestSession {
             },
             welcome,
         );
+        let movie = remote_stats
+            .as_ref()
+            .filter(|_| dialect == Dialect::V2)
+            .map(|stats| {
+                GuestMovie::new(
+                    transport.clone(),
+                    room.clone(),
+                    outgoing.clone(),
+                    Arc::clone(stats),
+                    qos::movie_bps(file_meta.size, file_meta.duration_us),
+                )
+            });
+        let task_movie = movie.clone();
         let task_room = room.clone();
         let stats = remote_stats.clone();
         let control = tokio::spawn(async move {
@@ -207,11 +223,12 @@ impl GuestSession {
                 authored: authored_tx,
                 clock: clock_tx,
                 closed: closed_tx,
+                movie: task_movie.clone(),
             };
             let result = tokio::select! {
                 result = read_host_control(recv, dialect, &task_room, incoming) => result,
                 result = write_host_control(send, messages, &connection.0, options.clock_refresh, stats.as_deref()) => result,
-                _ = run_media(&connection.0, task_room.clone(), None, io.media), if dialect == Dialect::V2 => Ok(()),
+                _ = run_media(&connection.0, task_room.clone(), None, io.media, task_movie.as_ref()), if dialect == Dialect::V2 => Ok(()),
             };
             task_room.close();
             close_on_error(&connection.0, &result);
@@ -234,6 +251,8 @@ impl GuestSession {
             sync,
             social,
             remote,
+            options,
+            movie,
             remote_stats,
             canceller,
         })
@@ -363,6 +382,24 @@ impl GuestSession {
         self.remote.take()
     }
 
+    /// The adaptive movie stream for a v2 streaming guest.
+    pub fn movie(&self) -> Option<GuestMovie> {
+        self.movie.clone()
+    }
+
+    /// Open a fresh seekable reader when switching back to Original.
+    pub fn fresh_original(&self) -> Option<RemoteFile> {
+        let stats = self.remote_stats.clone()?;
+        let mut reader = RemoteFile::new(
+            self.connection.clone(),
+            self.runtime.clone(),
+            &self.file_meta,
+            self.options,
+        );
+        reader.stats = stats;
+        Some(reader)
+    }
+
     /// The underlying QUIC connection, for diagnostics and protocol tests.
     pub fn connection(&self) -> Connection {
         self.connection.clone()
@@ -422,7 +459,7 @@ async fn join_host(
             local_file,
             profile,
             client_version: env!("CARGO_PKG_VERSION").into(),
-            features: 0,
+            features: MOVIE_FEATURE,
         }),
     };
     write_control(dialect, &mut send, &request).await?;
@@ -494,6 +531,7 @@ struct HostFeed {
     authored: broadcast::Sender<AuthoredSocial>,
     clock: watch::Sender<ClockEstimate>,
     closed: watch::Sender<Option<ClosedReason>>,
+    movie: Option<GuestMovie>,
 }
 
 async fn read_host_control(
@@ -539,6 +577,18 @@ async fn read_host_control(
             Message::AuthoredSocial(message) => {
                 let _ = feed.social.send(message.message.clone());
                 let _ = feed.authored.send(message);
+            }
+            Message::MovieCatalog(catalog) if feed.movie.is_some() => {
+                feed.movie
+                    .as_ref()
+                    .expect("movie guest")
+                    .receive_catalog(catalog)?;
+            }
+            Message::MovieSubtitle(cue) if feed.movie.is_some() => {
+                feed.movie
+                    .as_ref()
+                    .expect("movie guest")
+                    .receive_subtitle(cue);
             }
             Message::RoomState(state) => room.receive_room(state),
             Message::RosterDelta(delta) => {
@@ -605,6 +655,10 @@ type Fetch = blocking::Receiver<io::Result<Bytes>>;
 pub struct ReadCanceller(Arc<AtomicBool>);
 
 impl ReadCanceller {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
     /// Make current and future reads fail promptly (within about 25 ms).
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
@@ -618,16 +672,16 @@ impl ReadCanceller {
 
 /// Counters shared between a RemoteFile and the session that reports on it.
 #[derive(Debug, Default)]
-struct RemoteStats {
+pub(crate) struct RemoteStats {
     buffered_ahead: AtomicU64,
-    playback_buffer: AtomicU64,
+    pub(crate) playback_buffer: AtomicU64,
     errors: AtomicU64,
     in_flight: AtomicUsize,
     rate: Mutex<f64>,
 }
 
 impl RemoteStats {
-    fn snapshot(&self) -> (u64, u64, u64) {
+    pub(crate) fn snapshot(&self) -> (u64, u64, u64) {
         let rate = *self.rate.lock().unwrap_or_else(PoisonError::into_inner);
         (
             self.buffered_ahead.load(Ordering::Relaxed),
@@ -638,7 +692,7 @@ impl RemoteStats {
 
     /// Record a finished block fetch. Fetches overlap, so scale the per-fetch
     /// rate by the number in flight to approximate link throughput.
-    fn record(&self, bytes: usize, elapsed: Duration, concurrent: usize) {
+    pub(crate) fn record(&self, bytes: usize, elapsed: Duration, concurrent: usize) {
         let secs = elapsed.as_secs_f64().max(1e-4);
         let sample = bytes as f64 / secs * concurrent.max(1) as f64;
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);

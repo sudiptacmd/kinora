@@ -174,7 +174,26 @@ impl SandboxedSource {
             Input::Reader { name, size },
             interrupt,
             &std::env::current_exe()?,
-            Some((reader, size)),
+            Some(reader::Source::Seekable(reader, size)),
+        )
+    }
+
+    /// Decode a sequential fragmented MP4 stream in the local-file sandbox. The first
+    /// fragment starts at `start_us` on the shared movie timeline. The reader must block
+    /// until bytes arrive or the stream ends. Give it a canceller if reads can stall.
+    pub fn open_live_reader(
+        reader: Box<dyn io::Read + Send>,
+        start_us: Micros,
+        interrupt: InterruptHandle,
+    ) -> Result<Self> {
+        if !(0..=wire::MAX_TIME).contains(&start_us) {
+            return Err(MediaError::Open("invalid live movie timestamp".into()));
+        }
+        Self::open_with(
+            Input::LiveReader { start_us },
+            interrupt,
+            &std::env::current_exe()?,
+            Some(reader::Source::Live(reader)),
         )
     }
 
@@ -187,7 +206,7 @@ impl SandboxedSource {
         input: Input,
         interrupt: InterruptHandle,
         executable: &Path,
-        reader: Option<(Box<dyn ReadSeek + Send>, Option<u64>)>,
+        reader: Option<reader::Source>,
     ) -> Result<Self> {
         let network = matches!(input, Input::Network(_));
         // Remote bytes can stall like a network read: show buffering.
@@ -668,7 +687,7 @@ impl Connection {
         process: WorkerProcess,
         interrupt: InterruptHandle,
         network: bool,
-        source: Option<(Box<dyn ReadSeek + Send>, Option<u64>)>,
+        source: Option<reader::Source>,
     ) -> Result<Self> {
         let WorkerProcess {
             child,
@@ -683,8 +702,8 @@ impl Connection {
         let state = Arc::new(Mutex::new(Progress::default()));
         let writer = Arc::new(Mutex::new(writer));
         let serve = source
-            .map(|(reader, size)| {
-                reader::ReaderServer::start(reader, size, Arc::clone(&writer), interrupt.clone())
+            .map(|reader| {
+                reader::ReaderServer::start(reader, Arc::clone(&writer), interrupt.clone())
             })
             .transpose()?;
         let shared = Arc::clone(&state);

@@ -77,7 +77,13 @@ pub(super) fn run(parent: u32) -> io::Result<()> {
             let reader = super::reader::IpcReader::new(chunks_rx, interrupt.clone(), size);
             Ok(ConfinedInput::Remote(Box::new(reader), name))
         }
-        Input::Reader { .. } => return Err(wire::invalid()),
+        Input::LiveReader { start_us }
+            if matches!(mode, Mode::Playback) && (0..=wire::MAX_TIME).contains(&start_us) =>
+        {
+            let reader = super::reader::IpcReader::live(chunks_rx, interrupt.clone());
+            Ok(ConfinedInput::Live(Box::new(reader), start_us))
+        }
+        Input::LiveReader { .. } | Input::Reader { .. } => return Err(wire::invalid()),
         Input::Network(uri)
             if matches!(crate::classify_uri(&uri), crate::UriKind::Network { .. }) =>
         {

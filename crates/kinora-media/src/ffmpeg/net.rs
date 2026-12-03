@@ -378,3 +378,24 @@ pub(crate) fn open_reader<R: std::io::Read + std::io::Seek + Send + 'static>(
     io.end_op();
     r.map_err(|e| MediaError::Open(e.to_string()))
 }
+
+/// Open sequential fMP4 with AVIO seeking disabled and a short stream-info probe.
+pub(crate) fn open_live_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    opts: &OpenOptions,
+    io: &Arc<IoState>,
+) -> Result<format::context::Input> {
+    let sio = format::context::StreamIo::from_read(reader)
+        .map_err(|e| MediaError::Open(e.to_string()))?;
+    let dict = dict(&[
+        ("protocol_whitelist", READER_WHITELIST.to_string()),
+        ("probesize", "32768".into()),
+        ("analyzeduration", "100000".into()),
+        ("fpsprobesize", "0".into()),
+    ]);
+    io.begin_op(Some(opts.open_timeout));
+    let result =
+        format::input_from_stream_with_interrupt(sio, Some("movie.mp4"), Some(dict), io.callback());
+    io.end_op();
+    result.map_err(|e| MediaError::Open(e.to_string()))
+}

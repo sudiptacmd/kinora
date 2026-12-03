@@ -44,6 +44,9 @@ pub enum Error {
     /// A protocol 2 join was refused with a specific reason.
     #[error(transparent)]
     JoinRefused(#[from] protocol::JoinRejectReason),
+    /// The live tier ended, restarted or could not be started.
+    #[error("movie stream ended: {0:?}")]
+    Movie(rt::movie::MovieEnd),
     /// The named step took too long.
     #[error("{0} timed out")]
     Timeout(&'static str),

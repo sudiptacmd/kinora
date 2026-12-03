@@ -17,7 +17,7 @@ crossbeam-channel.workspace = true
 thiserror.workspace = true
 png.workspace = true
 tracing.workspace = true
-ffmpeg-next = { workspace = true, optional = true }
+ffmpeg-next = { workspace = true, optional = true, features = ["filter"] }
 
 postcard = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
@@ -39,5 +39,10 @@ workspace = true
 
 [[test]]
 name = "decoder_worker"
+harness = false
+required-features = ["ffmpeg"]
+
+[[test]]
+name = "movie_transcode"
 harness = false
 required-features = ["ffmpeg"]

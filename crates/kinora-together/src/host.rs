@@ -24,6 +24,7 @@ use crate::protocol::{
     AuthoredSocial, ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, Message, Profile,
     ProtocolError, RosterDelta, SocialMessage, Sync,
 };
+use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePeer, serve_movie};
 use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
 use crate::runtime;
 use crate::session::{
@@ -70,6 +71,7 @@ pub enum HostEvent {
 pub struct HostSession {
     endpoint: Endpoint,
     listening: JoinHandle<()>,
+    movie: HostMovie,
     runtime: Handle,
     network: NetworkMode,
     file_meta: FileMeta,
@@ -111,6 +113,7 @@ impl HostSession {
         if duration_us < 0 {
             return Err(Error::Configuration("media duration must be nonnegative"));
         }
+        let movie_path = path.clone();
         let (file, file_meta) = tokio::task::spawn_blocking(move || {
             let name = path
                 .file_name()
@@ -136,7 +139,9 @@ impl HostSession {
         let (events, _) = broadcast::channel(QUEUE_CAPACITY);
         let movie_bps = qos::movie_bps(file_meta.size, file_meta.duration_us);
         let room = Room::host(movie_bps);
+        let movie = HostMovie::new(movie_path);
         let shared = Arc::new(HostState {
+            movie: movie.clone(),
             movie_bps,
             room: room.clone(),
             file: Arc::new(Mutex::new(file)),
@@ -156,6 +161,7 @@ impl HostSession {
         Ok(Self {
             endpoint,
             listening,
+            movie,
             runtime: Handle::current(),
             network,
             file_meta,
@@ -182,6 +188,11 @@ impl HostSession {
     /// Live room administration, roster and A/V transport.
     pub fn room(&self) -> Room {
         self.room.clone()
+    }
+
+    /// The shared movie ladder control and viewer tier badges.
+    pub fn movie(&self) -> HostMovie {
+        self.movie.clone()
     }
 
     /// Name, size, duration and fingerprint of the shared file.
@@ -225,6 +236,7 @@ impl HostSession {
         if !published {
             return Err(Error::Configuration("sync sequence exhausted"));
         }
+        self.movie.sync(message);
         Ok(message)
     }
 
@@ -244,6 +256,7 @@ impl HostSession {
 
 impl Drop for HostSession {
     fn drop(&mut self) {
+        self.movie.stop();
         self.room.close();
         let listening = self.listening.abort_handle();
         let endpoint = self.endpoint.clone();
@@ -257,6 +270,7 @@ impl Drop for HostSession {
 }
 
 struct HostState<F> {
+    movie: HostMovie,
     movie_bps: u64,
     file: Arc<Mutex<File>>,
     file_meta: FileMeta,
@@ -337,9 +351,13 @@ where
         Ok(dialect.read(&mut recv).await?)
     })
     .await?;
-    let (local_file, profile) = match (dialect, request) {
-        (Dialect::Legacy, Message::JoinRequest { local_file }) => (local_file, Profile::default()),
-        (Dialect::V2, Message::JoinRequestV2(request)) => (request.local_file, request.profile),
+    let (local_file, profile, features) = match (dialect, request) {
+        (Dialect::Legacy, Message::JoinRequest { local_file }) => {
+            (local_file, Profile::default(), 0)
+        }
+        (Dialect::V2, Message::JoinRequestV2(request)) => {
+            (request.local_file, request.profile, request.features)
+        }
         _ => return Err(ProtocolError::Unexpected("message before join").into()),
     };
     let mode = if local_file == Some(shared.file_meta.identity()) {
@@ -436,6 +454,7 @@ where
         id,
         room: &shared.room,
         goodput: &goodput,
+        movie: (mode == JoinMode::Stream && features & MOVIE_FEATURE != 0).then_some(&shared.movie),
     };
     let control = async {
         tokio::try_join!(
@@ -466,7 +485,7 @@ where
     let result = tokio::select! {
         result = control => result,
         result = serve_ranges(&pass, mode, &shared.file, &shared.file_meta, shared.movie_bps) => result,
-        _ = run_media(connection, shared.room.clone(), Some(id), media), if dialect == Dialect::V2 => Ok(()),
+        _ = run_media(connection, shared.room.clone(), Some(id), media, None), if dialect == Dialect::V2 => Ok(()),
         reason = async {
             let reason = wait_for_close(&mut close_timeout).await?;
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -476,6 +495,7 @@ where
             Ok(())
         }
     };
+    shared.movie.remove_viewer(id);
     drop(seat);
     let _ = shared.events.send(HostEvent::Left(approval.peer));
     result
@@ -514,6 +534,7 @@ struct GuestControl<'a> {
     id: ParticipantId,
     room: &'a Room,
     goodput: &'a AtomicU64,
+    movie: Option<&'a HostMovie>,
 }
 
 async fn read_guest_control(
@@ -558,6 +579,13 @@ async fn read_guest_control(
                     Message::Subscribe(items) => pass.room.guest_subscriptions(pass.id, items),
                     Message::KeyframeRequest(req) => pass.room.keyframe(pass.id, req),
                     Message::ViewerChoice(choice) => pass.room.viewer_choice(pass.id, choice),
+                    Message::MoviePlaying(tier) if pass.movie.is_some() => {
+                        pass.movie.expect("movie host").playing(
+                            pass.id,
+                            tier,
+                            pass.room.movie_cap(pass.id),
+                        );
+                    }
                     Message::LinkReport(bps) => pass.goodput.store(bps, Ordering::Relaxed),
                     _ => return Err(ProtocolError::Unexpected("guest control message").into()),
                 }
@@ -606,9 +634,23 @@ async fn write_guest_control(
     let mut health = tokio::time::interval(Duration::from_secs(1));
     health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut latest_sync = Some(*feed.sync.borrow_and_update());
+    let mut catalog = pass.movie.map(HostMovie::subscribe);
+    let mut subtitles = pass.movie.map(HostMovie::subtitles);
+    let mut send_catalog = catalog.is_some();
     loop {
         if let Some(Some(sync)) = latest_sync.take() {
             write_control(pass.dialect, &mut send, &Message::Sync(sync)).await?;
+        }
+        if send_catalog {
+            send_catalog = false;
+            let latest = catalog
+                .as_mut()
+                .expect("movie catalog")
+                .borrow_and_update()
+                .clone();
+            if let Some(latest) = latest {
+                write_control(pass.dialect, &mut send, &Message::MovieCatalog(latest)).await?;
+            }
         }
         if pass.dialect == Dialect::V2 {
             let snapshot = room_updates.borrow_and_update().clone();
@@ -640,6 +682,15 @@ async fn write_guest_control(
             }
             Some(req) = feed.keyframes.recv(), if pass.dialect == Dialect::V2 => {
                 write_control(pass.dialect, &mut send, &Message::KeyframeRequest(req)).await?;
+            }
+            result = async { catalog.as_mut().expect("movie catalog").changed().await }, if catalog.is_some() => {
+                result.map_err(|_| Error::Closed)?;
+                send_catalog = true;
+            }
+            event = async { subtitles.as_mut().expect("movie subtitles").recv().await }, if subtitles.is_some() => {
+                if let Ok(cue) = event {
+                    write_control(pass.dialect, &mut send, &Message::MovieSubtitle(cue)).await?;
+                }
             }
             _ = health.tick() => {
                 pass.room.update_link(pass.id, link_stats(pass.connection, pass.goodput.load(Ordering::Relaxed)));
@@ -702,7 +753,7 @@ async fn write_room_changes(
 
 struct RangeLimiter {
     requests: Mutex<Instant>,
-    bytes: AsyncMutex<qos::Pacer>,
+    bytes: Arc<AsyncMutex<qos::Pacer>>,
 }
 
 async fn serve_ranges(
@@ -716,7 +767,7 @@ async fn serve_ranges(
     let burst_start = now.checked_sub(BURST_WINDOW).unwrap_or(now);
     let limiter = Arc::new(RangeLimiter {
         requests: Mutex::new(burst_start),
-        bytes: AsyncMutex::new(qos::Pacer(now)),
+        bytes: Arc::new(AsyncMutex::new(qos::Pacer(now))),
     });
     let mut tasks = JoinSet::new();
     let size = meta.size;
@@ -745,13 +796,21 @@ async fn serve_ranges(
                 let file = Arc::clone(file);
                 let limiter = Arc::clone(&limiter);
                 let rate = qos::range_bps(movie_bps);
-                tasks.spawn(serve_range(pass.dialect, send, recv, file, size, limiter, rate));
+                let movie = pass.movie.map(|host| MoviePeer {
+                    host: host.clone(), room: pass.room.clone(), id: pass.id,
+                    connection: pass.connection.clone(), pacer: limiter.bytes.clone(),
+                });
+                let dialect = pass.dialect;
+                tasks.spawn(async move {
+                    serve_stream(dialect, send, recv, file, size, limiter, rate, movie).await
+                });
             }
         }
     }
 }
 
-async fn serve_range(
+#[allow(clippy::too_many_arguments)]
+async fn serve_stream(
     dialect: Dialect,
     mut send: SendStream,
     mut recv: RecvStream,
@@ -759,20 +818,31 @@ async fn serve_range(
     size: u64,
     limiter: Arc<RangeLimiter>,
     rate: u64,
+    movie: Option<MoviePeer>,
 ) -> Result<()> {
-    let (range, urgent) = within(IO_TIMEOUT, "range request", async {
-        let (range, urgent) = match (dialect, dialect.read(&mut recv).await?) {
-            (Dialect::Legacy, Message::Range(range)) => (range, false),
-            (Dialect::V2, Message::RangeV2(range, urgent)) => (range, urgent),
-            _ => return Err(ProtocolError::Unexpected("message on range stream").into()),
-        };
-        if range.end()? > size {
-            return Err(ProtocolError::Invalid("range outside shared file").into());
-        }
-        require_end(&mut recv).await?;
-        Ok((range, urgent))
+    let request = within(IO_TIMEOUT, "range request", async {
+        Ok(dialect.read(&mut recv).await?)
     })
     .await?;
+    let (range, urgent) = match (dialect, request) {
+        (Dialect::Legacy, Message::Range(range)) => (range, false),
+        (Dialect::V2, Message::RangeV2(range, urgent)) => (range, urgent),
+        (Dialect::V2, Message::MovieOpen(request)) if movie.is_some() => {
+            return serve_movie(movie.expect("movie host"), send, recv, request).await;
+        }
+        _ => return Err(ProtocolError::Unexpected("message on range stream").into()),
+    };
+    if range.end()? > size {
+        return Err(ProtocolError::Invalid("range outside shared file").into());
+    }
+    within(IO_TIMEOUT, "range request", require_end(&mut recv)).await?;
+    if movie
+        .as_ref()
+        .is_some_and(|peer| !peer.host.original_allowed(peer.room.movie_cap(peer.id)))
+    {
+        let _ = send.reset(1u8.into());
+        return Ok(());
+    }
     let _ = send.set_priority(qos::range_priority(urgent).value());
     let ready = {
         let mut requests = limiter
@@ -790,6 +860,12 @@ async fn serve_range(
         let mut offset = range.offset;
         let mut remaining = range.len as usize;
         while remaining > 0 {
+            if movie
+                .as_ref()
+                .is_some_and(|peer| !peer.host.original_allowed(peer.room.movie_cap(peer.id)))
+            {
+                return Err(Error::Transport("The host capped Original quality".into()));
+            }
             let len = remaining.min(qos::RANGE_CHUNK_BYTES);
             let file = Arc::clone(&file);
             let chunk = tokio::task::spawn_blocking(move || -> io::Result<Vec<u8>> {

@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub mod media;
 mod room;
+use crate::rt::movie::{MovieCatalog, MovieEnd, MovieRequest, MovieStart, MovieSubtitle};
 pub use room::*;
 
 /// ALPN identifier for protocol 2.
@@ -334,6 +335,13 @@ pub enum Message {
     ViewerChoice(Tier),
     /// Guest-to-host measured range goodput in bits per second.
     LinkReport(u64),
+    MovieCatalog(MovieCatalog),
+    MovieOpen(MovieRequest),
+    MovieStart(MovieStart),
+    MovieNext(bool),
+    MovieEnd(MovieEnd),
+    MoviePlaying(Tier),
+    MovieSubtitle(MovieSubtitle),
 }
 
 impl Message {
@@ -365,6 +373,11 @@ impl Message {
                 Ok(())
             }
             Self::JoinAcceptV2(_, welcome) => welcome.validate(),
+            Self::MovieCatalog(catalog) => catalog.validate(),
+            Self::MovieOpen(request) => request.validate(),
+            Self::MovieStart(start) => start.validate(),
+            Self::MovieSubtitle(cue) => cue.validate(),
+            Self::MoviePlaying(Tier::Auto) => Err(ProtocolError::Invalid("playing tier")),
             Self::Subscribe(items) if items.len() > MAX_PARTICIPANTS * 3 => {
                 Err(ProtocolError::Invalid("subscriptions"))
             }
@@ -379,7 +392,10 @@ impl Message {
             | Self::KeyframeRequest(_)
             | Self::Closed(_)
             | Self::ViewerChoice(_)
-            | Self::LinkReport(_) => Ok(()),
+            | Self::LinkReport(_)
+            | Self::MovieNext(_)
+            | Self::MovieEnd(_)
+            | Self::MoviePlaying(_) => Ok(()),
             Self::JoinRequest { .. } | Self::JoinAccept { .. } | Self::JoinReject | Self::Bye => {
                 Ok(())
             }
@@ -658,6 +674,38 @@ mod tests {
             Message::RangeV2(Range { offset: 3, len: 2 }, true),
             Message::ViewerChoice(Tier::P480),
             Message::LinkReport(3_000_000),
+            Message::MovieCatalog(MovieCatalog {
+                epoch: 1,
+                origin_us: 0,
+                source_height: 1080,
+                failed: false,
+                tiers: vec![kinora_core::rt::movie::MovieTier {
+                    tier: Tier::P360,
+                    bitrate_bps: Ok(578_000),
+                }],
+            }),
+            Message::MovieOpen(MovieRequest {
+                epoch: 1,
+                tier: Tier::P360,
+                start_us: 0,
+                urgent: true,
+                stream: 2,
+            }),
+            Message::MovieStart(MovieStart {
+                epoch: 1,
+                tier: Tier::P360,
+                start_us: 0,
+            }),
+            Message::MovieNext(true),
+            Message::MovieEnd(MovieEnd::EncoderFailed),
+            Message::MoviePlaying(Tier::P360),
+            Message::MovieSubtitle(MovieSubtitle {
+                epoch: 1,
+                start_us: 100_000,
+                end_us: 3_000_000,
+                text: "A subtitle".into(),
+                is_ass: false,
+            }),
         ];
         for (offset, message) in examples.into_iter().enumerate() {
             let mut bytes = Dialect::V2.encode(&message).unwrap();

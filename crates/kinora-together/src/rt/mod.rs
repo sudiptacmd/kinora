@@ -1,6 +1,7 @@
 //! Room administration and real-time media over Watch Together connections.
 
 mod media;
+pub mod movie;
 pub(crate) mod qos;
 mod room;
 pub(crate) use media::{IoSide, PeerLink, run_media};

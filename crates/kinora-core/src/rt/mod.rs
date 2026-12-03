@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::Micros;
 
 pub mod consts;
+pub mod movie;
 mod tier;
 pub use tier::{CamBudget, CamTier, Tier};
 

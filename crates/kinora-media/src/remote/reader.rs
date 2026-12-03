@@ -45,6 +45,33 @@ impl ReadGate {
     }
 }
 
+pub(super) enum Source {
+    Seekable(Box<dyn ReadSeek + Send>, Option<u64>),
+    Live(Box<dyn Read + Send>),
+}
+
+impl Source {
+    fn position(&mut self) -> Option<u64> {
+        match self {
+            Self::Seekable(reader, _) => reader.stream_position().ok(),
+            Self::Live(_) => Some(0),
+        }
+    }
+
+    fn read_at(&mut self, pos: Option<u64>, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Seekable(reader, _) => {
+                if pos != Some(offset) {
+                    reader.seek(SeekFrom::Start(offset))?;
+                }
+                reader.read(buf)
+            }
+            Self::Live(reader) if pos == Some(offset) => reader.read(buf),
+            Self::Live(_) => Err(wire::invalid()),
+        }
+    }
+}
+
 /// Parent side: a thread that owns the reader and answers validated requests.
 pub(super) struct ReaderServer {
     gate: ReadGate,
@@ -53,11 +80,14 @@ pub(super) struct ReaderServer {
 
 impl ReaderServer {
     pub fn start(
-        reader: Box<dyn ReadSeek + Send>,
-        size: Option<u64>,
+        reader: Source,
         writer: Arc<Mutex<process::Output>>,
         interrupt: InterruptHandle,
     ) -> io::Result<Self> {
+        let size = match &reader {
+            Source::Seekable(_, size) => *size,
+            Source::Live(_) => None,
+        };
         let (jobs, queue) = crossbeam_channel::bounded(QUEUE);
         // Detached on purpose: a read that never returns must not block teardown. The thread
         // ends once the read returns (or is cancelled by the reader's own canceller).
@@ -80,12 +110,12 @@ impl ReaderServer {
 }
 
 fn serve(
-    mut reader: Box<dyn ReadSeek + Send>,
+    mut reader: Source,
     queue: &Receiver<ReadRequest>,
     writer: &Mutex<process::Output>,
     interrupt: &InterruptHandle,
 ) {
-    let mut pos = reader.stream_position().ok();
+    let mut pos = reader.position();
     let mut buf = vec![0u8; MAX_READ_REPLY];
     while let Ok(mut req) = queue.recv() {
         // Older requests were abandoned by the child (cancel); only the newest matters.
@@ -96,15 +126,12 @@ fn serve(
             break;
         }
         let len = (req.len as usize).min(MAX_READ_REPLY);
-        let result = (|| {
-            if pos != Some(req.offset) {
-                pos = None;
-                reader.seek(SeekFrom::Start(req.offset))?;
-            }
-            let n = reader.read(&mut buf[..len])?;
+        let result = reader.read_at(pos, req.offset, &mut buf[..len]);
+        if let Ok(n) = result {
             pos = Some(req.offset + n as u64);
-            Ok::<_, io::Error>(n)
-        })();
+        } else if matches!(reader, Source::Seekable(..)) {
+            pos = None;
+        }
         let seq = req.seq;
         let command = match result {
             Ok(0) => Command::ReadEof { seq },
@@ -113,7 +140,6 @@ fn serve(
                 data: buf[..n].to_vec(),
             },
             Err(error) => {
-                pos = None;
                 let mut message = error.to_string().replace('\0', "");
                 message.truncate(message.floor_char_boundary(1024));
                 Command::ReadError { seq, message }
@@ -162,6 +188,7 @@ pub(super) struct IpcReader {
     size: Option<u64>,
     pos: u64,
     seq: u32,
+    live: bool,
 }
 
 impl IpcReader {
@@ -172,6 +199,14 @@ impl IpcReader {
             size,
             pos: 0,
             seq: 0,
+            live: false,
+        }
+    }
+
+    pub fn live(chunks: Receiver<Chunk>, interrupt: InterruptHandle) -> Self {
+        Self {
+            live: true,
+            ..Self::new(chunks, interrupt, None)
         }
     }
 }
@@ -214,7 +249,9 @@ impl Read for IpcReader {
                 Ok(Chunk::Eof(_)) => return Ok(0),
                 Ok(Chunk::Error(_, message)) => return Err(io::Error::other(message)),
                 Err(RecvTimeoutError::Timeout) => {
-                    if self.interrupt.is_interrupted() || self.interrupt.cancel_epoch() != epoch {
+                    if self.interrupt.is_interrupted()
+                        || (!self.live && self.interrupt.cancel_epoch() != epoch)
+                    {
                         return Err(cancelled());
                     }
                 }

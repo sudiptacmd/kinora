@@ -326,6 +326,11 @@ impl fmt::Debug for HostHandle {
 }
 
 impl HostHandle {
+    /// Shared tier encoding and per-viewer movie quality control.
+    pub fn movie(&self) -> crate::rt::movie::HostMovie {
+        self.session.movie()
+    }
+
     /// The live room's roster, administration, and media transport.
     pub fn room(&self) -> crate::rt::Room {
         self.session.room()
@@ -518,6 +523,16 @@ impl fmt::Debug for GuestHandle {
 }
 
 impl GuestHandle {
+    /// Adaptive movie streaming controls for v2 streaming guests.
+    pub fn movie(&self) -> Option<crate::rt::movie::GuestMovie> {
+        self.session.movie()
+    }
+
+    /// Obtain a new range reader when the viewer switches back to Original.
+    pub fn fresh_original(&self) -> Option<RemoteFile> {
+        self.session.fresh_original()
+    }
+
     /// The live room's roster, viewer controls, and media transport.
     pub fn room(&self) -> crate::rt::Room {
         self.session.room()

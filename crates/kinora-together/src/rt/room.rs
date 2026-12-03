@@ -415,6 +415,12 @@ impl Room {
         }
     }
 
+    pub(crate) fn movie_cap(&self, id: ParticipantId) -> Tier {
+        self.data()
+            .participant(id)
+            .map_or(Tier::P360, |p| p.quality.cap)
+    }
+
     pub(crate) fn viewer_choice(&self, id: ParticipantId, choice: Tier) {
         let mut data = self.data();
         if let Ok(peer) = data.peer_mut(id) {

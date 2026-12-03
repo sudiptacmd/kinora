@@ -9,6 +9,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
 use super::Room;
+use super::movie::{GuestMovie, MOVIE_CHUNK_TAG, read_movie_chunk};
 use crate::protocol::ClosedReason;
 use crate::protocol::media::{
     VIDEO_HEADER_SIZE, decode_audio, decode_video_header, encode_video_header,
@@ -106,9 +107,10 @@ pub(crate) async fn run_media(
     room: Room,
     remote: Option<ParticipantId>,
     io: MediaIo,
+    movie: Option<&GuestMovie>,
 ) {
     let outbound = send_video(connection, &room, remote, io.keyframes_out, io.deltas_out);
-    let inbound = receive_video(connection, &room, remote);
+    let inbound = receive_media(connection, &room, remote, movie);
     let voice = async {
         while let Ok(data) = connection.read_datagram().await {
             if let Ok(packet) = decode_audio(&data) {
@@ -196,30 +198,57 @@ async fn write_video(
     header.keyframe
 }
 
-async fn receive_video(connection: &Connection, room: &Room, remote: Option<ParticipantId>) {
+async fn receive_media(
+    connection: &Connection,
+    room: &Room,
+    remote: Option<ParticipantId>,
+    movie: Option<&GuestMovie>,
+) {
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             stream = connection.accept_uni(), if tasks.len() < IN_FLIGHT_VIDEO => {
                 let Ok(stream) = stream else { return };
-                tasks.spawn(read_video(room.clone(), remote, stream, Instant::now()));
+                tasks.spawn(read_stream(room.clone(), remote, stream, movie.cloned()));
             }
         }
     }
 }
 
-async fn read_video(
+async fn read_stream(
     room: Room,
     remote: Option<ParticipantId>,
     mut stream: RecvStream,
-    started: Instant,
+    movie: Option<GuestMovie>,
 ) {
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(250);
     let mut wire = [0; VIDEO_HEADER_SIZE];
+    if !matches!(
+        tokio::time::timeout_at(
+            deadline,
+            AsyncReadExt::read_exact(&mut stream, &mut wire[..1])
+        )
+        .await,
+        Ok(Ok(1)),
+    ) {
+        let _ = stream.stop(1u8.into());
+        return;
+    }
+    if wire[0] == MOVIE_CHUNK_TAG {
+        if let Some(movie) = &movie
+            && read_movie_chunk(movie, &mut stream).await.is_ok()
+        {
+            return;
+        }
+        let _ = stream.stop(1u8.into());
+        return;
+    }
     let mut changes = room.subscribe();
     let Ok(Ok(_)) = tokio::time::timeout_at(
         started + Duration::from_millis(250),
-        AsyncReadExt::read_exact(&mut stream, &mut wire),
+        AsyncReadExt::read_exact(&mut stream, &mut wire[1..]),
     )
     .await
     else {

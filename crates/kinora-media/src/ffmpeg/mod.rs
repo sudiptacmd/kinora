@@ -11,8 +11,8 @@
 //!   ([`net`]); embedded subtitles are decoded by [`subtitle`]; [`thumbnail`] provides an
 //!   independent preview extractor.
 
-mod hw;
-mod net;
+pub(crate) mod hw;
+pub(crate) mod net;
 mod subtitle;
 mod thumbnail;
 
@@ -61,6 +61,7 @@ pub(crate) enum ConfinedInput {
     File(std::fs::File, Option<String>),
     /// Bytes supplied by the parent process through a custom AVIO reader.
     Remote(Box<dyn crate::ReadSeek + Send>, Option<String>),
+    Live(Box<dyn Read + Send>, Micros),
     Network {
         uri: String,
         ca_file: Option<String>,
@@ -75,6 +76,7 @@ impl ConfinedInput {
         let input = match self {
             Self::File(file, name) => net::open_reader(file, name.as_deref(), &opts, &io)?,
             Self::Remote(reader, name) => net::open_reader(reader, name.as_deref(), &opts, &io)?,
+            Self::Live(reader, _) => net::open_live_reader(reader, &opts, &io)?,
             Self::Network { uri, ca_file } => {
                 net::open_url_with_ca(&uri, &classify_uri(&uri), &opts, &io, ca_file.as_deref())?
             }
@@ -116,6 +118,7 @@ pub struct FfmpegSource {
     /// Container start time in µs; subtracted so playback starts at 0.
     start_offset: Micros,
     hw_decode: bool,
+    live: bool,
     #[cfg(target_os = "linux")]
     plane_writer: Option<PlaneWriter>,
     audio_target: AudioTarget,
@@ -182,9 +185,19 @@ impl FfmpegSource {
 
     /// Opens an already-authorized input after the decoder's policy is installed.
     pub(crate) fn confined(input: ConfinedInput, interrupt: InterruptHandle) -> Result<Self> {
+        let live_start = match &input {
+            ConfinedInput::Live(_, start) => Some(*start),
+            _ => None,
+        };
         let (input, io) = input.open(interrupt)?;
         let mut source = Self::from_input(input, io)?;
         source.set_hw_decode(false);
+        if let Some(start) = live_start {
+            source.live = true;
+            source.info.seekable = false;
+            source.info.duration = None;
+            source.start_offset = source.start_offset.saturating_sub(start);
+        }
         Ok(source)
     }
 
@@ -294,6 +307,7 @@ impl FfmpegSource {
             subtitle: None,
             start_offset,
             hw_decode: true,
+            live: false,
             #[cfg(target_os = "linux")]
             plane_writer: None,
             audio_target: AudioTarget::default(),
@@ -356,6 +370,9 @@ impl MediaSource for FfmpegSource {
     }
 
     fn seek(&mut self, to: Micros, _exact: bool) -> Result<()> {
+        if self.live {
+            return Err(MediaError::Seek("the host controls live playback".into()));
+        }
         // Seek backwards to the keyframe at or before `to`; the pipeline discards the lead-in
         // when an exact position is wanted.
         let ts = to.max(0) + self.start_offset;
@@ -398,6 +415,11 @@ impl MediaSource for FfmpegSource {
     }
 
     fn select_track(&mut self, kind: TrackKind, index: Option<u32>) -> Result<TrackSwitch> {
+        if self.live {
+            return Err(MediaError::Unsupported(
+                "the host controls live tracks".into(),
+            ));
+        }
         match kind {
             TrackKind::Video => {
                 self.video = index
@@ -466,7 +488,7 @@ impl FfmpegSource {
     }
 }
 
-fn open_video(
+pub(crate) fn open_video(
     params: &codec::Parameters,
     time_base: Rational,
     try_hw: bool,

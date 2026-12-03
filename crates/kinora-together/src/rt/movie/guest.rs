@@ -1,0 +1,553 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::io::{self, Read};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc as blocking};
+use std::time::Duration;
+
+use bytes::{Buf, Bytes};
+use iroh::endpoint::{Connection, RecvStream};
+use kinora_core::Micros;
+use kinora_core::rt::Tier;
+use kinora_core::rt::movie::{MAX_MOVIE_CHUNK, MOVIE_GOP_US};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::Instant;
+
+use super::{
+    AutoQuality, MAX_MOVIE_INIT, MovieCatalog, MovieEnd, MovieRequest, MovieStart, MovieSubtitle, QualityState,
+};
+use crate::guest::{ReadCanceller, RemoteStats};
+use crate::protocol::{Dialect, Message, ProtocolError, ViewerQuality};
+use crate::rt::qos;
+use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, require_end, within, write_control};
+use crate::{Error, Result, Room, runtime};
+
+const MAX_READERS: usize = 2;
+const READ_POLL: Duration = Duration::from_millis(25);
+
+/// A request to prepare a new decoder without disturbing the currently playing source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovieSwitch {
+    pub tier: Tier,
+    pub epoch: u64,
+    pub start_us: Micros,
+    token: u64,
+}
+
+/// First fragment is ready. Take the reader and pre-roll a sandboxed decoder at
+/// `start_us`. Call `GuestMovie::commit` when its output replaces the current decoder.
+#[derive(Debug)]
+pub struct PendingMovie {
+    pub start: MovieStart,
+    pub reader: Option<LiveMovieReader>,
+    request: MovieSwitch,
+}
+
+#[derive(Debug, Default)]
+struct Playback {
+    abr: AutoQuality,
+    epoch: u64,
+    request: Option<MovieSwitch>,
+    choice: Option<Tier>,
+}
+
+struct GuestInner {
+    connection: Connection,
+    room: Room,
+    outgoing: mpsc::Sender<Message>,
+    catalog: watch::Sender<Option<MovieCatalog>>,
+    subtitles: broadcast::Sender<MovieSubtitle>,
+    stats: Arc<RemoteStats>,
+    source_bps: u64,
+    streams: Mutex<HashMap<u64, mpsc::Sender<Chunk>>>,
+    token: AtomicU64,
+    playback: Mutex<Playback>,
+}
+
+/// Guest's per-viewer movie ladder. Feed it the playhead and buffered playback time.
+#[derive(Clone)]
+pub struct GuestMovie(Arc<GuestInner>);
+
+impl fmt::Debug for GuestMovie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuestMovie")
+            .field("catalog", &*self.0.catalog.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GuestMovie {
+    pub(crate) fn new(
+        connection: Connection,
+        room: Room,
+        outgoing: mpsc::Sender<Message>,
+        stats: Arc<RemoteStats>,
+        source_bps: u64,
+    ) -> Self {
+        Self(Arc::new(GuestInner {
+            connection,
+            room,
+            outgoing,
+            stats,
+            source_bps,
+            catalog: watch::channel(None).0,
+            subtitles: broadcast::channel(64).0,
+            streams: Mutex::default(),
+            token: AtomicU64::new(1),
+            playback: Mutex::default(),
+        }))
+    }
+
+    /// Observe capabilities and host epoch changes.
+    pub fn subscribe(&self) -> watch::Receiver<Option<MovieCatalog>> {
+        self.0.catalog.subscribe()
+    }
+
+    /// Subtitle cues already timestamped on the movie timeline.
+    pub fn subscribe_subtitles(&self) -> broadcast::Receiver<MovieSubtitle> {
+        self.0.subtitles.subscribe()
+    }
+
+    pub(crate) fn receive_catalog(&self, catalog: MovieCatalog) -> Result<()> {
+        let mut playback = self.0.playback.lock().expect("movie playback");
+        let previous = self.0.catalog.borrow().clone();
+        if previous.as_ref().is_some_and(|p| catalog.epoch < p.epoch) {
+            return Err(ProtocolError::Invalid("movie epoch").into());
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|p| p.epoch != catalog.epoch || p.failed != catalog.failed)
+        {
+            playback.request = None;
+            playback.abr.reject();
+            if !catalog.failed && playback.epoch != catalog.epoch {
+                playback.abr.restart();
+            }
+        }
+        self.0.catalog.send_replace(Some(catalog));
+        Ok(())
+    }
+
+    pub(crate) fn receive_subtitle(&self, cue: MovieSubtitle) {
+        if self
+            .0
+            .catalog
+            .borrow()
+            .as_ref()
+            .is_some_and(|catalog| catalog.epoch == cue.epoch)
+        {
+            let _ = self.0.subtitles.send(cue);
+        }
+    }
+
+    fn quality(&self) -> ViewerQuality {
+        self.0.room.viewer_quality().unwrap_or(ViewerQuality {
+            choice: Tier::Auto,
+            cap: Tier::Original,
+        })
+    }
+
+    /// Change the viewer's preference and advertise it to the room.
+    pub fn set_choice(&self, choice: Tier) -> Result<()> {
+        self.0
+            .outgoing
+            .try_send(Message::ViewerChoice(choice))
+            .map_err(queue_error)?;
+        let mut playback = self.0.playback.lock().expect("movie playback");
+        if playback.choice != Some(choice) {
+            playback.request = None;
+            playback.abr.reject();
+            playback.choice = Some(choice);
+        }
+        Ok(())
+    }
+
+    /// The state for the viewer chip. None until a host has advertised its capabilities.
+    pub fn state(&self) -> Option<QualityState> {
+        let playback = self.0.playback.lock().expect("movie playback");
+        let catalog = self.0.catalog.borrow();
+        let quality = self.quality();
+        let mut state = playback.abr.state(catalog.as_ref()?, quality.cap);
+        state.choice = playback.choice.unwrap_or(quality.choice);
+        Some(state)
+    }
+
+    /// Propose a switch, using the same goodput sample as the connection quality report.
+    /// `sample` is the elapsed advancing-playback time and the playable buffer at the sample.
+    pub fn update(
+        &self,
+        playhead_us: Micros,
+        sample: Option<(Duration, Duration)>,
+    ) -> Option<MovieSwitch> {
+        self.update_with_goodput(playhead_us, sample, self.0.stats.snapshot().1)
+    }
+
+    /// Like `update`, with a goodput measurement supplied by the caller.
+    pub fn update_with_goodput(
+        &self,
+        playhead_us: Micros,
+        sample: Option<(Duration, Duration)>,
+        goodput_bps: u64,
+    ) -> Option<MovieSwitch> {
+        let mut playback = self.0.playback.lock().expect("movie playback");
+        let catalog = self.0.catalog.borrow();
+        let catalog = catalog.as_ref()?;
+        let ViewerQuality { choice, cap } = self.quality();
+        let choice = playback.choice.unwrap_or(choice);
+        let current = playback.abr.current();
+        let target =
+            playback
+                .abr
+                .observe(catalog, choice, cap, goodput_bps, self.0.source_bps, sample)?;
+        let start_us =
+            if playback.epoch != catalog.epoch && current.is_some_and(Tier::is_transcoded) {
+                catalog.origin_us
+            } else if current.is_some() && !catalog.failed {
+                // Leave time to transfer and pre-roll on a constrained link.
+                let relative = playhead_us.saturating_sub(catalog.origin_us).max(0);
+                let lead = relative.saturating_add(1_500_000);
+                catalog.origin_us.saturating_add(
+                    lead.saturating_add(MOVIE_GOP_US - 1) / MOVIE_GOP_US * MOVIE_GOP_US,
+                )
+            } else {
+                playhead_us.max(catalog.origin_us)
+            }
+            .clamp(0, super::MAX_TIME);
+        let request = MovieSwitch {
+            tier: target,
+            epoch: catalog.epoch,
+            start_us,
+            token: self.0.token.fetch_add(1, Ordering::Relaxed),
+        };
+        playback.request = Some(request);
+        Some(request)
+    }
+
+    /// Download the first keyframe fragment on the movie QoS class. The current
+    /// reader remains usable during this asynchronous operation.
+    pub async fn prepare(&self, request: MovieSwitch, urgent: bool) -> Result<PendingMovie> {
+        let this = self.clone();
+        runtime::run(async move {
+            let result = this.prepare_inner(request, urgent).await;
+            if result.is_err() {
+                this.reject(request);
+            }
+            result
+        })
+        .await
+    }
+
+    async fn prepare_inner(&self, request: MovieSwitch, urgent: bool) -> Result<PendingMovie> {
+        if self.0.playback.lock().expect("movie playback").request != Some(request) {
+            return Err(Error::Movie(MovieEnd::Restarted));
+        }
+        if request.tier == Tier::Original {
+            return Ok(PendingMovie {
+                start: MovieStart {
+                    epoch: request.epoch,
+                    tier: request.tier,
+                    start_us: request.start_us,
+                },
+                reader: None,
+                request,
+            });
+        }
+        let (chunks, mut data) = mpsc::channel(1);
+        {
+            let mut streams = self.0.streams.lock().expect("movie streams");
+            if streams.len() >= MAX_READERS || streams.contains_key(&request.token) {
+                return Err(Error::Movie(MovieEnd::Unavailable));
+            }
+            streams.insert(request.token, chunks);
+        }
+        let guard = Registration(self.clone(), request.token);
+        let wire = MovieRequest {
+            epoch: request.epoch,
+            tier: request.tier,
+            start_us: request.start_us,
+            stream: request.token,
+            urgent,
+        };
+        let (mut send, mut recv) = within(IO_TIMEOUT, "open movie stream", async {
+            self.0.connection.open_bi().await.map_err(Error::transport)
+        })
+        .await?;
+        write_control(Dialect::V2, &mut send, &Message::MovieOpen(wire)).await?;
+        let start = within(IO_TIMEOUT, "open movie tier", async {
+            match Dialect::V2.read(&mut recv).await? {
+                Message::MovieStart(start)
+                    if start.epoch == request.epoch && start.tier <= self.quality().cap =>
+                {
+                    Ok(start)
+                }
+                Message::MovieEnd(end) => Err(Error::Movie(end)),
+                _ => Err(ProtocolError::Unexpected("movie start").into()),
+            }
+        })
+        .await?;
+        // Keep the single terminal status read alive when a fragment arrives first.
+        // A framed read cannot be restarted after it consumes part of its header.
+        let end = Box::pin(async move {
+            match Dialect::V2.read(&mut recv).await? {
+                Message::MovieEnd(end) => Ok(end),
+                _ => Err(ProtocolError::Unexpected("movie fragment status").into()),
+            }
+        });
+        let mut end = end;
+        let chunk = next_chunk(end.as_mut(), &mut data)
+            .await?
+            .ok_or(Error::Movie(MovieEnd::Eof))?;
+        if chunk.init.is_empty() {
+            return Err(ProtocolError::Invalid("missing movie initialization").into());
+        }
+        let (demand, mut read) = mpsc::channel::<blocking::SyncSender<FragmentReply>>(1);
+        let stats = self.0.stats.clone();
+        let task = tokio::spawn(async move {
+            let _registration = guard;
+            while let Some(reply) = read.recv().await {
+                let result = async {
+                    let playback = stats.playback_buffer.load(Ordering::Relaxed);
+                    let urgent =
+                        playback == 0 || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+                    tokio::select! {
+                        biased;
+                        status = end.as_mut() => return match status? {
+                            MovieEnd::Eof => Ok(None),
+                            end => Err(Error::Movie(end)),
+                        },
+                        sent = write_control(Dialect::V2, &mut send, &Message::MovieNext(urgent)) => sent?,
+                    }
+                    let chunk = next_chunk(end.as_mut(), &mut data).await?;
+                    if chunk.as_ref().is_some_and(|chunk| !chunk.init.is_empty()) {
+                        return Err(ProtocolError::Invalid("duplicate movie initialization").into());
+                    }
+                    Ok(chunk)
+                }
+                .await;
+                let ended = !matches!(result, Ok(Some(_)));
+                let _ = reply.send(result.map_err(io::Error::other));
+                if ended {
+                    break;
+                }
+            }
+            let _ = send.finish();
+        });
+        let mut reader = LiveMovieReader {
+            init: chunk.init,
+            fragment: chunk.fragment,
+            demand,
+            next: None,
+            task: task.abort_handle(),
+            cancelled: ReadCanceller::new(),
+            eof: false,
+        };
+        reader.prefetch()?;
+        Ok(PendingMovie {
+            start,
+            reader: Some(reader),
+            request,
+        })
+    }
+
+    /// Mark the replacement decoder active once its first frame can be presented.
+    /// Returns false if the host or viewer requested a different source during pre-roll.
+    pub fn commit(&self, pending: &PendingMovie) -> Result<bool> {
+        let mut playback = self.0.playback.lock().expect("movie playback");
+        let catalog = self.0.catalog.borrow();
+        let valid = catalog.as_ref().is_some_and(|catalog| {
+            catalog.epoch == pending.start.epoch
+                && super::abr::available(catalog, self.quality().cap).contains(&pending.start.tier)
+        });
+        if playback.request != Some(pending.request) || !valid {
+            return Ok(false);
+        }
+        self.0
+            .outgoing
+            .try_send(Message::MoviePlaying(pending.start.tier))
+            .map_err(queue_error)?;
+        playback.abr.commit(pending.start.tier);
+        playback.epoch = pending.start.epoch;
+        playback.request = None;
+        Ok(true)
+    }
+
+    /// Reopen the active tier if decoding or the live reader failed after a switch.
+    /// The next update will propose a fresh keyframe on the same host timeline.
+    pub fn recover(&self) {
+        let mut playback = self.0.playback.lock().expect("movie playback");
+        playback.request = None;
+        playback.abr.restart();
+    }
+
+    /// Cancel a failed or superseded preparation while retaining the current decoder.
+    pub fn reject(&self, request: MovieSwitch) {
+        let mut playback = self.0.playback.lock().expect("movie playback");
+        if playback.request == Some(request) {
+            playback.request = None;
+            playback.abr.reject();
+        }
+    }
+}
+
+fn queue_error<T>(error: mpsc::error::TrySendError<T>) -> Error {
+    match error {
+        mpsc::error::TrySendError::Full(_) => Error::QueueFull,
+        mpsc::error::TrySendError::Closed(_) => Error::Closed,
+    }
+}
+
+struct Registration(GuestMovie, u64);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .streams
+            .lock()
+            .expect("movie streams")
+            .remove(&self.1);
+    }
+}
+
+#[derive(Debug)]
+struct Chunk {
+    init: Bytes,
+    fragment: Bytes,
+}
+
+type FragmentReply = io::Result<Option<Chunk>>;
+
+/// Sequential blocking fragmented MP4 reader. Pass to
+/// `kinora_media::remote::SandboxedSource::open_live_reader` on a media thread.
+#[derive(Debug)]
+pub struct LiveMovieReader {
+    init: Bytes,
+    fragment: Bytes,
+    demand: mpsc::Sender<blocking::SyncSender<FragmentReply>>,
+    next: Option<blocking::Receiver<FragmentReply>>,
+    task: tokio::task::AbortHandle,
+    cancelled: ReadCanceller,
+    eof: bool,
+}
+
+impl LiveMovieReader {
+    fn prefetch(&mut self) -> io::Result<()> {
+        let (reply, answer) = blocking::sync_channel(1);
+        self.demand.try_send(reply).map_err(io::Error::other)?;
+        self.next = Some(answer);
+        Ok(())
+    }
+
+    /// Abort the network task and any blocking read at decoder teardown.
+    pub fn canceller(&self) -> ReadCanceller {
+        self.cancelled.clone()
+    }
+}
+
+impl Drop for LiveMovieReader {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Read for LiveMovieReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled.is_cancelled() {
+            self.task.abort();
+            return Err(io::Error::other("movie read cancelled"));
+        }
+        if buf.is_empty() || self.eof {
+            return Ok(0);
+        }
+        let bytes = if self.init.has_remaining() {
+            &mut self.init
+        } else {
+            &mut self.fragment
+        };
+        if bytes.has_remaining() {
+            let len = bytes.len().min(buf.len());
+            bytes.copy_to_slice(&mut buf[..len]);
+            return Ok(len);
+        }
+        let answer = self
+            .next
+            .take()
+            .ok_or_else(|| io::Error::other("movie stream ended"))?;
+        loop {
+            match answer.recv_timeout(READ_POLL) {
+                Ok(Ok(Some(chunk))) => {
+                    self.fragment = chunk.fragment;
+                    let _ = self.prefetch();
+                    let len = self.fragment.len().min(buf.len());
+                    self.fragment.copy_to_slice(&mut buf[..len]);
+                    return Ok(len);
+                }
+                Ok(Ok(None)) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(blocking::RecvTimeoutError::Timeout) if !self.cancelled.is_cancelled() => {}
+                Err(_) => {
+                    self.task.abort();
+                    return Err(io::Error::other("movie stream ended or was cancelled"));
+                }
+            }
+        }
+    }
+}
+
+async fn next_chunk(
+    end: impl Future<Output = Result<MovieEnd>>,
+    data: &mut mpsc::Receiver<Chunk>,
+) -> Result<Option<Chunk>> {
+    within(RANGE_TIMEOUT, "movie fragment", async {
+        tokio::select! {
+            biased;
+            status = end => match status? {
+                MovieEnd::Eof => Ok(None),
+                end => Err(Error::Movie(end)),
+            },
+            chunk = data.recv() => Ok(Some(chunk.ok_or(Error::Closed)?)),
+        }
+    })
+    .await
+}
+
+pub(crate) async fn read_movie_chunk(movie: &GuestMovie, stream: &mut RecvStream) -> Result<()> {
+    within(RANGE_TIMEOUT, "movie fragment", async {
+        let mut header = [0; 16];
+        AsyncReadExt::read_exact(stream, &mut header).await?;
+        let token = u64::from_be_bytes(header[..8].try_into().expect("movie token"));
+        let init =
+            u32::from_be_bytes(header[8..12].try_into().expect("initialization size")) as usize;
+        let size = u32::from_be_bytes(header[12..].try_into().expect("movie size")) as usize;
+        if init > MAX_MOVIE_INIT || !(1..=MAX_MOVIE_CHUNK).contains(&size) {
+            return Err(ProtocolError::Invalid("movie chunk length").into());
+        }
+        let destination = movie
+            .0
+            .streams
+            .lock()
+            .expect("movie streams")
+            .get(&token)
+            .cloned()
+            .ok_or(Error::Movie(MovieEnd::Unavailable))?;
+        let start = Instant::now();
+        let mut bytes = vec![0; init + size];
+        AsyncReadExt::read_exact(stream, &mut bytes).await?;
+        require_end(stream).await?;
+        if init + size >= 16_384 {
+            movie.0.stats.record(init + size, start.elapsed(), 1);
+        }
+        let bytes = Bytes::from(bytes);
+        let chunk = Chunk {
+            init: bytes.slice(..init),
+            fragment: bytes.slice(init..),
+        };
+        destination.try_send(chunk).map_err(queue_error)?;
+        Ok(())
+    })
+    .await
+}

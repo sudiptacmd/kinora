@@ -16,7 +16,7 @@ pub(super) const MAX_READ: u32 = 1024 * 1024;
 /// short read, which `Read` permits.
 pub(super) const MAX_READ_REPLY: usize = 128 * 1024;
 pub(super) const MAX_DIMENSION: u32 = 8192;
-const MAX_TIME: Micros = 366 * 24 * 60 * 60 * 1_000_000;
+pub(super) const MAX_TIME: Micros = 366 * 24 * 60 * 60 * 1_000_000;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Input {
@@ -29,6 +29,10 @@ pub(super) enum Input {
     Reader {
         name: Option<String>,
         size: Option<u64>,
+    },
+    /// Sequential fragmented MP4, timestamped on the original movie timeline.
+    LiveReader {
+        start_us: Micros,
     },
 }
 
