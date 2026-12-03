@@ -28,6 +28,20 @@ libavutil, libavfilter, libavdevice, libswscale, libswresample). Release package
   <https://github.com/FFmpeg/FFmpeg>. The full LGPL text is shipped as `FFMPEG-LICENSE.txt`.
 * FFmpeg is a trademark of Fabrice Bellard. Kinora is not endorsed by the FFmpeg project.
 
+## libvpx (BSD-3-Clause, with patent grant)
+
+Watch Together webcam video is encoded as VP8 with [libvpx](https://chromium.googlesource.com/webm/libvpx)
+through FFmpeg. The Windows and Linux FFmpeg builds (BtbN) already include it; the macOS FFmpeg built by the
+release workflow links libvpx 1.15.0 statically (built from source in CI, licence shipped as
+`LIBVPX-LICENSE.txt` next to the FFmpeg libraries).
+
+## nokhwa (Apache-2.0)
+
+Camera capture uses [nokhwa](https://github.com/l1npengtul/nokhwa) 0.10 (`nokhwa-core`, `nokhwa-bindings-linux`,
+`nokhwa-bindings-macos`, `nokhwa-bindings-windows`; Apache-2.0) with its transitive crates `v4l` and
+`v4l2-sys-mit` (MIT) and the platform bindings. Its `decoding` feature (mozjpeg) is disabled; MJPEG frames are
+decoded with zune-jpeg.
+
 ## Manrope font (SIL OFL 1.1)
 
 The UI font Manrope is Copyright 2018 The Manrope Project Authors
