@@ -138,3 +138,25 @@ Everything else is merged (W0–W5, W3b). Make Watch Together v2 real end to end
   (camera/mic notes), keyboard shortcuts list.
 - Must pass fmt, clippy -D warnings, full workspace tests, cargo deny; screenshots of a real two-instance session with
   fake camera/mic (host view with tiles + roster) for the website and README.
+
+## W6b — finish integration (`tv2-finish`)
+W6 is merged (real Room/voice/camera/roster, e2e tests, CI job). Remaining, in priority order:
+1. **Guest quality switching actually plays (owner MUST).** The ABR state and chip are wired, but the player never
+   switches to a transcoded tier: implement the app-engine path that opens the W5 tier stream as a live source inside
+   the decoder sandbox (`GuestMovie` prepare/commit at the next keyframe, keep playing the old buffer until the new
+   tier's first fragment arrives, sync anchor unchanged), switching Original ↔ tiers both ways, Auto stepping down/up,
+   manual choice, host cap, encoder-error revert to Original with a toast. Prove it with a real two-instance run on a
+   throttled link (SimLink/token bucket or `tc` if available, ~1 Mbps): the guest steps down to 360p/480p and keeps
+   playing (no stall > 500 ms after the first switch) while voice stays clear; plus an automated test of the switch.
+2. Output-device change reopens the movie output immediately (voice follows).
+3. Camera `start()` (and mic start) off the UI thread (macOS permission prompt must not block the UI); friendly
+   denied-permission messages for mic and camera with a "how to allow" hint per OS.
+4. Readable participant names: never show a raw node id (`d49e2d3781`) — use the profile display name, else
+   "Guest 1/2/…" (stable per session), consistently in roster, tiles and chat.
+5. Screenshots (fake mic/camera, two instances, temp XDG dirs) verifying: guest quality chip + menu (controls held
+   visible with the `hold` debug action), quick menu above tiles, host Room settings sheet (scrollbar lane), a step-down
+   toast during the throttled run.
+6. §10 performance on a release build (host + 7 fake guests at 360p15 + voice + 1080p movie; CPU/RAM; app exe size
+   delta vs v0.1.0-beta) recorded in docs/PERF.md; fix the camera scaler hot spot (use swscale) if cheap.
+7. THIRD_PARTY_NOTICES complete for every new crate since v0.1.0-beta (ropus, sonora, earshot, nokhwa + transitive,
+   libvpx); `cargo deny` clean.
