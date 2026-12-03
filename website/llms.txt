@@ -1,32 +1,30 @@
 # Kinora
 
-> Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust. It plays practically any format through FFmpeg, opens photos instantly, decodes untrusted media in a sandboxed helper process, has no telemetry, and includes end-to-end encrypted peer-to-peer Watch Together. Licensed MPL-2.0. Version 1.0.0 packages are being prepared; it can be built from source today.
+> Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux.
 
-Key facts: free (no account, no subscription, no paid tier); no telemetry; cold start to Home screen about 170 ms on a Linux reference laptop; 0% CPU when paused or idle; Watch Together streams a local file to a friend peer to peer over iroh (end-to-end encrypted), and the friend never downloads the whole file; four themes (Midnight, Daylight, Ember, OLED); three layouts (Cinema, Classic, Mini Picture-in-Picture); no mobile app yet (desktop first).
+Kinora is written in Rust and licensed under MPL-2.0. The first public release is v0.1.0-beta. Mobile apps are planned.
 
-## Website pages
-- [Home](https://sudiptacmd.github.io/kinora/): Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust. Fast, sandboxed and beautiful.
-- [Features](https://sudiptacmd.github.io/kinora/features/): Every Kinora feature: FFmpeg playback, SRT/ASS/WebVTT subtitles, a fast photo viewer, four themes, three layouts, sandboxed decoding and Watch Together.
-- [Watch Together](https://sudiptacmd.github.io/kinora/watch-together/): Watch Together lets friends watch a video from your computer in sync, end-to-end encrypted and peer to peer. They never download the file. How it works.
-- [Security](https://sudiptacmd.github.io/kinora/security/): Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.
-- [Download](https://sudiptacmd.github.io/kinora/download/): Download Kinora for Windows, macOS and Linux. v1.0.0 packages are being prepared on GitHub Releases; until then build from source with Rust and FFmpeg.
-- [Compare](https://sudiptacmd.github.io/kinora/compare/): Kinora vs VLC, mpv, IINA and MPC-HC: licenses, platforms, language, sandboxed decoding, Watch Together, photo viewing and subtitle search, compared fairly.
-- [FAQ](https://sudiptacmd.github.io/kinora/faq/): Answers about Kinora: is it free and safe, which formats and subtitles it supports, Watch Together, hardware decoding, mobile apps and VLC differences.
+## Product
 
-## Guides and comparisons
-- [VLC alternative](https://sudiptacmd.github.io/kinora/vlc-alternative/): when Kinora is a good VLC alternative (sandboxed decoding, built-in Watch Together, photo viewer) and when VLC is the better choice.
-- [Watch movies with friends](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/): step-by-step guide to watching a movie with a friend remotely, free, from your own files, peer to peer.
-- [Lightweight video player](https://sudiptacmd.github.io/kinora/lightweight-video-player/): Kinora's measured startup, CPU and memory numbers, including targets it misses.
+- [Kinora home](https://sudiptacmd.github.io/kinora/): Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux.
+- [Features](https://sudiptacmd.github.io/kinora/features/): See Kinora’s playback controls, subtitle support, photo viewer, layouts, appearance settings and keyboard shortcuts.
+- [Watch Together](https://sudiptacmd.github.io/kinora/watch-together/): Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.
+- [Security](https://sudiptacmd.github.io/kinora/security/): Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.
+- [Download](https://sudiptacmd.github.io/kinora/download/): Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.
 
-## Source and documentation
-- [GitHub repository](https://github.com/sudiptacmd/kinora): source code, issues and releases
-- [README](https://github.com/sudiptacmd/kinora/blob/main/README.md): features, install, keyboard shortcuts, privacy
-- [Product requirements](https://github.com/sudiptacmd/kinora/blob/main/docs/PRD.md): vision, principles and scope
-- [Architecture, performance and security](https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md): crates, threading, decoder sandbox, Watch Together protocol
-- [Performance results](https://github.com/sudiptacmd/kinora/blob/main/docs/PERF.md): measured startup, memory and photo timings
-- [Building from source](https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md)
-- [Changelog](https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md)
-- [Security policy](https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md)
+## Guides
 
-## Optional
-- [Full site content as plain text](https://sudiptacmd.github.io/kinora/llms-full.txt)
+- [Compare](https://sudiptacmd.github.io/kinora/compare/): Compare five open-source media players by platform, license, decoding, subtitles, and whether you can watch together remotely.
+- [FAQ](https://sudiptacmd.github.io/kinora/faq/): Answers about Kinora formats, installation, subtitles, privacy, and watching together with friends.
+- [VLC alternative](https://sudiptacmd.github.io/kinora/vlc-alternative/): Compare Kinora and VLC for local playback, watching together, photo viewing, and supported platforms.
+- [Watch movies with friends](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/): Use two desktop copies of Kinora and a room invite to watch a movie file together without uploading it first.
+- [Playback performance](https://sudiptacmd.github.io/kinora/lightweight-video-player/): Read measured Linux startup, playback and memory results for Kinora, with test conditions and the trade-off of sandboxed decoding.
+
+## Project documentation
+
+- [Source and README](https://github.com/sudiptacmd/kinora): App features, installation, build instructions and privacy.
+- [Changelog](https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md): Project release history.
+- [Build guide](https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md): Platform build dependencies and instructions.
+- [Architecture](https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md): Playback, sandbox and Watch Together internals.
+- [Performance notes](https://github.com/sudiptacmd/kinora/blob/main/docs/PERF.md#results): Test conditions and reference measurements.
+- [Full site text](https://sudiptacmd.github.io/kinora/llms-full.txt): All public pages in one document.

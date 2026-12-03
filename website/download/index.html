@@ -1,95 +1,276 @@
 <!doctype html>
-<html lang="en" class="no-js">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Download Kinora Free for Windows, macOS and Linux</title>
-<meta name="description" content="Download Kinora, the free open-source media player, for Windows, macOS and Linux. v1.0.0 packages are being prepared; build from source today.">
+<title>Download Kinora for Windows, macOS and Linux</title>
+<meta name="description" content="Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.">
 <link rel="canonical" href="https://sudiptacmd.github.io/kinora/download/">
 <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
-<meta name="theme-color" content="#101218">
-<meta name="color-scheme" content="dark">
 <meta name="author" content="Sudipta Goswami">
-<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
 <link rel="manifest" href="../site.webmanifest">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Kinora">
-<meta property="og:title" content="Download Kinora Free for Windows, macOS and Linux">
-<meta property="og:description" content="Download Kinora, the free open-source media player, for Windows, macOS and Linux. v1.0.0 packages are being prepared; build from source today.">
+<meta property="og:title" content="Download Kinora for Windows, macOS and Linux">
+<meta property="og:description" content="Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.">
 <meta property="og:url" content="https://sudiptacmd.github.io/kinora/download/">
 <meta property="og:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
+<meta property="og:image:alt" content="Kinora mark and a screenshot of the media player showing the Sintel trailer">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Download Kinora Free for Windows, macOS and Linux">
-<meta name="twitter:description" content="Download Kinora, the free open-source media player, for Windows, macOS and Linux. v1.0.0 packages are being prepared; build from source today.">
+<meta name="twitter:title" content="Download Kinora for Windows, macOS and Linux">
+<meta name="twitter:description" content="Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.">
 <meta name="twitter:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
-<meta name="twitter:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
+<meta name="twitter:image:alt" content="Kinora mark and a screenshot of the media player showing the Sintel trailer">
 <link rel="preload" href="../assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/css/site.css">
-<script>document.documentElement.className="js"</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Kinora","item":"https://sudiptacmd.github.io/kinora/"},{"@type":"ListItem","position":2,"name":"Download","item":"https://sudiptacmd.github.io/kinora/download/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://sudiptacmd.github.io/kinora/download/#webpage","url":"https://sudiptacmd.github.io/kinora/download/","name":"Download Kinora Free for Windows, macOS and Linux","description":"Download Kinora, the free open-source media player, for Windows, macOS and Linux. v1.0.0 packages are being prepared; build from source today.","inLanguage":"en","isPartOf":{"@type":"WebSite","@id":"https://sudiptacmd.github.io/kinora/#website","url":"https://sudiptacmd.github.io/kinora/","name":"Kinora"},"about":{"@type":"SoftwareApplication","@id":"https://sudiptacmd.github.io/kinora/#software","name":"Kinora"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://sudiptacmd.github.io/kinora/og-image.png"},"dateModified":"2026-12-03","speakable":{"@type":"SpeakableSpecification","cssSelector":["h1",".tldr p"]}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"HowTo","name":"How to build Kinora from source","description":"Build and run the Kinora media player from source on Windows, macOS or Linux.","step":[{"@type":"HowToStep","position":1,"name":"Install the toolchain","text":"Install stable Rust (edition 2024), the FFmpeg 9.x shared development libraries (an LGPL build is recommended) and libclang."},{"@type":"HowToStep","position":2,"name":"Clone the repository","text":"Run: git clone https://github.com/sudiptacmd/kinora.git and change into the kinora directory."},{"@type":"HowToStep","position":3,"name":"Build in release mode","text":"Run: cargo build --release -p kinora"},{"@type":"HowToStep","position":4,"name":"Run Kinora","text":"Run: cargo run --release -p kinora -- path/to/video.mkv"}],"totalTime":"PT15M"}</script>
+<script src="../assets/js/site.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://sudiptacmd.github.io/kinora/download/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Kinora",
+          "item": "https://sudiptacmd.github.io/kinora/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Download",
+          "item": "https://sudiptacmd.github.io/kinora/download/"
+        }
+      ]
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://sudiptacmd.github.io/kinora/download/#webpage",
+      "name": "Download Kinora for Windows, macOS and Linux",
+      "description": "Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.",
+      "url": "https://sudiptacmd.github.io/kinora/download/",
+      "isPartOf": {
+        "@id": "https://sudiptacmd.github.io/kinora/#website"
+      },
+      "breadcrumb": {
+        "@id": "https://sudiptacmd.github.io/kinora/download/#breadcrumb"
+      },
+      "about": {
+        "@id": "https://sudiptacmd.github.io/kinora/#software"
+      },
+      "inLanguage": "en"
+    },
+    {
+      "@type": "HowTo",
+      "name": "Build Kinora from source",
+      "description": "Build and run the desktop app with Rust and FFmpeg 9.x.",
+      "step": [
+        {
+          "@type": "HowToStep",
+          "position": 1,
+          "name": "Install the build tools",
+          "text": "Install stable Rust, the FFmpeg 9.x development libraries and libclang. Follow the platform build guide for system packages.",
+          "url": "https://sudiptacmd.github.io/kinora/download/#install-deps"
+        },
+        {
+          "@type": "HowToStep",
+          "position": 2,
+          "name": "Clone the repository",
+          "text": "Clone sudiptacmd/kinora and open a terminal in its root directory.",
+          "url": "https://sudiptacmd.github.io/kinora/download/#clone"
+        },
+        {
+          "@type": "HowToStep",
+          "position": 3,
+          "name": "Build and run Kinora",
+          "text": "Run cargo build --release -p kinora, then cargo run --release -p kinora -- path/to/video.mkv to open a file.",
+          "url": "https://sudiptacmd.github.io/kinora/download/#compile"
+        }
+      ]
+    }
+  ]
+}
+</script>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="site-header"><div class="wrap"><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a>
-<nav class="nav" aria-label="Main"><a href="../features/">Features</a><a href="../watch-together/">Watch Together</a><a href="../security/">Security</a><a href="../compare/">Compare</a><a href="../faq/">FAQ</a><a class="cta" href="../download/" aria-current="page">Download</a></nav></div></header>
-<main id="main">
-<div class="sub-hero"><div class="wrap narrow-wrap">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="../">Kinora</a><span aria-hidden="true">/</span>Download</nav>
-<h1>Download Kinora.</h1><p class="lede">Free and open source. Windows, macOS and Linux.</p></div></div>
-<div class="wrap narrow"><div class="tldr" data-unreleased><strong class="t">TL;DR</strong><p>Kinora 1.0.0 is not released yet: packages for Windows (MSI, zip), macOS (dmg) and Linux (AppImage, tar.gz) are being prepared on GitHub Releases. Until then, build it from source with Rust and FFmpeg 9.x.</p></div><div class="tldr" data-released hidden><strong class="t">TL;DR</strong><p>Kinora <span data-ver></span> is out: grab the MSI or zip for Windows, the dmg for macOS (Apple Silicon) or the AppImage or tar.gz for Linux (x86_64), or build it from source with Rust and FFmpeg 9.x.</p></div></div>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-layout">
+    <a class="brand" href="../"><img src="../favicon.svg" width="32" height="32" alt=""><span>Kinora</span></a>
+    <nav class="desktop-nav" aria-label="Main">
+    <a href="../features/">Features</a>
+    <a href="../watch-together/">Watch Together</a>
+    <a href="../security/">Security</a>
+    <a href="../compare/">Compare</a>
+    <a href="../download/" aria-current="page">Download</a>
+    </nav>
+    <a class="header-source" href="https://github.com/sudiptacmd/kinora">GitHub</a>
+    <details class="mobile-menu">
+      <summary><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 7h14M3 13h14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Menu</summary>
+      <nav aria-label="Main">
+    <a href="../features/">Features</a>
+    <a href="../watch-together/">Watch Together</a>
+    <a href="../security/">Security</a>
+    <a href="../compare/">Compare</a>
+    <a href="../download/" aria-current="page">Download</a>
+        <a href="https://github.com/sudiptacmd/kinora">GitHub</a>
+      </nav>
+    </details>
+  </div>
+</header>
+<main id="main" tabindex="-1">
 <div class="wrap">
-<div class="dl-panel" data-dl-panel>
-<a class="btn btn-primary btn-dl btn-lg" data-dl href="https://github.com/sudiptacmd/kinora/releases"><span class="dl-main">Download Kinora</span><small class="dl-sub">Latest release on GitHub</small></a>
-<p class="dl-alt" data-dl-alt><a href="#windows">Windows</a><span aria-hidden="true"> &middot; </span><a href="#macos">macOS</a><span aria-hidden="true"> &middot; </span><a href="#linux">Linux</a><span aria-hidden="true"> &middot; </span><a href="#build">Build from source</a></p>
-<div class="dl-msg" data-dl-msg hidden><p data-dl-msg-text></p><button type="button" class="btn btn-ghost" data-copy hidden>Copy download page link</button></div>
+<div class="page-intro"><h1>Download Kinora</h1>
+<p class="lede">Kinora is free and open source. Get packages for Windows (x64 and ARM64), macOS (Intel and Apple silicon), and Linux (x86_64 and aarch64).</p></div>
+<div class="guide-layout has-index">
+<nav class="section-index" aria-label="On this page"><p>On this page</p><ul>
+  <li><a href="#windows">Windows</a></li>
+  <li><a href="#macos">macOS</a></li>
+  <li><a href="#linux">Linux</a></li>
+  <li><a href="#verify">Verify your download</a></li>
+  <li><a href="#build">Build from source</a></li>
+</ul></nav>
+<div class="prose">
+
+<section class="download-lead" aria-label="Release availability">
+  <p data-release-status aria-live="polite">First public release: <code>v0.1.0-beta</code>. If packages aren’t listed on GitHub yet, <a href="#build">build from source</a>.</p>
+  <div class="actions">
+    <a class="action action-primary release-button" href="#platforms" data-download><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v9m-4-4 4 4 4-4M4 13v3h12v-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span><span data-download-label>See install options</span><small data-download-detail hidden></small></span></a>
+    <a class="action action-secondary" href="https://github.com/sudiptacmd/kinora/releases">View GitHub Releases</a>
+  </div>
+  <div class="device-note" data-device-message hidden>
+    <p data-device-text></p>
+    <button class="action action-secondary" type="button" data-copy hidden>Copy download page link</button>
+    <input class="copy-url" aria-label="Download page URL" readonly hidden>
+    <span class="sr-only" role="status" data-copy-status></span>
+  </div>
+</section>
+<section id="platforms">
+  <h2>Packages and installation</h2>
+
+  <section class="platform" id="windows">
+    <h3>Windows</h3>
+    <div class="package-option">
+      <h4>x64<span data-platform-match="x64" hidden> · Your platform</span></h4>
+      <div class="actions">
+        <a class="action action-secondary" data-asset="msi-x64" href="https://github.com/sudiptacmd/kinora/releases">x64 MSI installer</a>
+        <a class="action action-secondary" data-asset="zip-x64" href="https://github.com/sudiptacmd/kinora/releases">x64 portable ZIP</a>
+      </div>
+    </div>
+    <div class="package-option">
+      <h4>ARM64<span data-platform-match="arm64" hidden> · Your platform</span></h4>
+      <div class="actions">
+        <a class="action action-secondary" data-asset="msi-arm64" href="https://github.com/sudiptacmd/kinora/releases">ARM64 MSI installer</a>
+        <a class="action action-secondary" data-asset="zip-arm64" href="https://github.com/sudiptacmd/kinora/releases">ARM64 portable ZIP</a>
+      </div>
+    </div>
+    <p>Run the MSI for a Start menu shortcut and optional file associations. For the portable package, extract the ZIP and run <code>kinora.exe</code>.</p>
+    <p>Windows SmartScreen may show a prompt because Windows builds are unsigned. Verify the package before using <strong>More info</strong> → <strong>Run anyway</strong>.</p>
+  </section>
+
+  <section class="platform" id="macos">
+    <h3>macOS</h3>
+    <div class="package-option">
+      <h4>Universal for Intel and Apple silicon<span data-platform-match="universal" hidden> · Your platform</span></h4>
+      <div class="actions">
+        <a class="action action-secondary" data-asset="dmg-universal" href="https://github.com/sudiptacmd/kinora/releases">Universal DMG</a>
+      </div>
+    </div>
+    <p>Open the DMG and drag Kinora into Applications. The app is ad-hoc signed. On first launch, right-click the app and choose <strong>Open</strong>. If macOS blocks it, use <strong>Open Anyway</strong> under System Settings → Privacy &amp; Security.</p>
+  </section>
+
+  <section class="platform" id="linux">
+    <h3>Linux</h3>
+    <div class="package-option">
+      <h4>x86_64<span data-platform-match="x64" hidden> · Your platform</span></h4>
+      <div class="actions">
+        <a class="action action-secondary" data-asset="appimage-x64" aria-label="AppImage for x86_64" href="https://github.com/sudiptacmd/kinora/releases">AppImage</a>
+        <a class="action action-secondary" data-asset="deb-x64" aria-label="Debian/Ubuntu (.deb) for x86_64" href="https://github.com/sudiptacmd/kinora/releases">Debian/Ubuntu (.deb)</a>
+        <a class="action action-secondary" data-asset="rpm-x64" aria-label="Fedora/openSUSE (.rpm) for x86_64" href="https://github.com/sudiptacmd/kinora/releases">Fedora/openSUSE (.rpm)</a>
+        <a class="action action-secondary" data-asset="targz-x64" aria-label="tar.gz for x86_64" href="https://github.com/sudiptacmd/kinora/releases">tar.gz</a>
+      </div>
+    </div>
+    <div class="package-option">
+      <h4>aarch64<span data-platform-match="arm64" hidden> · Your platform</span></h4>
+      <div class="actions">
+        <a class="action action-secondary" data-asset="appimage-arm64" aria-label="AppImage for aarch64" href="https://github.com/sudiptacmd/kinora/releases">AppImage</a>
+        <a class="action action-secondary" data-asset="deb-arm64" aria-label="Debian/Ubuntu (.deb) for aarch64" href="https://github.com/sudiptacmd/kinora/releases">Debian/Ubuntu (.deb)</a>
+        <a class="action action-secondary" data-asset="rpm-arm64" aria-label="Fedora/openSUSE (.rpm) for aarch64" href="https://github.com/sudiptacmd/kinora/releases">Fedora/openSUSE (.rpm)</a>
+        <a class="action action-secondary" data-asset="targz-arm64" aria-label="tar.gz for aarch64" href="https://github.com/sudiptacmd/kinora/releases">tar.gz</a>
+      </div>
+    </div>
+    <p>Make the AppImage executable and run it.</p>
+    <pre tabindex="0" role="region" aria-label="AppImage commands"><code>chmod +x Kinora-*.AppImage
+./Kinora-*.AppImage</code></pre>
+    <p>The AppImage needs FUSE 2 (<code>libfuse2</code>). Without it, pass <code>--appimage-extract-and-run</code>.</p>
+    <ul class="plain-list">
+      <li><strong>Debian/Ubuntu:</strong> <code>sudo apt install ./Kinora-…-linux-x86_64.deb</code></li>
+      <li><strong>Fedora:</strong> <code>sudo dnf install ./Kinora-…-linux-x86_64.rpm</code></li>
+      <li><strong>openSUSE:</strong> <code>sudo zypper install ./Kinora-…-linux-x86_64.rpm</code></li>
+      <li><strong>tar.gz:</strong> Extract the archive and run <code>./kinora</code>.</li>
+    </ul>
+    <p>Use the exact filename you downloaded, including its version and architecture. ChromeOS users can follow these instructions in the Linux development environment.</p>
+  </section>
+</section>
+<section id="verify">
+  <h2>Verify your download</h2>
+  <p>Compare the package with <code>SHA256SUMS</code> from the same release. You can also verify its GitHub build attestation.</p>
+  <a class="action action-text" data-checksums href="https://github.com/sudiptacmd/kinora/releases" hidden>Download SHA256SUMS<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v9m-4-4 4 4 4-4M4 13v3h12v-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+  <pre tabindex="0" role="region" aria-label="Package verification commands"><code>sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify &lt;file&gt; --repo sudiptacmd/kinora</code></pre>
+</section>
+<section id="build">
+  <h2>Build from source</h2>
+  <ol class="steps">
+<li id="install-deps"><h3>Install the build tools</h3><p>Install stable Rust, the FFmpeg 9.x development libraries and libclang. Follow the <a href="https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md">platform build guide</a> for system packages.</p></li>
+<li id="clone"><h3>Clone the repository</h3><p>Clone <a href="https://github.com/sudiptacmd/kinora">sudiptacmd/kinora</a> and open a terminal in its root directory.</p></li>
+<li id="compile"><h3>Build and run Kinora</h3><p>Run <code>cargo build --release -p kinora</code>, then <code>cargo run --release -p kinora -- path/to/video.mkv</code> to open a file.</p></li>
+</ol>
+</section>
 </div>
-<div class="notice" data-unreleased><p><strong>Heads up:</strong> v1.0.0 packages are being prepared, so the Releases page may not list installers yet. Until then, <a href="#build">build from source</a>. This page will be updated when the release is published.</p></div>
-<div class="platforms" id="platforms">
-<article class="card platform" id="windows"><h3>Windows <span class="pill rec" data-rec hidden>Your system</span></h3><p class="muted">x64 &middot; <span class="pill">MSI or zip</span></p>
-<div class="btn-stack"><a class="btn btn-primary btn-dl" data-dl-asset="msi" data-label="Download MSI installer" href="https://github.com/sudiptacmd/kinora/releases"><span class="dl-main">Get the MSI installer</span><small class="dl-sub">On GitHub Releases</small></a><a class="btn btn-ghost btn-dl" data-dl-asset="zip" data-label="Download portable zip" href="https://github.com/sudiptacmd/kinora/releases"><span class="dl-main">Get the portable zip</span><small class="dl-sub">On GitHub Releases</small></a></div>
-<h4>Install</h4><ol class="mini"><li>Run the MSI. It adds a Start-menu shortcut and optional file associations. Or unzip the portable zip anywhere and run <code>kinora.exe</code>.</li><li>Kinora is not code-signed yet, so Windows SmartScreen may show &ldquo;Windows protected your PC&rdquo;. Choose <b>More info</b>, then <b>Run anyway</b>.</li></ol></article>
-<article class="card platform" id="macos"><h3>macOS <span class="pill rec" data-rec hidden>Your system</span></h3><p class="muted">Apple Silicon only &middot; <span class="pill">dmg</span></p>
-<div class="btn-stack"><a class="btn btn-primary btn-dl" data-dl-asset="dmg" data-label="Download DMG" href="https://github.com/sudiptacmd/kinora/releases"><span class="dl-main">Get the dmg</span><small class="dl-sub">On GitHub Releases</small></a></div>
-<h4>Install</h4><ol class="mini"><li>Open the dmg and drag Kinora to Applications.</li><li>The app is ad-hoc signed, not notarized. The first time, right-click Kinora and choose <b>Open</b>, then confirm. On recent macOS versions you may instead need System Settings, Privacy &amp; Security, <b>Open Anyway</b>.</li><li>There is no prebuilt Intel Mac package; on an Intel Mac, <a href="#build">build from source</a>.</li></ol></article>
-<article class="card platform" id="linux"><h3>Linux <span class="pill rec" data-rec hidden>Your system</span></h3><p class="muted">x86_64 &middot; <span class="pill">AppImage or tar.gz</span></p>
-<div class="btn-stack"><a class="btn btn-primary btn-dl" data-dl-asset="appimage" data-label="Download AppImage" href="https://github.com/sudiptacmd/kinora/releases"><span class="dl-main">Get the AppImage</span><small class="dl-sub">On GitHub Releases</small></a><a class="btn btn-ghost btn-dl" data-dl-asset="targz" data-label="Download tar.gz" href="https://github.com/sudiptacmd/kinora/releases"><span class="dl-main">Get the tar.gz</span><small class="dl-sub">On GitHub Releases</small></a></div>
-<h4>Install</h4><ol class="mini"><li>Make the AppImage executable and run it: <code>chmod +x Kinora-*.AppImage &amp;&amp; ./Kinora-*.AppImage</code></li><li>AppImages need FUSE 2 (<code>libfuse2</code>). Without it, run <code>./Kinora-*.AppImage --appimage-extract-and-run</code>.</li><li>Or unpack the tar.gz (<code>tar xzf Kinora-*.tar.gz</code>) and run <code>./kinora</code>. On ChromeOS, use the Linux development environment. ARM Linux: <a href="#build">build from source</a>.</li></ol></article>
 </div>
-<div class="prose narrow" style="margin:60px auto 0;padding:0">
-<h2>Verify your download</h2>
-<p>Check the file against <code>SHA256SUMS</code> from the release, for example with <code>sha256sum -c SHA256SUMS --ignore-missing</code>, or verify its build provenance with <code>gh attestation verify &lt;file&gt; --repo sudiptacmd/kinora</code>. <a href="https://github.com/sudiptacmd/kinora/releases" data-dl-sums hidden>Download SHA256SUMS</a></p>
-<h2 id="build">Build from source</h2>
-<ol class="steps"><li><b>Install the toolchain</b><span>Install stable Rust (edition 2024), the FFmpeg 9.x shared development libraries (an LGPL build is recommended) and libclang.</span></li><li><b>Clone the repository</b><span>Run: git clone https://github.com/sudiptacmd/kinora.git and change into the kinora directory.</span></li><li><b>Build in release mode</b><span>Run: cargo build --release -p kinora</span></li><li><b>Run Kinora</b><span>Run: cargo run --release -p kinora -- path/to/video.mkv</span></li></ol>
-<pre><code>git clone https://github.com/sudiptacmd/kinora.git
-cd kinora
-cargo build --release -p kinora
-cargo run --release -p kinora -- path/to/video.mkv</code></pre>
-<h3>Platform setup</h3>
-<ul>
-<li><strong>Linux:</strong> install <code>libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavdevice-dev libavfilter-dev clang pkg-config</code>. On Arch-based distros install <code>ffmpeg clang pkgconf alsa-lib</code> plus the X11/Wayland and Vulkan libraries listed in the build guide.</li>
-<li><strong>macOS:</strong> <code>brew install ffmpeg llvm</code>, then <code>cargo build</code>.</li>
-<li><strong>Windows:</strong> Visual Studio 2022 Build Tools (C++ workload), LLVM, and an FFmpeg 9.1 LGPL shared build extracted to <code>third_party/ffmpeg</code> (or point <code>FFMPEG_DIR</code> to it).</li>
-</ul>
-<p>Full instructions: <a href="https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md">docs/BUILDING.md</a> on GitHub.</p>
-<h2>System notes</h2>
-<ul><li>Cargo finds system FFmpeg through <code>pkg-config</code> on Linux and macOS.</li><li>Licensed under MPL-2.0; FFmpeg is used as dynamically linked LGPL shared libraries.</li><li>There is no mobile app yet.</li></ul>
-</div></div>
-<section><div class="wrap"><div class="cta-block"><h2>Follow the release.</h2><p class="lede">Star the repository to be reminded when v1.0.0 lands.</p><div class="btn-row"><a class="btn btn-primary" href="https://github.com/sudiptacmd/kinora">&#9733; Star on GitHub</a><a class="btn btn-ghost" href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></div></div></div></section>
+</div>
 </main>
-<footer class="site-footer"><div class="wrap"><div class="foot">
-<div><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a><p style="margin-top:14px;max-width:26em">A free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.</p></div>
-<div><h2>Product</h2><ul><li><a href="../features/">Features</a></li><li><a href="../watch-together/">Watch Together</a></li><li><a href="../security/">Security</a></li><li><a href="../download/">Download</a></li></ul></div>
-<div><h2>Learn</h2><ul><li><a href="../compare/">Compare players</a></li><li><a href="../vlc-alternative/">VLC alternative</a></li><li><a href="../watch-movies-with-friends/">Watch movies with friends</a></li><li><a href="../lightweight-video-player/">Lightweight video player</a></li><li><a href="../faq/">FAQ</a></li><li><a href="../llms.txt">llms.txt</a></li></ul></div>
-<div><h2>Project</h2><ul><li><a href="https://github.com/sudiptacmd/kinora">GitHub</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CONTRIBUTING.md">Contributing</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md">Security policy</a></li></ul></div>
-</div><p class="legal">Kinora is licensed under the <a href="https://github.com/sudiptacmd/kinora/blob/main/LICENSE">Mozilla Public License 2.0</a>. It uses FFmpeg under the LGPL as dynamically linked shared libraries and the Manrope typeface under the SIL OFL. Made by Sudipta Goswami. This site sets no cookies and loads nothing from third parties.</p></div></footer>
-<script src="../assets/js/site.js" defer></script>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand"><a class="brand" href="../"><img src="../favicon.svg" width="32" height="32" alt=""><span>Kinora</span></a>
+        <p>Open-source media player<br>and photo viewer.</p>
+      </div>
+      <div><h2>Product</h2><ul>
+  <li><a href="../features/">Features</a></li>
+  <li><a href="../watch-together/">Watch Together</a></li>
+  <li><a href="../security/">Security</a></li>
+  <li><a href="../download/">Download</a></li>
+</ul></div>
+<div><h2>Guides</h2><ul>
+  <li><a href="../faq/">FAQ</a></li>
+  <li><a href="../compare/">Compare players</a></li>
+  <li><a href="../vlc-alternative/">VLC alternative</a></li>
+  <li><a href="../watch-movies-with-friends/">Watch movies with friends</a></li>
+  <li><a href="../lightweight-video-player/">Playback performance</a></li>
+</ul></div>
+<div><h2>Project</h2><ul>
+  <li><a href="https://github.com/sudiptacmd/kinora">GitHub</a></li>
+  <li><a href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></li>
+  <li><a href="https://github.com/sudiptacmd/kinora/blob/main/CONTRIBUTING.md">Contribute</a></li>
+  <li><a href="https://github.com/sudiptacmd/kinora/blob/main/LICENSE">MPL-2.0 license</a></li>
+</ul></div>
+    </div>
+    <p class="credits"><a href="../features/#credits">Screenshot credits</a> · © Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></p>
+  </div>
+</footer>
 </body>
 </html>

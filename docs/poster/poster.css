@@ -1,0 +1,104 @@
+@font-face {
+  font-family: Manrope;
+  src: url("../../website/assets/fonts/manrope-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 800;
+}
+
+:root {
+  color-scheme: dark;
+  --canvas: #151513;
+  --ink: #f3f0e9;
+  --muted: #b9b2a5;
+  --line: #3a3730;
+  --amber: #f2b661;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: Manrope, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body, h1, h2, p { margin: 0; }
+img { display: block; }
+p { color: var(--muted); }
+
+.brand { display: flex; align-items: center; }
+.brand h1 { font-weight: 800; letter-spacing: -.055em; line-height: 1; }
+.shot { width: 100%; height: auto; outline: 1px solid var(--line); border-radius: 10px; }
+
+.poster {
+  width: 3200px;
+  height: 1800px;
+  padding: 88px 104px 64px;
+  display: flex;
+  flex-direction: column;
+}
+
+.masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 96px;
+  padding-bottom: 44px;
+  border-bottom: 1px solid var(--line);
+}
+.masthead .brand { gap: 28px; }
+.masthead h1 { font-size: 126px; }
+.masthead p {
+  max-width: 1140px;
+  text-align: right;
+  text-wrap: balance;
+  font-size: 52px;
+  font-weight: 600;
+  line-height: 1.23;
+}
+
+.showcase {
+  display: grid;
+  grid-template-columns: 1696px 1fr;
+  gap: 64px;
+  margin-top: 44px;
+}
+.showcase h2 { font-size: 48px; font-weight: 750; letter-spacing: -.035em; line-height: 1.12; }
+.showcase p { margin-top: 8px; font-size: 35px; line-height: 1.28; }
+
+.playback-features {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 64px;
+  margin-top: 38px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+.playback-features p { max-width: 34ch; }
+
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 44px 48px;
+}
+.feature-grid h2 { margin-top: 18px; }
+
+.poster-footer {
+  margin-top: auto;
+  padding-top: 26px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 34px;
+  line-height: 1.25;
+}
+.poster-footer a { color: var(--amber); text-decoration: none; }
+
+.social {
+  width: 1280px;
+  height: 640px;
+  padding: 64px;
+  display: grid;
+  grid-template-columns: 344px 1fr;
+  align-items: center;
+  gap: 44px;
+}
+.social .brand { gap: 16px; }
+.social h1 { font-size: 76px; }
+.social p { margin-top: 18px; font-size: 23px; font-weight: 600; }

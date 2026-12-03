@@ -1,96 +1,199 @@
 <!doctype html>
-<html lang="en" class="no-js">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Secure Media Player: Sandboxed Decoding, No Telemetry</title>
-<meta name="description" content="Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.">
+<title>Security and Privacy — Kinora</title>
+<meta name="description" content="Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.">
 <link rel="canonical" href="https://sudiptacmd.github.io/kinora/security/">
 <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
-<meta name="theme-color" content="#101218">
-<meta name="color-scheme" content="dark">
 <meta name="author" content="Sudipta Goswami">
-<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
 <link rel="manifest" href="../site.webmanifest">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Kinora">
-<meta property="og:title" content="Secure Media Player: Sandboxed Decoding, No Telemetry">
-<meta property="og:description" content="Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.">
+<meta property="og:title" content="Security and Privacy — Kinora">
+<meta property="og:description" content="Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.">
 <meta property="og:url" content="https://sudiptacmd.github.io/kinora/security/">
 <meta property="og:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
+<meta property="og:image:alt" content="Kinora mark and a screenshot of the media player showing the Sintel trailer">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Secure Media Player: Sandboxed Decoding, No Telemetry">
-<meta name="twitter:description" content="Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.">
+<meta name="twitter:title" content="Security and Privacy — Kinora">
+<meta name="twitter:description" content="Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.">
 <meta name="twitter:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
-<meta name="twitter:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
+<meta name="twitter:image:alt" content="Kinora mark and a screenshot of the media player showing the Sintel trailer">
 <link rel="preload" href="../assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/css/site.css">
-<script>document.documentElement.className="js"</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Kinora","item":"https://sudiptacmd.github.io/kinora/"},{"@type":"ListItem","position":2,"name":"Security","item":"https://sudiptacmd.github.io/kinora/security/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://sudiptacmd.github.io/kinora/security/#webpage","url":"https://sudiptacmd.github.io/kinora/security/","name":"Secure Media Player: Sandboxed Decoding, No Telemetry","description":"Kinora is written in memory-safe Rust and decodes untrusted media in a sandboxed process (Landlock + seccomp on Linux). No telemetry. How it works.","inLanguage":"en","isPartOf":{"@type":"WebSite","@id":"https://sudiptacmd.github.io/kinora/#website","url":"https://sudiptacmd.github.io/kinora/","name":"Kinora"},"about":{"@type":"SoftwareApplication","@id":"https://sudiptacmd.github.io/kinora/#software","name":"Kinora"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://sudiptacmd.github.io/kinora/og-image.png"},"dateModified":"2026-12-03","speakable":{"@type":"SpeakableSpecification","cssSelector":["h1",".tldr p"]}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is Kinora safe?","acceptedAnswer":{"@type":"Answer","text":"Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained. On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories."}},{"@type":"Question","name":"Does Kinora collect data?","acceptedAnswer":{"@type":"Answer","text":"No. Kinora has no telemetry, no accounts and no update pings, and nothing leaves your computer unless you ask it to. Subtitle search is off until you click Find subtitles; it then sends a file hash and a parsed title (never the file path) to OpenSubtitles or SubDL using your own API keys. Watch Together connects you and your friend peer to peer. Network URLs you open are fetched, of course. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories."}},{"@type":"Question","name":"Is there an open-source media player with no telemetry?","acceptedAnswer":{"@type":"Answer","text":"Yes. Kinora is an open-source media player (MPL-2.0) with no telemetry, no accounts and no update pings. Nothing leaves your computer unless you ask it to: subtitle search is off until you click Find subtitles, and Watch Together connects you and your friend peer to peer."}}]}</script>
+<script src="../assets/js/site.js" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://sudiptacmd.github.io/kinora/security/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Kinora",
+          "item": "https://sudiptacmd.github.io/kinora/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Security",
+          "item": "https://sudiptacmd.github.io/kinora/security/"
+        }
+      ]
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://sudiptacmd.github.io/kinora/security/#webpage",
+      "name": "Security and Privacy — Kinora",
+      "description": "Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.",
+      "url": "https://sudiptacmd.github.io/kinora/security/",
+      "isPartOf": {
+        "@id": "https://sudiptacmd.github.io/kinora/#website"
+      },
+      "breadcrumb": {
+        "@id": "https://sudiptacmd.github.io/kinora/security/#breadcrumb"
+      },
+      "about": {
+        "@id": "https://sudiptacmd.github.io/kinora/#software"
+      },
+      "inLanguage": "en"
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does Kinora collect data?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Kinora has no telemetry, accounts or update pings. Settings, resume positions, posters and cached subtitles stay in local config and cache directories."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens if the decoder stops?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Kinora reports a playback error and offers Retry, which starts a fresh decoder worker for that media."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="site-header"><div class="wrap"><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a>
-<nav class="nav" aria-label="Main"><a href="../features/">Features</a><a href="../watch-together/">Watch Together</a><a href="../security/" aria-current="page">Security</a><a href="../compare/">Compare</a><a href="../faq/">FAQ</a><a class="cta" href="../download/">Download</a></nav></div></header>
-<main id="main">
-<div class="sub-hero"><div class="wrap narrow-wrap">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="../">Kinora</a><span aria-hidden="true">/</span>Security</nav>
-<h1>Built so a bad file cannot hurt you.</h1><p class="lede">Media files are untrusted input. Kinora treats them that way.</p></div></div>
-<div class="wrap narrow"><div class="tldr"><strong class="t">TL;DR</strong><p>Kinora is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process (kinora --decoderd), confined with Landlock and seccomp on Linux and native sandbox facilities on Windows and macOS. It has no telemetry.</p></div></div>
-<div class="wrap narrow prose">
-<h2>Memory-safe by construction</h2>
-<p>Kinora is written in Rust. <code>unsafe</code> code is confined to the two crates that touch the FFmpeg and GPU boundaries (<code>kinora-media</code> and <code>kinora-render</code>), and every <code>unsafe</code> block carries a <code>// SAFETY:</code> comment. The core, theme, Watch Together and audio crates forbid unsafe code.</p>
-<h2 id="sandbox">A sandboxed decoder process</h2>
-<p>Demuxing and decoding, the code that parses complex and often hostile file formats, runs in a separate worker: the same executable started as <code>kinora --decoderd</code>. The worker starts before the UI. If the worker crashes or stalls, the player shows an error and offers <strong>Retry</strong>; closing playback kills and reaps it.</p>
-<div class="tbl"><table><caption>What each platform's sandbox does</caption><thead><tr><th scope="col">Platform</th><th scope="col">Confinement</th></tr></thead><tbody>
-<tr><th scope="row">Linux</th><td>For local files the worker opens the selected file before confinement and gives FFmpeg only that descriptor. Landlock grants no filesystem paths; a seccomp-BPF allowlist forbids new sockets, new file access, executable mappings and subprocesses. It sets no-new-privileges, dies with its parent, closes inherited descriptors and limits address space and core dumps. URLs use a separate seccomp profile that allows TCP and UDP and read access to resolver settings and trust roots.</td></tr>
-<tr><th scope="row">Windows</th><td>The worker is created suspended with a privilege-stripped, low-integrity token, assigned to a job object with kill-on-close, a one-process limit and a 3 GiB memory limit, then resumed.</td></tr>
-<tr><th scope="row">macOS</th><td>The worker applies <code>sandbox_init</code> to deny file writes, process spawning and exec; the local-file profile also denies network access. If the profile cannot be installed, the error is logged and Kinora continues with process isolation.</td></tr>
-</tbody></table></div>
-<p>Windows and macOS sandboxes are implemented; Linux is the most thoroughly verified platform.</p>
-<h2>Validated at the boundary</h2>
-<ul>
-<li>Control messages are versioned, length-prefixed and capped at 256 KiB.</li>
-<li>The player validates metadata, time and format bounds, plane counts, strides, derived ranges, PCM format and bitmap rectangles for every frame.</li>
-<li>Video frames travel through shared memory. On Linux the worker writes into a memfd sealed against writes, shrinking and growth, and the parent verifies the seals before the renderer maps it read-only.</li>
-</ul>
-<h2>Network protocol whitelist</h2>
-<p>Network URLs (<kbd>Ctrl+U</kbd>) are opened only through a whitelist of FFmpeg protocols. The URL worker keeps its own network-capable sandbox profile and uses your system trust roots for TLS.</p>
-<h2>Watch Together</h2>
-<p>Peer-to-peer sessions use iroh QUIC with TLS 1.3. The host approves joins, serves only the single shared file, rate-limits requests, and caps and versions every message. See <a href="../watch-together/#privacy">Watch Together privacy</a>.</p>
-<h2 id="privacy">No telemetry</h2>
-<p>Kinora has no telemetry, no accounts and no update pings. Subtitle search is off until you click Find subtitles. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories. One honest caveat: API keys for subtitle services are stored in <code>config.toml</code> in plain text.</p>
-<h2>Supply chain and testing</h2>
-<ul>
-<li>Dependencies are audited in CI with <code>cargo deny</code> (RustSec advisories, licenses and sources); <code>Cargo.lock</code> is pinned.</li>
-<li>Release workflows publish checksums (<code>SHA256SUMS</code>) and build-provenance attestations you can check with <code>gh attestation verify</code>.</li>
-<li>Parsers Kinora owns (subtitles, playlists and the Watch Together protocol) are designed to be fuzzed with cargo-fuzz.</li>
-</ul>
-<h2>Reporting a vulnerability</h2>
-<p>Please do not open a public issue. Use <a href="https://github.com/sudiptacmd/kinora/security/advisories/new">GitHub's private vulnerability reporting</a>. The project aims to acknowledge reports within 7 days and to ship a fix or mitigation within 90 days, crediting reporters who want to be named. FFmpeg vulnerabilities should also be reported upstream. Read the full <a href="https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md">security policy</a>.</p>
-<p class="muted">Debugging only: <code>KINORA_NO_SANDBOX=1</code> disables the sandbox. Do not use it for untrusted files.</p>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-layout">
+    <a class="brand" href="../"><img src="../favicon.svg" width="32" height="32" alt=""><span>Kinora</span></a>
+    <nav class="desktop-nav" aria-label="Main">
+    <a href="../features/">Features</a>
+    <a href="../watch-together/">Watch Together</a>
+    <a href="../security/" aria-current="page">Security</a>
+    <a href="../compare/">Compare</a>
+    <a href="../download/">Download</a>
+    </nav>
+    <a class="header-source" href="https://github.com/sudiptacmd/kinora">GitHub</a>
+    <details class="mobile-menu">
+      <summary><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 7h14M3 13h14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Menu</summary>
+      <nav aria-label="Main">
+    <a href="../features/">Features</a>
+    <a href="../watch-together/">Watch Together</a>
+    <a href="../security/" aria-current="page">Security</a>
+    <a href="../compare/">Compare</a>
+    <a href="../download/">Download</a>
+        <a href="https://github.com/sudiptacmd/kinora">GitHub</a>
+      </nav>
+    </details>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+<div class="wrap">
+<div class="page-intro"><h1>Security and privacy</h1>
+<p class="lede">Kinora runs media decoding in a separate worker with operating-system restrictions. The desktop app has no accounts, telemetry or update pings.</p></div>
+<div class="guide-layout has-index">
+<nav class="section-index" aria-label="On this page"><p>On this page</p><ul>
+  <li><a href="#sandbox">Decoder sandbox</a></li>
+  <li><a href="#privacy">Network and privacy</a></li>
+  <li><a href="#reporting">Vulnerability reports</a></li>
+  <li><a href="#questions">Common questions</a></li>
+</ul></nav>
+<div class="prose">
+
+<section id="sandbox">
+  <h2>Decoder sandbox</h2>
+  <p>FFmpeg demuxes and decodes media in a separate process. The player checks frame metadata and bounds before it hands frames to the renderer. The sandbox uses software video decoding.</p>
+  <dl class="ruled-list">
+    <div><dt>Linux</dt><dd>Landlock and seccomp restrict the worker. Local files are opened before confinement. Network URL playback uses a separate profile and a protocol allowlist.</dd></div>
+    <div><dt>Windows</dt><dd>The player uses a restricted process token and a job object to limit the decoder worker.</dd></div>
+    <div><dt>macOS</dt><dd>The sandbox limits writes and process creation. The local-file profile also blocks network access.</dd></div>
+  </dl>
+  <p>Kinora logs failures to apply sandbox restrictions. Linux is the most thoroughly verified platform. See the <a href="https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md#4-security-plan">architecture notes</a> for the platform behavior.</p>
+</section>
+<section id="privacy">
+  <h2>When Kinora connects</h2>
+  <dl class="ruled-list">
+    <div><dt>Network playback</dt><dd>Kinora fetches network URLs you open through its FFmpeg protocol allowlist.</dd></div>
+    <div><dt>Subtitle search</dt><dd>When you select Find subtitles, Kinora sends a file hash and parsed title to the provider you configured. Your file path stays local. Provider keys are stored in plain text in <code>config.toml</code>.</dd></div>
+    <div><dt>Watch Together</dt><dd>Only invited and approved guests can stream the shared file. The connection is encrypted end to end, including when traffic goes through a relay.</dd></div>
+  </dl>
+</section>
+<section id="reporting">
+  <h2>Vulnerability reports</h2>
+  <p>Use <a href="https://github.com/sudiptacmd/kinora/security/advisories/new">GitHub’s private vulnerability form</a>. Include the Kinora version, your operating system and enough detail for the maintainers to investigate. See the <a href="https://github.com/sudiptacmd/kinora/security/policy">security policy</a> for scope and response timelines.</p>
+</section>
+<section id="questions"><h2>Common questions</h2><div class="question-list">
+<div class="question" id="security-telemetry"><h3>Does Kinora collect data?</h3><p>Kinora has no telemetry, accounts or update pings. Settings, resume positions, posters and cached subtitles stay in local config and cache directories.</p></div>
+<div class="question" id="security-worker"><h3>What happens if the decoder stops?</h3><p>Kinora reports a playback error and offers Retry, which starts a fresh decoder worker for that media.</p></div>
+</div></section>
 </div>
-<div class="wrap narrow prose"><h2 id="questions">Common questions</h2>
-<h3>Is Kinora safe?</h3><p>Kinora is built to be safe: it is written in memory-safe Rust and runs demuxing and decoding in a separate sandboxed worker process, so a malicious media file is contained.</p><p>On Linux the worker is confined with Landlock and seccomp; Windows and macOS use their native sandbox facilities. Dependencies are audited in CI with cargo deny. Linux is the most thoroughly verified platform. Report vulnerabilities privately through GitHub security advisories.</p>
-<h3>Does Kinora collect data?</h3><p>No. Kinora has no telemetry, no accounts and no update pings, and nothing leaves your computer unless you ask it to.</p><p>Subtitle search is off until you click Find subtitles; it then sends a file hash and a parsed title (never the file path) to OpenSubtitles or SubDL using your own API keys. Watch Together connects you and your friend peer to peer. Network URLs you open are fetched, of course. Settings, resume positions, posters and cached subtitles stay in your user config and cache directories.</p>
-<h3>Is there an open-source media player with no telemetry?</h3><p>Yes. Kinora is an open-source media player (MPL-2.0) with no telemetry, no accounts and no update pings.</p><p>Nothing leaves your computer unless you ask it to: subtitle search is off until you click Find subtitles, and Watch Together connects you and your friend peer to peer.</p>
 </div>
-<section><div class="wrap"><div class="cta-block"><h2>Read the code.</h2><p class="lede">Kinora is open source. Audit the sandbox yourself.</p><div class="btn-row"><a class="btn btn-primary" href="https://github.com/sudiptacmd/kinora">View on GitHub</a><a class="btn btn-ghost" href="https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md">Architecture notes</a></div></div></div></section>
+</div>
 </main>
-<footer class="site-footer"><div class="wrap"><div class="foot">
-<div><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a><p style="margin-top:14px;max-width:26em">A free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.</p></div>
-<div><h2>Product</h2><ul><li><a href="../features/">Features</a></li><li><a href="../watch-together/">Watch Together</a></li><li><a href="../security/">Security</a></li><li><a href="../download/">Download</a></li></ul></div>
-<div><h2>Learn</h2><ul><li><a href="../compare/">Compare players</a></li><li><a href="../vlc-alternative/">VLC alternative</a></li><li><a href="../watch-movies-with-friends/">Watch movies with friends</a></li><li><a href="../lightweight-video-player/">Lightweight video player</a></li><li><a href="../faq/">FAQ</a></li><li><a href="../llms.txt">llms.txt</a></li></ul></div>
-<div><h2>Project</h2><ul><li><a href="https://github.com/sudiptacmd/kinora">GitHub</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CONTRIBUTING.md">Contributing</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md">Security policy</a></li></ul></div>
-</div><p class="legal">Kinora is licensed under the <a href="https://github.com/sudiptacmd/kinora/blob/main/LICENSE">Mozilla Public License 2.0</a>. It uses FFmpeg under the LGPL as dynamically linked shared libraries and the Manrope typeface under the SIL OFL. Made by Sudipta Goswami. This site sets no cookies and loads nothing from third parties.</p></div></footer>
-<script src="../assets/js/site.js" defer></script>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand"><a class="brand" href="../"><img src="../favicon.svg" width="32" height="32" alt=""><span>Kinora</span></a>
+        <p>Open-source media player<br>and photo viewer.</p>
+      </div>
+      <div><h2>Product</h2><ul>
+  <li><a href="../features/">Features</a></li>
+  <li><a href="../watch-together/">Watch Together</a></li>
+  <li><a href="../security/">Security</a></li>
+  <li><a href="../download/">Download</a></li>
+</ul></div>
+<div><h2>Guides</h2><ul>
+  <li><a href="../faq/">FAQ</a></li>
+  <li><a href="../compare/">Compare players</a></li>
+  <li><a href="../vlc-alternative/">VLC alternative</a></li>
+  <li><a href="../watch-movies-with-friends/">Watch movies with friends</a></li>
+  <li><a href="../lightweight-video-player/">Playback performance</a></li>
+</ul></div>
+<div><h2>Project</h2><ul>
+  <li><a href="https://github.com/sudiptacmd/kinora">GitHub</a></li>
+  <li><a href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></li>
+  <li><a href="https://github.com/sudiptacmd/kinora/blob/main/CONTRIBUTING.md">Contribute</a></li>
+  <li><a href="https://github.com/sudiptacmd/kinora/blob/main/LICENSE">MPL-2.0 license</a></li>
+</ul></div>
+    </div>
+    <p class="credits"><a href="../features/#credits">Screenshot credits</a> · © Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></p>
+  </div>
+</footer>
 </body>
 </html>
