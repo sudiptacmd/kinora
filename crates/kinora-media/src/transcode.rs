@@ -44,16 +44,27 @@ fn ff(error: ffmpeg::Error) -> MediaError {
     MediaError::Ffmpeg(error.to_string())
 }
 
+/// Set to any non-empty value other than `0` to skip hardware encoders (CI without GPUs, debugging).
+pub const NO_HW_ENV: &str = "KINORA_TRANSCODE_NO_HW";
+
+fn hardware_disabled() -> bool {
+    std::env::var_os(NO_HW_ENV).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
 /// Runtime-probed host encoder. Keep one instance for the lifetime of a room.
+///
+/// Each tier keeps an ordered list of encoders that passed a representative trial (frames
+/// through the same encoder and fragmented-MP4 muxer a session uses). A session tries them in
+/// order and falls back to the next one if one fails before the first fragment is delivered.
 #[derive(Debug)]
 pub struct Transcoder {
     capabilities: MovieCapabilities,
-    encoders: [Option<&'static str>; 4],
+    encoders: [Vec<&'static str>; 4],
 }
 
 impl Transcoder {
-    /// Probe a local movie and try an actual frame on each candidate hardware encoder.
-    /// This is blocking, including the three-second VP9 trial when hardware is unavailable.
+    /// Probe a local movie and encode real frames through each candidate encoder and the muxer.
+    /// This is blocking, including the VP9 trial used as the software fallback.
     pub fn probe(source: &Path) -> Result<Self> {
         crate::ffmpeg::init()?;
         let input = open(source)?;
@@ -62,7 +73,8 @@ impl Transcoder {
             .and_then(|ctx| ctx.decoder().video())
             .map_err(ff)?;
         let source_height = decoder.height();
-        let mut encoders = [None; 4];
+        let no_hw = hardware_disabled();
+        let mut encoders: [Vec<&'static str>; 4] = Default::default();
         let mut tiers = Vec::new();
         for (slot, tier) in encoders.iter_mut().zip(Tier::ALL.into_iter().take(4)) {
             let height = tier.height().expect("transcode tier");
@@ -70,27 +82,41 @@ impl Transcoder {
                 continue;
             }
             let width = scaled_width(&decoder, height);
-            *slot = HW
-                .iter()
-                .copied()
-                .find(|name| trial(name, width, height, tier, 1).is_ok());
-            let bitrate_bps = if slot.is_some() {
-                Ok(total_bps(tier.h264_kbps().expect("H.264 tier")))
-            } else if tier == Tier::P1080 {
-                Err("1080p requires a working hardware encoder".into())
-            } else {
+            if !no_hw {
+                for name in HW.iter().copied() {
+                    match trial(name, width, height, tier, HW_TRIAL_FRAMES) {
+                        Ok(_) => slot.push(name),
+                        Err(error) => tracing::debug!("{name} rejected for {tier:?}: {error}"),
+                    }
+                }
+            }
+            let has_hw = !slot.is_empty();
+            let mut software = Err("The host’s VP9 encoder is unavailable".to_string());
+            if tier != Tier::P1080 {
                 let frames = if tier == Tier::P720 { 3 * FPS } else { 1 };
-                match trial(VP9, width, height, tier, frames) {
+                software = match trial(VP9, width, height, tier, frames) {
                     Ok(elapsed)
                         if tier != Tier::P720 || elapsed <= Duration::from_secs_f64(3.0 / 1.3) =>
                     {
-                        *slot = Some(VP9);
-                        Ok(total_bps(tier.vp9_kbps().expect("VP9 tier")))
+                        slot.push(VP9);
+                        Ok(())
                     }
                     Ok(_) => Err("This host cannot encode 720p fast enough".into()),
-                    Err(_) => Err("The host’s VP9 encoder is unavailable".into()),
+                    Err(error) => {
+                        tracing::debug!("VP9 rejected for {tier:?}: {error}");
+                        Err("The host’s VP9 encoder is unavailable".into())
+                    }
+                };
+            }
+            let bitrate_bps = match slot.first() {
+                Some(&VP9) => Ok(total_bps(tier.vp9_kbps().expect("VP9 tier"))),
+                Some(_) => Ok(total_bps(tier.h264_kbps().expect("H.264 tier"))),
+                None if tier == Tier::P1080 => {
+                    Err("1080p requires a working hardware encoder".into())
                 }
+                None => Err(software.err().unwrap_or_default()),
             };
+            tracing::info!("movie tier {tier:?}: encoders {slot:?} (hardware: {has_hw})");
             tiers.push(MovieTier { tier, bitrate_bps });
         }
         Ok(Self {
@@ -102,9 +128,23 @@ impl Transcoder {
         })
     }
 
-    /// Name of the FFmpeg encoder selected for a concrete transcoded tier.
+    /// Name of the first FFmpeg encoder a session will try for a concrete transcoded tier.
     pub fn encoder_name(&self, tier: Tier) -> Option<&'static str> {
-        self.encoders.get(tier as usize).copied().flatten()
+        self.candidates(tier).first().copied()
+    }
+
+    /// Every encoder that passed the probe for a tier, in the order sessions try them.
+    pub fn candidates(&self, tier: Tier) -> &[&'static str] {
+        self.encoders.get(tier as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// Put an encoder at the front of a tier's list without probing it. Tests use this to
+    /// prove that a failing candidate falls back to the next one.
+    #[doc(hidden)]
+    pub fn prefer_unprobed(&mut self, tier: Tier, name: &'static str) {
+        if let Some(list) = self.encoders.get_mut(tier as usize) {
+            list.insert(0, name);
+        }
     }
 }
 
@@ -120,12 +160,50 @@ impl MovieEncoder for Transcoder {
         stop: &AtomicBool,
         output: &mut dyn FnMut(MovieChunk) -> bool,
     ) -> std::result::Result<(), String> {
-        let name = self
-            .encoder_name(request.tier)
-            .ok_or("Movie tier is unavailable")?;
-        encode(source, request, name, stop, output).map_err(|error| error.to_string())
+        let candidates = self.candidates(request.tier);
+        if candidates.is_empty() {
+            return Err("Movie tier is unavailable".into());
+        }
+        let mut failures = Vec::new();
+        for &name in candidates {
+            // The init segment is held back until the first fragment exists: until then nothing
+            // has reached the viewer, so a failing encoder can be replaced invisibly.
+            let mut held = None;
+            let mut committed = false;
+            let result = encode(source, request, name, stop, &mut |chunk| match chunk {
+                MovieChunk::Init(init) if !committed => {
+                    held = Some(init);
+                    true
+                }
+                MovieChunk::Fragment(fragment) if !committed => {
+                    committed = true;
+                    held.take()
+                        .is_none_or(|init| output(MovieChunk::Init(init)))
+                        && output(MovieChunk::Fragment(fragment))
+                }
+                chunk => output(chunk),
+            });
+            match result {
+                Ok(()) => {
+                    if let Some(init) = held {
+                        output(MovieChunk::Init(init));
+                    }
+                    return Ok(());
+                }
+                Err(error) if committed => return Err(error.to_string()),
+                Err(error) => {
+                    tracing::warn!(
+                        "{name} failed before the first fragment ({error}); trying the next encoder"
+                    );
+                    failures.push(format!("{name}: {error}"));
+                }
+            }
+        }
+        Err(failures.join("; "))
     }
 }
+
+const HW_TRIAL_FRAMES: i32 = 8;
 
 fn total_bps(video_kbps: u32) -> u64 {
     u64::from(video_kbps + MOVIE_AUDIO_KBPS) * 1000
@@ -257,6 +335,9 @@ impl VideoEncoder {
 fn trial(name: &str, width: u32, height: u32, tier: Tier, frames: i32) -> Result<Duration> {
     let start = Instant::now();
     let mut encoder = VideoEncoder::open(name, width, height, tier)?;
+    let mut mux = Mux::new()?;
+    let output = mux.stream(&encoder.codec, VIDEO_TIME)?;
+    mux.start(&mut |_| true)?;
     let mut frame = frame::Video::new(encoder.pixel, width, height);
     // Use a moving patterned image so the VP9 trial does not benchmark a static black frame.
     let mut packets = 0;
@@ -272,20 +353,36 @@ fn trial(name: &str, width: u32, height: u32, tier: Tier, frames: i32) -> Result
             frame.data_mut(plane).fill(128);
         }
         frame.set_pts(Some(i64::from(i)));
+        frame.set_kind(if i == 0 {
+            picture::Type::I
+        } else {
+            picture::Type::None
+        });
         encoder.send(&frame)?;
         while encoder.codec.receive_packet(&mut packet).is_ok() {
             packets += 1;
+            mux.packet(
+                std::mem::replace(&mut packet, Packet::empty()),
+                output,
+                VIDEO_TIME,
+            )?;
         }
     }
     encoder.codec.send_eof().map_err(ff)?;
     while encoder.codec.receive_packet(&mut packet).is_ok() {
         packets += 1;
+        mux.packet(
+            std::mem::replace(&mut packet, Packet::empty()),
+            output,
+            VIDEO_TIME,
+        )?;
     }
     if packets == 0 {
         return Err(MediaError::Decode(format!(
             "{name} produced no trial packet"
         )));
     }
+    mux.output.write_trailer().map_err(ff)?;
     Ok(start.elapsed())
 }
 
@@ -431,6 +528,9 @@ struct Video {
     origin: i64,
     time: Rational,
     hw_decode: Option<i32>,
+    params: codec::Parameters,
+    produced: bool,
+    startup: Vec<Packet>,
     tone_map: Option<hdr::ToneMap>,
 }
 
@@ -463,8 +563,52 @@ impl Video {
             time: stream.time_base(),
             origin: origin.rescale(TIME, stream.time_base()),
             hw_decode,
+            params: stream.parameters(),
+            produced: false,
+            startup: Vec::new(),
             tone_map: None,
         })
+    }
+
+    /// Hardware decoders can open fine and still reject the stream (unsupported profile) when
+    /// the first packets arrive. Until a frame has been produced, replay the lead-in on a
+    /// software decoder instead of failing the session.
+    fn software_decoder(&mut self, mux: &mut Mux) -> Result<()> {
+        tracing::warn!("hardware decode failed before the first frame; switching to software");
+        let (decoder, _) = crate::ffmpeg::open_video_with_threads(
+            &self.params,
+            self.time,
+            false,
+            DECODE_THREADS_PER_TIER.min(crate::ffmpeg::video_threads()),
+        )?;
+        self.decoder = decoder;
+        self.hw_decode = None;
+        for packet in std::mem::take(&mut self.startup) {
+            self.decoder.send_packet(&packet).map_err(ff)?;
+            self.decode(mux)?;
+        }
+        Ok(())
+    }
+
+    fn feed(&mut self, packet: &Packet, mux: &mut Mux) -> Result<()> {
+        let trial_decode = self.hw_decode.is_some() && !self.produced;
+        if trial_decode {
+            self.startup.push(packet.clone());
+        }
+        let result = self
+            .decoder
+            .send_packet(packet)
+            .map_err(ff)
+            .and_then(|()| self.decode(mux));
+        match result {
+            Err(_) if trial_decode && !self.produced => self.software_decoder(mux),
+            result => {
+                if self.produced {
+                    self.startup = Vec::new();
+                }
+                result
+            }
+        }
     }
 
     fn decode(&mut self, mux: &mut Mux) -> Result<()> {
@@ -473,6 +617,7 @@ impl Video {
             if let Err(err) = self.decoder.receive_frame(&mut frame) {
                 return drained(err);
             }
+            self.produced = true;
             let Some(pts) = frame.timestamp() else {
                 continue;
             };
@@ -592,8 +737,18 @@ impl Video {
     }
 
     fn finish(&mut self, mux: &mut Mux) -> Result<()> {
-        self.decoder.send_eof().map_err(ff)?;
-        self.decode(mux)?;
+        let drained = self
+            .decoder
+            .send_eof()
+            .map_err(ff)
+            .and_then(|()| self.decode(mux));
+        if drained.is_err() && self.hw_decode.is_some() && !self.produced {
+            self.software_decoder(mux)?;
+            self.decoder.send_eof().map_err(ff)?;
+            self.decode(mux)?;
+        } else {
+            drained?;
+        }
         if let Some(graph) = &mut self.filter {
             graph
                 .get("in")
@@ -818,8 +973,7 @@ fn encode(
             Err(err) => return Err(ff(err)),
         }
         if packet.stream() == video.index {
-            video.decoder.send_packet(&packet).map_err(ff)?;
-            video.decode(&mut mux)?;
+            video.feed(&packet, &mut mux)?;
         } else if let Some(audio) = &mut audio
             && packet.stream() == audio.index
         {
