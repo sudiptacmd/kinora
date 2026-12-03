@@ -94,3 +94,15 @@ Acceptance: ABR state-machine unit tests with synthetic throughput traces; encod
 HW); a loopback test on a `SimLink`/token-bucket throttled link (~1 Mbps) proving playback continues at 360p/480p with no
 stall > 500 ms after the first switch; session restart on host seek; revert to Original with a toast on encoder error;
 CPU measured for 2 concurrent tiers (HW and SW) vs §10.
+
+## W3b — sandboxed real-time camera decode (`tv2-sandbox-rt`)
+Owner decision: remote webcam streams are untrusted input and must be decoded inside the existing decoder sandbox
+(`kinora --decoderd`, Landlock+seccomp on Linux; Windows/macOS policies per ARCHITECTURE §4) before 0.2.0-beta.
+W3 is merged: `kinora_media::rt::decoder::CamDecoderBackend` is the seam and `InProcessBackend` the current
+implementation. Build an RT worker mode in `crates/kinora-media/src/remote/*` (one worker process for all remote camera
+streams, per-stream frame slots in the existing shared-memory slot scheme, small queues, drop-on-overload, a memory cap)
+and a `SandboxedBackend` implementing `CamDecoderBackend`; make it the default (`KINORA_NO_SANDBOX=1` keeps
+in-process). Worker crash → automatic restart with keyframe requests for every stream, never taking down the app.
+Acceptance (§11 item 5): VP8/VP9 frames decode through the worker with the same PSNR as in-process; crash/restart test;
+the worker cannot open files or sockets (extend the existing sandbox escape tests); memory cap enforced; latency added
+per frame measured (target < 5 ms at 360p). `unsafe` only here in kinora-media with `// SAFETY:` comments.
