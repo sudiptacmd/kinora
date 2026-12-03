@@ -65,4 +65,6 @@ wix build -arch $Arch -ext WixToolset.UI.wixext `
   -d Version=$msiVersion -d "Payload=$payload" -d "License=$rtf" -d "Icon=$root\apps\kinora\assets\kinora.ico" `
   -o $msi packaging\windows\kinora.wxs
 if ($LASTEXITCODE) { throw 'wix build failed' }
+# wix writes a debug symbol file next to the MSI; it is not a deliverable.
+Remove-Item (Join-Path $dist "$name.wixpdb") -ErrorAction SilentlyContinue
 Get-ChildItem $dist | Format-Table Name, Length
