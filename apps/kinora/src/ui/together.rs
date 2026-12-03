@@ -3,7 +3,7 @@
 use iced::widget::{button, column, container, row, scrollable, text_input, tooltip};
 use iced::{Alignment, Length, Padding};
 
-use super::{El, PANEL_W, action, icon_button, space, txt};
+use super::{El, PANEL_W, action_filled, icon_button, space, txt};
 use crate::app::{App, Message, TogetherMsg};
 use crate::icons::Icon;
 use crate::room::{self, Phase, Quality, Role};
@@ -142,7 +142,13 @@ impl App {
             && self.info.is_some()
             && !self.together_is_remote();
         let start: El<'_> = if has_file {
-            action(t, Icon::Together, "Start a room", msg(TogetherMsg::Start))
+            action_filled(
+                t,
+                Icon::Together,
+                "Start a room",
+                msg(TogetherMsg::Start),
+                t.surface_alt,
+            )
         } else {
             txt("Open a video to host a room.", t.sm, t.muted).into()
         };
@@ -189,11 +195,12 @@ impl App {
     }
 
     fn host_actions(&self, t: Tokens) -> El<'_> {
-        let mut col = column![action(
+        let mut col = column![action_filled(
             t,
             Icon::Copy,
             "Copy invite",
-            msg(TogetherMsg::CopyInvite)
+            msg(TogetherMsg::CopyInvite),
+            t.surface_alt,
         )];
         for prompt in &self.tg.room.prompts {
             let note = if prompt.sync_only {

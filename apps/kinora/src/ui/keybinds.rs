@@ -171,6 +171,8 @@ impl App {
                     "shortcuts" => Tab::Shortcuts,
                     "playback" => Tab::Playback,
                     "subtitles" => Tab::Subtitles,
+                    "together" => Tab::Together,
+                    "privacy" => Tab::Privacy,
                     _ => Tab::Appearance,
                 };
                 self.settings_open = true;

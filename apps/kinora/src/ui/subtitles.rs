@@ -2,13 +2,11 @@
 
 use std::sync::Arc;
 
-use iced::widget::{
-    button, column, container, image, responsive, rich_text, row, span, stack, text_input,
-};
+use iced::widget::{column, container, image, responsive, rich_text, row, span, stack, text_input};
 use iced::{Alignment, Color, Element, Length, Padding, Size};
 use kinora_subtitle::Rgba;
 
-use super::{El, space, txt};
+use super::{El, chip, space, txt};
 use crate::app::{App, Message};
 use crate::style::{self, BOLD, FONT, Tokens};
 use crate::subs::SubMsg;
@@ -298,14 +296,7 @@ impl App {
     pub(super) fn subtitles_tab(&self, t: Tokens) -> El<'_> {
         let size_button = |label: &'static str, value: f32| {
             let selected = (self.cfg.subtitle_size - value).abs() < 0.01;
-            button(
-                container(txt(label, t.md, if selected { t.accent } else { t.text }))
-                    .center_y(Length::Fill),
-            )
-            .padding([0, 12])
-            .height(t.ctl_h)
-            .style(style::ghost(t))
-            .on_press(Message::Sub(SubMsg::SetSize(value)))
+            chip(t, label, selected, Message::Sub(SubMsg::SetSize(value)))
         };
         let field = |label: &'static str,
                      hint: &'static str,
@@ -315,13 +306,20 @@ impl App {
          -> El<'_> {
             column![
                 txt(label, t.md, t.text).font(style::bold()),
-                text_input("", value)
-                    .font(style::font())
-                    .on_input(move |v| Message::Sub(SubMsg::SetText(field, v)))
-                    .secure(secure)
-                    .size(t.md)
-                    .padding(10)
-                    .style(style::composer(t)),
+                text_input(
+                    match field {
+                        TextField::SubtitleLanguages => "en, es",
+                        TextField::AudioLanguages => "en, ja",
+                        _ => "Paste your key",
+                    },
+                    value,
+                )
+                .font(style::font())
+                .on_input(move |v| Message::Sub(SubMsg::SetText(field, v)))
+                .secure(secure)
+                .size(t.md)
+                .padding(10)
+                .style(style::composer(t)),
                 txt(hint, t.sm, t.muted),
             ]
             .spacing(6)

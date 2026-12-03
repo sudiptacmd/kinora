@@ -175,7 +175,11 @@ pub fn gradient(col: Color, strong: f32, from_bottom: bool) -> impl Fn(&Theme) -
 pub fn popover(t: Tokens) -> impl Fn(&Theme) -> container::Style {
     move |_| {
         container::Style::default()
-            .background(t.overlay)
+            // Opaque, so subtitles and video detail never show through a menu.
+            .background(Color {
+                a: 1.0,
+                ..t.overlay
+            })
             .border(Border::default().rounded(t.r_lg))
             .shadow(Shadow {
                 color: alpha(Color::BLACK, 0.24),

@@ -3,7 +3,7 @@
 use iced::widget::{button, column, container, row, text_input};
 use iced::{Alignment, Border, Color, Length};
 
-use super::{El, space, txt};
+use super::{El, chip_with, space, txt};
 use crate::app::{App, AppearanceMsg as Msg, Message};
 use crate::appearance::{self, FontChoice, PRESETS};
 use crate::style::{self, Tokens};
@@ -116,27 +116,17 @@ impl App {
         for choice in FontChoice::ALL {
             let selected = choice == current_font;
             let face = choice.font(iced::font::Weight::Bold);
-            fonts = fonts.push(
-                button(
-                    txt(
-                        choice.label(),
-                        t.md,
-                        if selected { t.accent } else { t.text },
-                    )
-                    .font(face),
+            fonts = fonts.push(chip_with(
+                t,
+                txt(
+                    choice.label(),
+                    t.md,
+                    if selected { t.accent } else { t.text },
                 )
-                .padding([0, 16])
-                .height(t.ctl_h)
-                .style(move |th, status| {
-                    let mut s = style::action(t, Some(t.surface))(th, status);
-                    s.border = Border::default()
-                        .rounded(t.r_sm)
-                        .width(if selected { 2.0 } else { 1.0 })
-                        .color(if selected { t.accent } else { t.border });
-                    s
-                })
-                .on_press(Message::Appearance(Msg::Font(choice))),
-            );
+                .font(face),
+                selected,
+                Message::Appearance(Msg::Font(choice)),
+            ));
         }
 
         column![
