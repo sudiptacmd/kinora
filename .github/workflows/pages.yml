@@ -26,7 +26,7 @@ jobs:
       - name: Validate HTML
         run: |
           # HTML only: the bundled W3C CSS checker predates properties the site uses (inset, color-scheme, ...).
-          pipx run html5validator --root website --ignore-re 'Attribute "(fetchpriority|imagesrcset)" not allowed'
+          pipx run html5validator --root website --ignore-re 'Attribute "(fetchpriority|imagesrcset)" not allowed|Attribute "media" not allowed on element "meta"'
 
       - name: Check internal links (offline)
         uses: lycheeverse/lychee-action@v2
