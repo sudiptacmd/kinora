@@ -105,8 +105,8 @@ fn pump(engine: &CameraEngineImpl, client: &mut CamDecoderClient, secs: f64) -> 
                 run.refs.insert(n, (*p).clone());
             }
         }
-        match frames.recv_timeout(Duration::from_millis(20)) {
-            Ok(f) => {
+        if let Ok(f) = frames.recv_timeout(Duration::from_millis(20)) {
+            {
                 for o in client.push(&f) {
                     match o {
                         ClientOutput::Frame(d) => run.decoded.push(d),
@@ -115,7 +115,6 @@ fn pump(engine: &CameraEngineImpl, client: &mut CamDecoderClient, secs: f64) -> 
                 }
                 run.encoded.push(f);
             }
-            Err(_) => {}
         }
     }
     while let Ok(p) = preview.try_recv() {
@@ -243,10 +242,10 @@ fn keyframe_request_flow_and_rate_limit() {
     }
     let deadline = t0 + Duration::from_millis(2600);
     while Instant::now() < deadline {
-        if let Ok(f) = rx.recv_timeout(Duration::from_millis(50)) {
-            if f.header.keyframe {
-                keys.push(t0.elapsed());
-            }
+        if let Ok(f) = rx.recv_timeout(Duration::from_millis(50))
+            && f.header.keyframe
+        {
+            keys.push(t0.elapsed());
         }
     }
     assert_eq!(
@@ -269,11 +268,11 @@ fn keyframe_request_flow_and_rate_limit() {
     engine.request_keyframe();
     let mut got = None;
     while t1.elapsed() < Duration::from_secs(2) {
-        if let Ok(f) = rx.recv_timeout(Duration::from_millis(50)) {
-            if f.header.keyframe {
-                got = Some(t1.elapsed());
-                break;
-            }
+        if let Ok(f) = rx.recv_timeout(Duration::from_millis(50))
+            && f.header.keyframe
+        {
+            got = Some(t1.elapsed());
+            break;
         }
     }
     assert!(got.expect("keyframe after request") < Duration::from_millis(400));

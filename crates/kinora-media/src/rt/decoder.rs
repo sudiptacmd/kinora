@@ -70,8 +70,8 @@ pub fn validate_header(header: &VideoFrameHeader, payload_len: usize) -> Result<
         || h < 16
         || w > consts::MAX_VIDEO_WIDTH
         || h > consts::MAX_VIDEO_HEIGHT
-        || w % 2 != 0
-        || h % 2 != 0
+        || !w.is_multiple_of(2)
+        || !h.is_multiple_of(2)
     {
         return Err(DecodeError::Invalid(format!("frame size {w}x{h}")));
     }

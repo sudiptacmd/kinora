@@ -76,8 +76,8 @@ impl I420Frame {
         let luma = self.width as usize * self.height as usize;
         if self.width == 0
             || self.height == 0
-            || self.width % 2 != 0
-            || self.height % 2 != 0
+            || !self.width.is_multiple_of(2)
+            || !self.height.is_multiple_of(2)
             || self.y.len() != luma
             || self.u.len() != luma / 4
             || self.v.len() != luma / 4

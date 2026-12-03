@@ -166,10 +166,10 @@ impl CameraSource for FakeCamera {
             FakeBehavior::Busy => return Err(CameraError::Busy("in use".into())),
             _ => {}
         }
-        if let Some(id) = device {
-            if !id.starts_with("fake:") {
-                return Err(CameraError::NoDevice(id.to_string()));
-            }
+        if let Some(id) = device
+            && !id.starts_with("fake:")
+        {
+            return Err(CameraError::NoDevice(id.to_string()));
         }
         let spec = self.spec;
         let lost_after = match self.behavior {
@@ -460,11 +460,9 @@ mod tests {
         );
         let s = lost.open(None, OpenRequest::default()).unwrap();
         let mut frames = 0;
-        loop {
-            match s.events().recv_timeout(Duration::from_secs(2)).unwrap() {
-                CaptureEvent::Frame(_) => frames += 1,
-                CaptureEvent::Lost(_) => break,
-            }
+        while let CaptureEvent::Frame(_) = s.events().recv_timeout(Duration::from_secs(2)).unwrap()
+        {
+            frames += 1;
         }
         assert_eq!(frames, 3);
     }
