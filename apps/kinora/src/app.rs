@@ -1442,7 +1442,8 @@ impl App {
 
     #[cfg(debug_assertions)]
     fn capture_screenshot(&mut self) -> Option<Task<Message>> {
-        if !self.screenshot_ready() {
+        if !self.screenshot_ready() || (self.view == View::Photo && !self.photo_texture_resident())
+        {
             return None;
         }
         let id = self.win?;
