@@ -160,3 +160,30 @@ W6 is merged (real Room/voice/camera/roster, e2e tests, CI job). Remaining, in p
    delta vs v0.1.0-beta) recorded in docs/PERF.md; fix the camera scaler hot spot (use swscale) if cheap.
 7. THIRD_PARTY_NOTICES complete for every new crate since v0.1.0-beta (ropus, sonora, earshot, nokhwa + transitive,
    libvpx); `cargo deny` clean.
+
+## W6c — slow-link quality must feel smooth (`tv2-smooth`)
+W6b made tier switching real (`apps/kinora/src/engine/switch.rs`, `app/tier.rs`, `GuestMovie` ABR), and lowered the
+ladder to fit 1 Mbit/s (P360 450 kbps, P480 900 kbps, movie audio 96 kbps — accepted by the manager; update
+docs/TOGETHER_V2.md §8.2 and this file to match). Measured problems (scripts/tv2-throttled-run.sh +
+tv2-stall-report.sh): after a sudden collapse to 1 Mbit/s, video stalls up to 4.0 s (target ≤ 500 ms after the first
+switch); **joining a room while the link is already slow never starts playback** (the guest opens Original first). Fix:
+1. **Start right**: a guest on Auto measures the link before/while joining (handshake probe + first range-request
+   goodput) and starts on the tier that fits, never forcing Original first; Original only once goodput comfortably
+   exceeds the file bitrate. The movie must start within ~3 s on a 1 Mbit/s link.
+2. **React fast**: detect collapse from goodput + buffer slope (not only buffer < 3 s), jump directly to the tier that
+   fits (skip intermediate steps), keep more buffered on tiers (fragments ahead sized in seconds, e.g. ≥ 6 s), consider
+   1 s GOP/fragments for the lowest tiers so a switch lands sooner, and prefer dropping to a lower tier over stalling.
+   During a switch, never stall the playing tier while the new one warms up. Target: after the first switch, no video
+   stall > 500 ms at 1 Mbit/s; at 1.5 Mbit/s steady, no stalls after the first 3 s.
+3. **Voice stays clear** under the throttle: measure with the fake mic (Goertzel tone level/continuity at the guest,
+   like `kinora-voice` tests) during the throttled run and report it.
+4. UI: the step-down toast must not be covered by the Watch Together side panel (place toasts in the video area);
+   "Buffering…" badge placement OK but should not sit on top of a camera tile.
+5. Make the throttled scenario a repeatable automated check: an in-process test over `SimLink`/token bucket that drives
+   `GuestMovie` + the app switch logic with real encoded fragments (no window) asserting start time and max stall,
+   runnable in CI (Linux, KINORA_TRANSCODE_NO_HW=1).
+6. Release-build warnings: `cargo build --release -p kinora` must have zero warnings (debug-only helpers behind
+   `#[cfg(debug_assertions)]`).
+7. Exe size is +3.15 MiB vs v0.1.0-beta (budget +2.5): find the biggest contributors (cargo bloat if installable from
+   crates.io; else symbol sizes via `nm --size-sort`) and trim cheaply if possible (e.g. unused nokhwa backends/features,
+   sonora features); report what's left.
