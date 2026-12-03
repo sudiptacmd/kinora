@@ -158,3 +158,45 @@ fn truncated_and_garbled_fixtures_never_panic() {
         let _ = decode_bytes(&junk, &DecodeOptions::default());
     }
 }
+
+#[test]
+fn jpeg_variants_decode_full_and_scaled() {
+    // Progressive, grayscale, 4:4:4 and CMYK JPEGs (800x600) must decode on every path:
+    // full, mild reduction (zune) and >= 1/4 reduction (DCT-scaled).
+    for name in ["progressive.jpg", "gray.jpg", "i444.jpg", "cmyk.jpg"] {
+        let bytes = fixture(name);
+        let full = decode_bytes(&bytes, &DecodeOptions::default())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((full.width, full.height), (800, 600), "{name}");
+        for (fit, expect) in [
+            ((400, 300), (400, 300)),
+            ((200, 150), (200, 150)),
+            ((100, 100), (100, 75)),
+        ] {
+            let img = decode_bytes(&bytes, &DecodeOptions::fit(fit.0, fit.1))
+                .unwrap_or_else(|e| panic!("{name} {fit:?}: {e}"));
+            assert_eq!((img.width, img.height), expect, "{name} {fit:?}");
+            assert!(img.rgba.chunks(4).all(|p| p[3] == 255), "{name} alpha");
+        }
+    }
+}
+
+#[test]
+fn jpeg_scaled_decode_keeps_colour() {
+    // Mean colour of the 1/4-scaled decode must match the full decode's mean per channel.
+    for name in ["progressive.jpg", "gray.jpg", "i444.jpg"] {
+        let bytes = fixture(name);
+        let full = decode_bytes(&bytes, &DecodeOptions::default()).unwrap();
+        let small = decode_bytes(&bytes, &DecodeOptions::fit(200, 150)).unwrap();
+        let mean = |img: &kinora_image::Image, c: usize| {
+            let n = img.rgba.len() / 4;
+            img.rgba.chunks(4).map(|p| f64::from(p[c])).sum::<f64>() / n as f64
+        };
+        for c in 0..3 {
+            assert!(
+                (mean(&full, c) - mean(&small, c)).abs() < 3.0,
+                "{name} channel {c}"
+            );
+        }
+    }
+}

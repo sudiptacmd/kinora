@@ -114,10 +114,12 @@ fn decode_inner(data: &[u8], opts: &DecodeOptions) -> Result<Image> {
             max
         };
         let target = fit_within(w, h, max);
-        // A half-size IDCT is the largest reduction that is worthwhile here. The
-        // other supported IDCT sizes (1/4 and 1/8) are selected by `scale` as needed.
-        if target.0 <= w.div_ceil(2)
-            && target.1 <= h.div_ceil(2)
+        // Both decoders are bound by sequential Huffman decoding; zune-jpeg's is faster, so a
+        // 1/2 IDCT reduction does not pay for jpeg-decoder's slower entropy stage (measured:
+        // zune full decode + SIMD resize wins at 1/2, scaled decode wins from 1/4). `scale`
+        // selects the 1/4 or 1/8 IDCT from the requested size.
+        if target.0 <= w.div_ceil(4)
+            && target.1 <= h.div_ceil(4)
             && let Some(decoded) = decode_jpeg_scaled(data, target)
         {
             return Ok(orientation.apply(resize_to(decoded, target, true)?));
@@ -402,6 +404,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!((raw.width, raw.height), (640, 480));
+    }
+
+    fn mean_abs_diff(a: &Image, b: &Image) -> f64 {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let sum: u64 = a
+            .rgba
+            .iter()
+            .zip(&b.rgba)
+            .map(|(x, y)| u64::from(x.abs_diff(*y)))
+            .sum();
+        sum as f64 / a.rgba.len() as f64
+    }
+
+    #[test]
+    fn scaled_path_matches_full_decode_and_resize() {
+        let jpg = synth::jpeg(640, 480, 90);
+        // 160x120 is a 1/4 reduction: takes the DCT-scaled path.
+        let fast = decode_bytes(&jpg, &DecodeOptions::fit(160, 120)).unwrap();
+        let full = decode_jpeg(&jpg).unwrap();
+        let reference = resize_to(full, (160, 120), true).unwrap();
+        assert!(mean_abs_diff(&fast, &reference) < 3.0);
+    }
+
+    #[test]
+    fn scaled_path_honours_orientation() {
+        // Stored 640x480, orientation 6 (rotate 90 CW) -> displays 480x640.
+        let jpg = synth::camera_jpeg(640, 480, 6);
+        let fast = decode_bytes(&jpg, &DecodeOptions::fit(120, 160)).unwrap();
+        assert_eq!((fast.width, fast.height), (120, 160));
+        let full = decode_bytes(&jpg, &DecodeOptions::default()).unwrap();
+        let reference = resize_to(full, (120, 160), true).unwrap();
+        assert!(mean_abs_diff(&fast, &reference) < 3.0);
     }
 
     #[test]
