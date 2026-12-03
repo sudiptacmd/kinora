@@ -106,3 +106,35 @@ in-process). Worker crash → automatic restart with keyframe requests for every
 Acceptance (§11 item 5): VP8/VP9 frames decode through the worker with the same PSNR as in-process; crash/restart test;
 the worker cannot open files or sockets (extend the existing sandbox escape tests); memory cap enforced; latency added
 per frame measured (target < 5 ms at 360p). `unsafe` only here in kinora-media with `// SAFETY:` comments.
+
+## W6 — integration, performance, tests, docs (`tv2-integrate`)
+Everything else is merged (W0–W5, W3b). Make Watch Together v2 real end to end:
+- **Swap fakes for real engines** in `apps/kinora/src/app/rt.rs` (`Services::fake` → real): `kinora_together::Room`
+  (MediaTransport + RoomControl), `kinora_voice::RtVoiceEngine` with an `OutputBackend` implemented over the movie
+  player's `AudioOutput` (`take_voice_io()` aux ring + render tap) so voice shares the one device/callback and the AEC
+  reference is the real final mix; `kinora_media::rt::CameraEngineImpl` with `kinora_capture::default_source()`
+  (enable `native-camera` in the app); `CamDecoderClient` with the W3b sandboxed backend, its `RequestKeyframe` outputs
+  sent through `MediaTransport::request_keyframe`; decoded frames into the tile renderer; self-view from `preview()`.
+  Fakes stay available only behind `KINORA_FAKE_ROOM` in debug builds; release builds never drive fakes.
+- **Roster from the real room**: participants, media state, speaking, signal, tier come from the transport/room events,
+  not `tg.room.people` only. Host policy/lock/kick/quality cap and each viewer's quality choice + W5 ABR state drive the
+  quality chip (Auto · 480p, step-down toast, greyed tiers with reasons).
+- **Device pickers** (§8.3) drive the real engines: mic + output device selection app-wide (Settings → Audio and the mic
+  caret), hot-swap, unplug fallback with toast, "Test mic" via `MicTest`; output-device change reopens the movie output.
+- **First run**: headphones/speakers prompt (D12); macOS permission strings already in Info.plist; permission-denied
+  flows show a helpful message.
+- **UI fixes found in review**: Room settings sheet toggles are clipped by the scrollbar at the right edge; quick menus
+  (speed/subtitles…) render under camera tiles — they must be above.
+- **Tests**: two-instance real-network loopback (host + 2 guests in one test via iroh loopback) with fake mic
+  (`KINORA_FAKE_MIC=sine:440`, dtx off) and fake camera: guest hears host tone (Goertzel), sees host frames (frame
+  markers), mute/PTT/policy/lock/kick/quality work end to end; a CI job that runs these headless on Linux (no audio
+  device needed: use the simulated sound card from `kinora_voice::testing`); a netem-style throttled run (SimLink or
+  `tc` if available in CI) showing W5 steps down and voice stays clear.
+- **Performance** (§10) on this machine when idle: measure CPU/RAM for host + 7 fake guests at 360p15 with voice and a
+  1080p movie; voice mouth-to-ear estimate from timestamps; binary size delta of the app exe (budget +2.5 MiB);
+  record results in `docs/PERF.md`. Fix what is clearly over budget if cheap (e.g. scaler hot spot → swscale).
+- **Docs**: README features, CHANGELOG `[Unreleased]` → v0.2.0-beta notes, website copy for Watch Together v2
+  (watch-together page, FAQ + JSON-LD, llms files; keep the minimal style), THIRD_PARTY_NOTICES complete, docs/BUILDING
+  (camera/mic notes), keyboard shortcuts list.
+- Must pass fmt, clippy -D warnings, full workspace tests, cargo deny; screenshots of a real two-instance session with
+  fake camera/mic (host view with tiles + roster) for the website and README.
