@@ -171,6 +171,7 @@ impl App {
                     "shortcuts" => Tab::Shortcuts,
                     "playback" => Tab::Playback,
                     "subtitles" => Tab::Subtitles,
+                    "audio" => Tab::Audio,
                     "together" => Tab::Together,
                     "privacy" => Tab::Privacy,
                     _ => Tab::Appearance,

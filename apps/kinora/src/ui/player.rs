@@ -395,6 +395,9 @@ impl App {
                     self.sidebar_open,
                 ));
             }
+            for control in self.rt_controls(t, true) {
+                right = right.push(control);
+            }
             right = right.push(ibtn(
                 t,
                 Icon::Together,
@@ -402,6 +405,11 @@ impl App {
                 Message::ToggleTogether,
                 self.together_open,
             ));
+        }
+        if !wide {
+            for control in self.rt_controls(t, false) {
+                right = right.push(control);
+            }
         }
         right = right.push(ibtn(
             t,
@@ -468,7 +476,7 @@ impl App {
         };
         let mut items = column![].width(Length::Fill);
         match self.menu {
-            Menu::None => return None,
+            Menu::None | Menu::Devices | Menu::Quality => return None,
             Menu::Quick => {
                 let audio = self.info.as_ref().and_then(|i| {
                     i.tracks
@@ -529,6 +537,17 @@ impl App {
                         false,
                         Message::Extra(ExtraMsg::ShowUrl),
                     ));
+                if self.rt_live() {
+                    items = items.push(menu_row(
+                        t,
+                        Some(Icon::Device),
+                        "Microphone, speakers, camera",
+                        "",
+                        false,
+                        false,
+                        Message::Rt(crate::app::RtMsg::Devices),
+                    ));
+                }
                 if width < 720.0 {
                     items = items
                         .push(menu_row(
@@ -805,7 +824,7 @@ fn ab_label(ab: &crate::abloop::AbLoop) -> String {
     }
 }
 
-fn menu_row<'a>(
+pub(super) fn menu_row<'a>(
     t: Tokens,
     icon: Option<Icon>,
     label: impl text::IntoFragment<'a>,

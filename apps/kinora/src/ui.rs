@@ -1,6 +1,7 @@
 //! Shared shell, Home and component styling.
 
 mod appearance;
+mod devices;
 mod extra;
 mod frame;
 pub(crate) mod keybinds;
@@ -9,6 +10,7 @@ mod player;
 mod settings;
 mod subsearch;
 mod subtitles;
+pub(crate) mod tiles;
 mod together;
 mod tracks;
 
@@ -216,6 +218,23 @@ impl App {
                 .style(style::fill(t.bg, radius))
                 .clip(true)
         ];
+        if let Some(tiles) = self.tiles_layer(t) {
+            layers = layers.push(tiles);
+        }
+        if let Some(strip) = self.mini_strip(t) {
+            layers = layers.push(strip);
+        }
+        if self.view == View::Player && !self.settings_open {
+            if let Some(menu) = self.tile_menu_layer(t) {
+                layers = layers.push(menu);
+            }
+            if let Some(menu) = self.rt_menu_layer(t) {
+                layers = layers.push(menu);
+            }
+            if let Some(card) = self.headphones_prompt(t) {
+                layers = layers.push(card);
+            }
+        }
         if self.prewarm_video && self.view != View::Player {
             // Prepare the retained shader pipeline without a frame or plane textures.
             let video =
