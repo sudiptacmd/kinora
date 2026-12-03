@@ -272,8 +272,8 @@ async fn clock_is_refreshed_and_quality_reports_a_direct_route() {
 async fn raw_range(guest: &GuestSession, offset: u64, len: u32) -> bool {
     use kinora_together::protocol::{Message, Range, encode_frame};
     // Encode a valid request, then patch in the (possibly invalid) values.
-    let mut frame = encode_frame(&Message::Range(Range { offset: 0, len: 1 })).unwrap();
-    frame.truncate(frame.len() - 2); // drop the one-byte offset and length varints
+    let mut frame = encode_frame(&Message::RangeV2(Range { offset: 0, len: 1 }, true)).unwrap();
+    frame.truncate(frame.len() - 3); // drop the offset, length, and urgency
     let varint = |mut value: u64| {
         let mut out = Vec::new();
         loop {
@@ -288,6 +288,7 @@ async fn raw_range(guest: &GuestSession, offset: u64, len: u32) -> bool {
     };
     frame.extend(varint(offset));
     frame.extend(varint(u64::from(len)));
+    frame.push(1); // urgent
     let body = (frame.len() - 4) as u32;
     frame[..4].copy_from_slice(&body.to_be_bytes());
 

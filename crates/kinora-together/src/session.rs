@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 use iroh::endpoint::{
     Connection, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream, presets,
 };
-use iroh::{Endpoint, EndpointAddr, RelayMode};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use kinora_core::Micros;
 use tokio::time::timeout;
 
-use crate::protocol::{self, Message, ProtocolError};
+use crate::protocol::{self, Dialect, Message, ProtocolError};
 use crate::{Error, Result};
 
 const TICKET_PREFIX: &str = "kinora1-";
@@ -34,8 +34,15 @@ pub enum NetworkMode {
     Loopback,
 }
 
-pub(crate) async fn bind_endpoint(network: NetworkMode, host: bool) -> Result<Endpoint> {
+pub(crate) async fn bind_endpoint(
+    network: NetworkMode,
+    host: bool,
+    identity: Option<SecretKey>,
+) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::N0);
+    if let Some(identity) = identity {
+        builder = builder.secret_key(identity);
+    }
     if network != NetworkMode::RelayAndDirect {
         builder = builder
             .relay_mode(RelayMode::Disabled)
@@ -50,13 +57,17 @@ pub(crate) async fn bind_endpoint(network: NetworkMode, host: bool) -> Result<En
     }
 
     let mut transport = QuicTransportConfig::builder()
-        .max_concurrent_uni_streams(0u8.into())
+        .max_concurrent_uni_streams(8u8.into())
+        .datagram_send_buffer_size(16 * 1024)
+        .datagram_receive_buffer_size(Some(16 * 1024))
+        .stream_receive_window(((kinora_core::rt::consts::MAX_VIDEO_PAYLOAD + 64) as u32).into())
         .max_concurrent_bidi_streams(if host { MAX_ACTIVE_RANGES + 1 } else { 0 }.into());
     if host {
-        builder = builder.alpns(vec![protocol::ALPN.to_vec()]);
-        transport = transport
-            .stream_receive_window((protocol::MAX_FRAME_SIZE as u32 + 4).into())
-            .send_window(u64::from(protocol::MAX_RANGE_LEN));
+        builder = builder.alpns(vec![
+            protocol::ALPN.to_vec(),
+            protocol::LEGACY_ALPN.to_vec(),
+        ]);
+        transport = transport.send_window(512 * 1024);
     }
     builder
         .transport_config(transport.build())
@@ -150,9 +161,13 @@ pub(crate) async fn within<T>(
         .map_err(|_| Error::Timeout(what))?
 }
 
-pub(crate) async fn write_control(send: &mut SendStream, message: &Message) -> Result<()> {
+pub(crate) async fn write_control(
+    dialect: Dialect,
+    send: &mut SendStream,
+    message: &Message,
+) -> Result<()> {
     within(IO_TIMEOUT, "control write", async {
-        protocol::write_frame(send, message).await?;
+        dialect.write(send, message).await?;
         Ok(())
     })
     .await
@@ -224,7 +239,7 @@ impl ClockFilter {
         self.min_rtt = self.min_rtt.min(sample.rtt_us);
         self.estimate.rtt_us = sample.rtt_us;
         if sample.rtt_us <= self.min_rtt.saturating_mul(2).saturating_add(10_000) {
-            self.estimate.offset_us = (self.estimate.offset_us + sample.offset_us) / 2;
+            self.estimate.offset_us = self.estimate.offset_us.midpoint(sample.offset_us);
         }
         self.estimate
     }

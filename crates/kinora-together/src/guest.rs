@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{Endpoint, TransportAddr};
+use iroh::endpoint::{ConnectOptions, Connection, ConnectionError, RecvStream, SendStream};
+use iroh::{Endpoint, SecretKey, TransportAddr};
+use kinora_core::Micros;
+use kinora_core::rt::PriorityClass;
 use tokio::io::AsyncReadExt;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -18,8 +20,10 @@ use tokio::time::MissedTickBehavior;
 
 use crate::cache::{BLOCK_SIZE, BlockCache, DEFAULT_CACHE_CAP};
 use crate::protocol::{
-    self, FileIdentity, FileMeta, JoinMode, Message, ProtocolError, Range, SocialMessage, Sync,
+    self, AuthoredSocial, ClosedReason, Dialect, FileIdentity, FileMeta, JoinMode, JoinRequestV2,
+    Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
 };
+use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
 use crate::runtime;
 use crate::session::{
     APPROVAL_TIMEOUT, CLOCK_SAMPLES, ClockEstimate, ClockFilter, CloseConnection, IO_TIMEOUT,
@@ -74,6 +78,10 @@ pub struct GuestSession {
     control: JoinHandle<Result<()>>,
     file_meta: FileMeta,
     mode: JoinMode,
+    dialect: Dialect,
+    room: Room,
+    closed_reason: watch::Receiver<Option<ClosedReason>>,
+    authored_social: broadcast::Receiver<AuthoredSocial>,
     clock: watch::Receiver<ClockEstimate>,
     outgoing: mpsc::Sender<Message>,
     sync: watch::Receiver<Option<Sync>>,
@@ -104,6 +112,17 @@ impl GuestSession {
     /// Connect from the host's ticket, request approval, and calibrate the clock.
     /// This future can run on any executor. Network tasks run on Together's runtime.
     pub async fn connect(ticket: &str, options: GuestOptions) -> Result<Self> {
+        Self::connect_with_profile(ticket, options, Profile::default(), None).await
+    }
+
+    /// Join with a display profile and an optional session-only reconnect key.
+    pub async fn connect_with_profile(
+        ticket: &str,
+        options: GuestOptions,
+        mut profile: Profile,
+        reconnect_key: Option<SecretKey>,
+    ) -> Result<Self> {
+        profile.sanitize("");
         if options.cache_capacity < BLOCK_SIZE {
             return Err(Error::Configuration(
                 "the cache must hold at least one 256 KiB block",
@@ -120,15 +139,22 @@ impl GuestSession {
             }
         }
         runtime::run(async move {
-            let endpoint = bind_endpoint(options.network, false).await?;
+            let endpoint = bind_endpoint(options.network, false, reconnect_key).await?;
             let connection = within(IO_TIMEOUT, "connect", async {
                 endpoint
-                    .connect(addr, protocol::ALPN)
+                    .connect_with_opts(
+                        addr,
+                        protocol::ALPN,
+                        ConnectOptions::new()
+                            .with_additional_alpns(vec![protocol::LEGACY_ALPN.to_vec()]),
+                    )
+                    .await
+                    .map_err(Error::transport)?
                     .await
                     .map_err(Error::transport)
             })
             .await?;
-            Self::join(endpoint, CloseConnection(connection), options).await
+            Self::join(endpoint, CloseConnection(connection), options, profile).await
         })
         .await
     }
@@ -137,32 +163,57 @@ impl GuestSession {
         endpoint: Endpoint,
         connection: CloseConnection,
         options: GuestOptions,
+        profile: Profile,
     ) -> Result<Self> {
-        let handshake = join_host(&connection.0, options.local_file).await;
+        let dialect = Dialect::from_alpn(connection.0.alpn());
+        let handshake = join_host(&connection.0, dialect, options.local_file, profile).await;
         close_on_error(&connection.0, &handshake);
-        let (send, recv, file_meta, mode, clock) = handshake?;
+        let Joined {
+            send,
+            recv,
+            file_meta,
+            mode,
+            clock,
+            welcome,
+        } = handshake?;
 
         let runtime = Handle::current();
-        let remote = (mode == JoinMode::Stream).then(|| {
-            RemoteFile::new(
-                connection.0.clone(),
-                runtime.clone(),
-                file_meta.size,
-                options,
-            )
-        });
+        let remote = (mode == JoinMode::Stream)
+            .then(|| RemoteFile::new(connection.0.clone(), runtime.clone(), &file_meta, options));
         let remote_stats = remote.as_ref().map(|remote| Arc::clone(&remote.stats));
         let canceller = remote.as_ref().map(RemoteFile::canceller);
         let (clock_tx, clock_rx) = watch::channel(clock);
         let (sync_tx, sync) = watch::channel(None);
         let (social_tx, social) = broadcast::channel(QUEUE_CAPACITY);
+        let (authored_tx, authored_social) = broadcast::channel(QUEUE_CAPACITY);
+        let (closed_tx, closed_reason) = watch::channel(None);
         let (outgoing, messages) = mpsc::channel(QUEUE_CAPACITY);
         let transport = connection.0.clone();
+        let (link, io) = PeerLink::new(transport.clone());
+        let room = Room::guest(
+            GuestRoom {
+                id: welcome.as_ref().map(|w| w.participant_id),
+                link,
+                control: outgoing.clone(),
+            },
+            welcome,
+        );
+        let task_room = room.clone();
+        let stats = remote_stats.clone();
         let control = tokio::spawn(async move {
-            let result = tokio::select! {
-                result = read_host_control(recv, sync_tx, social_tx, clock_tx) => result,
-                result = write_host_control(send, messages, &connection.0, options.clock_refresh) => result,
+            let incoming = HostFeed {
+                sync: sync_tx,
+                social: social_tx,
+                authored: authored_tx,
+                clock: clock_tx,
+                closed: closed_tx,
             };
+            let result = tokio::select! {
+                result = read_host_control(recv, dialect, &task_room, incoming) => result,
+                result = write_host_control(send, messages, &connection.0, options.clock_refresh, stats.as_deref()) => result,
+                _ = run_media(&connection.0, task_room.clone(), None, io.media), if dialect == Dialect::V2 => Ok(()),
+            };
+            task_room.close();
             close_on_error(&connection.0, &result);
             result
         });
@@ -174,6 +225,10 @@ impl GuestSession {
             control,
             file_meta,
             mode,
+            dialect,
+            room,
+            closed_reason,
+            authored_social,
             clock: clock_rx,
             outgoing,
             sync,
@@ -182,6 +237,50 @@ impl GuestSession {
             remote_stats,
             canceller,
         })
+    }
+
+    /// Live room state, viewer controls and A/V transport.
+    pub fn room(&self) -> Room {
+        self.room.clone()
+    }
+
+    /// Negotiated protocol. Legacy sessions support movie, sync and chat.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    /// A legacy-mode explanation for the user's disabled A/V controls.
+    pub fn legacy_notice(&self) -> Option<&'static str> {
+        (self.dialect == Dialect::Legacy)
+            .then_some("Host runs an older Kinora; voice and video are unavailable")
+    }
+
+    /// Session-only endpoint key. Retain in memory and pass to a reconnect.
+    pub fn reconnect_key(&self) -> SecretKey {
+        self.endpoint.secret_key().clone()
+    }
+
+    /// Structured reason if the host explicitly closed or kicked this guest.
+    pub fn closed_reason(&self) -> Option<ClosedReason> {
+        (*self.closed_reason.borrow()).or_else(|| {
+            let Some(ConnectionError::ApplicationClosed(close)) = self.connection.close_reason()
+            else {
+                return None;
+            };
+            [ClosedReason::Kicked, ClosedReason::Ended]
+                .into_iter()
+                .find(|reason| close.error_code == reason.code().into())
+        })
+    }
+
+    /// Subscribe to v2 social messages with their authenticated room-local author.
+    pub fn subscribe_authored_social(&self) -> broadcast::Receiver<AuthoredSocial> {
+        self.authored_social.resubscribe()
+    }
+
+    /// Estimate the host clock for local capture timestamps.
+    pub fn host_time_us(&self) -> Micros {
+        local_time_us().saturating_add(self.clock_estimate().offset_us)
     }
 
     /// Name, size, duration and fingerprint of the host's file.
@@ -218,6 +317,18 @@ impl GuestSession {
             buffered_ahead_bytes,
             download_bps,
             read_errors,
+        }
+    }
+
+    /// Set the player's buffered playback time for range priorities.
+    /// With no playback sample, priorities use the contiguous byte cache estimate.
+    pub fn set_playback_buffer(&self, buffer: Option<Duration>) {
+        if let Some(stats) = &self.remote_stats {
+            // Zero is the unknown value. An empty buffer is a known, urgent sample.
+            let sample = buffer.map_or(0, |time| {
+                (time.as_micros().min(u128::from(u64::MAX - 1)) as u64) + 1
+            });
+            stats.playback_buffer.store(sample, Ordering::Relaxed);
         }
     }
 
@@ -274,6 +385,7 @@ impl GuestSession {
 
 impl Drop for GuestSession {
     fn drop(&mut self) {
+        self.room.close();
         if let Some(canceller) = &self.canceller {
             canceller.cancel();
         }
@@ -284,30 +396,57 @@ impl Drop for GuestSession {
     }
 }
 
+struct Joined {
+    send: SendStream,
+    recv: RecvStream,
+    file_meta: FileMeta,
+    mode: JoinMode,
+    clock: ClockEstimate,
+    welcome: Option<Welcome>,
+}
+
 async fn join_host(
     connection: &Connection,
+    dialect: Dialect,
     local_file: Option<FileIdentity>,
-) -> Result<(SendStream, RecvStream, FileMeta, JoinMode, ClockEstimate)> {
+    profile: Profile,
+) -> Result<Joined> {
     let (mut send, mut recv) = within(IO_TIMEOUT, "open control stream", async {
         connection.open_bi().await.map_err(Error::transport)
     })
     .await?;
-    write_control(&mut send, &Message::JoinRequest { local_file }).await?;
+    let _ = send.set_priority(PriorityClass::Control.value());
+    let request = match dialect {
+        Dialect::Legacy => Message::JoinRequest { local_file },
+        Dialect::V2 => Message::JoinRequestV2(JoinRequestV2 {
+            local_file,
+            profile,
+            client_version: env!("CARGO_PKG_VERSION").into(),
+            features: 0,
+        }),
+    };
+    write_control(dialect, &mut send, &request).await?;
     let message = within(APPROVAL_TIMEOUT + IO_TIMEOUT, "host approval", async {
-        Ok(protocol::read_frame(&mut recv).await?)
+        Ok(dialect.read(&mut recv).await?)
     })
     .await?;
     let file_meta = match message {
         Message::Hello { file_meta } => file_meta,
-        Message::JoinReject => return Err(Error::JoinRejected),
+        Message::JoinReject if dialect == Dialect::Legacy => return Err(Error::JoinRejected),
+        Message::JoinRejectV2(protocol::JoinRejectReason::Declined) => {
+            return Err(Error::JoinRejected);
+        }
+        Message::JoinRejectV2(reason) => return Err(reason.into()),
         _ => return Err(ProtocolError::Unexpected("host response to join").into()),
     };
     let message = within(IO_TIMEOUT, "join accept", async {
-        Ok(protocol::read_frame(&mut recv).await?)
+        Ok(dialect.read(&mut recv).await?)
     })
     .await?;
-    let Message::JoinAccept { mode } = message else {
-        return Err(ProtocolError::Unexpected("message before join accept").into());
+    let (mode, welcome) = match (dialect, message) {
+        (Dialect::Legacy, Message::JoinAccept { mode }) => (mode, None),
+        (Dialect::V2, Message::JoinAcceptV2(mode, welcome)) => (mode, Some(welcome)),
+        _ => return Err(ProtocolError::Unexpected("message before join accept").into()),
     };
     if (mode == JoinMode::SyncOnly) != (local_file == Some(file_meta.identity())) {
         return Err(ProtocolError::Invalid("join mode").into());
@@ -315,9 +454,9 @@ async fn join_host(
     let mut best: Option<ClockEstimate> = None;
     for _ in 0..CLOCK_SAMPLES {
         let guest_send_us = local_time_us();
-        write_control(&mut send, &Message::Ping { guest_send_us }).await?;
+        write_control(dialect, &mut send, &Message::Ping { guest_send_us }).await?;
         let message = within(IO_TIMEOUT, "pong", async {
-            Ok(protocol::read_frame(&mut recv).await?)
+            Ok(dialect.read(&mut recv).await?)
         })
         .await?;
         let guest_recv_us = local_time_us();
@@ -339,19 +478,34 @@ async fn join_host(
         }
     }
     let clock = best.ok_or(ProtocolError::Invalid("no clock samples"))?;
-    Ok((send, recv, file_meta, mode, clock))
+    Ok(Joined {
+        send,
+        recv,
+        file_meta,
+        mode,
+        clock,
+        welcome,
+    })
+}
+
+struct HostFeed {
+    sync: watch::Sender<Option<Sync>>,
+    social: broadcast::Sender<SocialMessage>,
+    authored: broadcast::Sender<AuthoredSocial>,
+    clock: watch::Sender<ClockEstimate>,
+    closed: watch::Sender<Option<ClosedReason>>,
 }
 
 async fn read_host_control(
     mut recv: RecvStream,
-    sync: watch::Sender<Option<Sync>>,
-    social: broadcast::Sender<SocialMessage>,
-    clock: watch::Sender<ClockEstimate>,
+    dialect: Dialect,
+    room: &Room,
+    feed: HostFeed,
 ) -> Result<()> {
     let mut last_seq = None;
-    let mut filter = ClockFilter::new(*clock.borrow());
+    let mut filter = ClockFilter::new(*feed.clock.borrow());
     loop {
-        match protocol::read_frame(&mut recv).await? {
+        match dialect.read(&mut recv).await? {
             Message::Pong {
                 guest_send_us,
                 host_recv_us,
@@ -366,7 +520,7 @@ async fn read_host_control(
                         host_send_us,
                         guest_recv_us,
                     );
-                    clock.send_replace(filter.update(sample));
+                    feed.clock.send_replace(filter.update(sample));
                 }
             }
             Message::Sync(update) => {
@@ -374,13 +528,29 @@ async fn read_host_control(
                     return Err(ProtocolError::Invalid("sync sequence").into());
                 }
                 last_seq = Some(update.seq);
-                sync.send_replace(Some(update));
+                feed.sync.send_replace(Some(update));
             }
             Message::Chat(text) => {
-                let _ = social.send(SocialMessage::Chat(text));
+                let _ = feed.social.send(SocialMessage::Chat(text));
             }
             Message::Reaction(text) => {
-                let _ = social.send(SocialMessage::Reaction(text));
+                let _ = feed.social.send(SocialMessage::Reaction(text));
+            }
+            Message::AuthoredSocial(message) => {
+                let _ = feed.social.send(message.message.clone());
+                let _ = feed.authored.send(message);
+            }
+            Message::RoomState(state) => room.receive_room(state),
+            Message::RosterDelta(delta) => {
+                if !room.receive_roster(delta) {
+                    return Err(ProtocolError::Invalid("roster delta").into());
+                }
+            }
+            Message::PeerPolicy(policy) if room.receive_policy(policy) => {}
+            Message::KeyframeRequest(req) if room.receive_keyframe(req) => {}
+            Message::Closed(reason) => {
+                feed.closed.send_replace(Some(reason));
+                return Ok(());
             }
             Message::Bye => return within(IO_TIMEOUT, "host bye", require_end(&mut recv)).await,
             _ => return Err(ProtocolError::Unexpected("host control message").into()),
@@ -393,11 +563,15 @@ async fn write_host_control(
     mut outgoing: mpsc::Receiver<Message>,
     connection: &Connection,
     clock_refresh: Duration,
+    stats: Option<&RemoteStats>,
 ) -> Result<()> {
+    let dialect = Dialect::from_alpn(connection.alpn());
     let clock_refresh = clock_refresh.max(Duration::from_millis(50));
     let mut refresh =
         tokio::time::interval_at(tokio::time::Instant::now() + clock_refresh, clock_refresh);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut health = tokio::time::interval(Duration::from_secs(1));
+    health.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let message = tokio::select! {
             message = outgoing.recv() => match message {
@@ -405,8 +579,12 @@ async fn write_host_control(
                 None => return Ok(()),
             },
             _ = refresh.tick() => Message::Ping { guest_send_us: local_time_us() },
+            _ = health.tick(), if dialect == Dialect::V2 && stats.is_some() => {
+                Message::LinkReport(stats.map_or(0, |stats| stats.snapshot().1))
+            }
+
         };
-        write_control(&mut send, &message).await?;
+        write_control(dialect, &mut send, &message).await?;
         if message == Message::Bye {
             send.finish().map_err(Error::transport)?;
             return within(IO_TIMEOUT, "leave session", async {
@@ -442,6 +620,7 @@ impl ReadCanceller {
 #[derive(Debug, Default)]
 struct RemoteStats {
     buffered_ahead: AtomicU64,
+    playback_buffer: AtomicU64,
     errors: AtomicU64,
     in_flight: AtomicUsize,
     rate: Mutex<f64>,
@@ -481,6 +660,7 @@ pub struct RemoteFile {
     connection: Connection,
     runtime: Handle,
     size: u64,
+    movie_bps: u64,
     pos: u64,
     cache: BlockCache,
     pending: HashMap<u64, Fetch>,
@@ -492,17 +672,24 @@ pub struct RemoteFile {
 }
 
 impl RemoteFile {
-    fn new(connection: Connection, runtime: Handle, size: u64, options: GuestOptions) -> Self {
+    fn new(
+        connection: Connection,
+        runtime: Handle,
+        meta: &FileMeta,
+        options: GuestOptions,
+    ) -> Self {
         Self {
             connection,
             runtime,
-            size,
+            size: meta.size,
+            movie_bps: qos::movie_bps(meta.size, meta.duration_us),
             pos: 0,
             cache: BlockCache::new(options.cache_capacity),
             pending: HashMap::new(),
             readahead: options
                 .readahead_blocks
-                .min(options.cache_capacity / BLOCK_SIZE - 1),
+                .min(options.cache_capacity / BLOCK_SIZE - 1)
+                .min(usize::from(crate::session::MAX_ACTIVE_RANGES) - 1),
             sequential: true,
             read_timeout: options.read_timeout,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -525,7 +712,7 @@ impl RemoteFile {
         ReadCanceller(Arc::clone(&self.cancelled))
     }
 
-    fn fetch(&self, index: u64) -> Fetch {
+    fn fetch(&self, index: u64, urgent: bool) -> Fetch {
         let offset = index * BLOCK_SIZE as u64;
         let len = (self.size - offset).min(BLOCK_SIZE as u64) as u32;
         let (tx, rx) = blocking::sync_channel(1);
@@ -537,7 +724,7 @@ impl RemoteFile {
             let result = within(
                 RANGE_TIMEOUT,
                 "fetch range",
-                fetch_range(&connection, Range { offset, len }),
+                fetch_range(&connection, Range { offset, len }, urgent),
             )
             .await;
             stats.in_flight.fetch_sub(1, Ordering::Relaxed);
@@ -574,6 +761,18 @@ impl RemoteFile {
         });
     }
 
+    fn movie_urgent(&self) -> bool {
+        let sample = self.stats.playback_buffer.load(Ordering::Relaxed);
+        if sample > 0 {
+            return sample - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+        }
+        self.stats
+            .buffered_ahead
+            .load(Ordering::Relaxed)
+            .saturating_mul(8)
+            <= self.movie_bps.saturating_mul(qos::URGENT_BUFFER_SECS)
+    }
+
     fn prefetch(&mut self, index: u64) {
         let last = (self.size - 1) / BLOCK_SIZE as u64;
         for next in index + 1..=(index + self.readahead as u64).min(last) {
@@ -581,7 +780,10 @@ impl RemoteFile {
                 break;
             }
             if !self.pending.contains_key(&next) && !self.cache.contains(next) {
-                self.pending.insert(next, self.fetch(next));
+                self.pending.insert(
+                    next,
+                    self.fetch(next, next == index + 1 && self.movie_urgent()),
+                );
             }
         }
     }
@@ -630,9 +832,15 @@ impl RemoteFile {
     }
 }
 
-async fn fetch_range(connection: &Connection, range: Range) -> Result<Bytes> {
+async fn fetch_range(connection: &Connection, range: Range, urgent: bool) -> Result<Bytes> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(Error::transport)?;
-    protocol::write_frame(&mut send, &Message::Range(range)).await?;
+    let dialect = Dialect::from_alpn(connection.alpn());
+    let _ = send.set_priority(qos::range_priority(urgent && dialect == Dialect::V2).value());
+    let message = match dialect {
+        Dialect::Legacy => Message::Range(range),
+        Dialect::V2 => Message::RangeV2(range, urgent),
+    };
+    dialect.write(&mut send, &message).await?;
     send.finish().map_err(Error::transport)?;
     let mut data = vec![0; range.len as usize];
     if let Err(error) = AsyncReadExt::read_exact(&mut recv, &mut data).await {
@@ -656,21 +864,25 @@ impl Read for RemoteFile {
         self.collect_prefetch();
         let index = self.pos / BLOCK_SIZE as u64;
         let cached = self.cache.get(index);
-        if self.sequential {
-            self.prefetch(index);
-        }
         let block = match cached {
             Some(block) => block,
             None => {
+                let urgent = self.movie_urgent();
                 let rx = self
                     .pending
                     .remove(&index)
-                    .unwrap_or_else(|| self.fetch(index));
+                    .unwrap_or_else(|| self.fetch(index, urgent));
+                if self.sequential {
+                    self.prefetch(index);
+                }
                 let block = self.wait(&rx)?;
                 self.cache.insert(index, block.clone());
                 block
             }
         };
+        if self.sequential {
+            self.prefetch(index);
+        }
         let start = (self.pos % BLOCK_SIZE as u64) as usize;
         let count = output.len().min(block.len() - start);
         output[..count].copy_from_slice(&block[start..start + count]);

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crossbeam_channel::{Receiver, Sender};
-use iroh::EndpointId;
+use iroh::{EndpointId, SecretKey};
 use kinora_core::{Micros, PlaybackState};
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -32,7 +32,7 @@ use crate::bandwidth::{self, BandwidthWarning};
 use crate::fingerprint::fingerprint;
 use crate::guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 use crate::host::{HostEvent, HostSession, JoinApproval};
-use crate::protocol::{FileMeta, JoinMode, SocialMessage, Sync};
+use crate::protocol::{AuthoredSocial, FileMeta, JoinMode, Profile, SocialMessage, Sync};
 use crate::session::decode_ticket;
 use crate::sync::{LocalPlayback, SyncAction, SyncController};
 use crate::{Error, NetworkMode, Result, local_time_us, runtime};
@@ -243,6 +243,17 @@ impl TogetherService {
         ticket: &str,
         local_candidate: Option<PathBuf>,
     ) -> Result<Pending<GuestHandle>> {
+        self.join_with_profile_async(ticket, local_candidate, Profile::default(), None)
+    }
+
+    /// Join with a display profile and, optionally, a saved session-only reconnect key.
+    pub fn join_with_profile_async(
+        &self,
+        ticket: &str,
+        local_candidate: Option<PathBuf>,
+        profile: Profile,
+        reconnect_key: Option<SecretKey>,
+    ) -> Result<Pending<GuestHandle>> {
         decode_ticket(ticket)?;
         let ticket = ticket.to_owned();
         let network = self.network;
@@ -256,7 +267,10 @@ impl TogetherService {
                 local_file,
                 ..GuestOptions::default()
             };
-            GuestHandle::start(GuestSession::connect(&ticket, options).await?)
+            GuestHandle::start(
+                GuestSession::connect_with_profile(&ticket, options, profile, reconnect_key)
+                    .await?,
+            )
         })
     }
 
@@ -312,6 +326,11 @@ impl fmt::Debug for HostHandle {
 }
 
 impl HostHandle {
+    /// The live room's roster, administration, and media transport.
+    pub fn room(&self) -> crate::rt::Room {
+        self.session.room()
+    }
+
     async fn start(path: PathBuf, duration_us: Micros, network: NetworkMode) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
         let pending: PendingApprovals = Arc::default();
@@ -499,6 +518,41 @@ impl fmt::Debug for GuestHandle {
 }
 
 impl GuestHandle {
+    /// The live room's roster, viewer controls, and media transport.
+    pub fn room(&self) -> crate::rt::Room {
+        self.session.room()
+    }
+
+    /// Explanation shown when the host only supports protocol 1.
+    pub fn legacy_notice(&self) -> Option<&'static str> {
+        self.session.legacy_notice()
+    }
+
+    /// Structured reason for a host-initiated closure, if provided.
+    pub fn closed_reason(&self) -> Option<crate::protocol::ClosedReason> {
+        self.session.closed_reason()
+    }
+
+    /// Session-only endpoint key needed to rejoin a locked room after a disconnect.
+    pub fn reconnect_key(&self) -> SecretKey {
+        self.session.reconnect_key()
+    }
+
+    /// Receive v2 chat and reactions with the authenticated room-local author.
+    pub fn subscribe_authored_social(&self) -> broadcast::Receiver<AuthoredSocial> {
+        self.session.subscribe_authored_social()
+    }
+
+    /// Estimate the host clock for local capture timestamps.
+    pub fn host_time_us(&self) -> Micros {
+        self.session.host_time_us()
+    }
+
+    /// Set buffered playback time so range requests can signal low-buffer urgency.
+    pub fn set_playback_buffer(&self, buffer: Option<std::time::Duration>) {
+        self.session.set_playback_buffer(buffer);
+    }
+
     fn start(mut session: GuestSession) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
         let reader = session.take_remote_file();

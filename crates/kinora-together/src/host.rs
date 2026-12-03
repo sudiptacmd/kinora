@@ -5,11 +5,13 @@ use std::fs::File;
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId};
+use kinora_core::rt::{ParticipantId, PriorityClass};
 use kinora_core::{Micros, PlaybackState};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
@@ -19,8 +21,10 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::fingerprint::fingerprint_file;
 use crate::protocol::{
-    FileMeta, JoinMode, Message, ProtocolError, SocialMessage, Sync, read_frame,
+    AuthoredSocial, ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, Message, Profile,
+    ProtocolError, RosterDelta, SocialMessage, Sync,
 };
+use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
 use crate::runtime;
 use crate::session::{
     APPROVAL_TIMEOUT, CLOCK_SAMPLES, CloseConnection, IO_TIMEOUT, MAX_ACTIVE_RANGES,
@@ -30,12 +34,11 @@ use crate::session::{
 use crate::{Error, NetworkMode, Result, local_time_us};
 
 const MAX_PEERS: usize = 16;
-const RANGE_CHUNK_BYTES: usize = 64 * 1024;
 const SOCIAL_INTERVAL: Duration = Duration::from_millis(50);
 const RANGE_REQUEST_INTERVAL: Duration = Duration::from_micros(7_812);
-const RANGE_BYTES_PER_SEC: u32 = 32 * 1024 * 1024;
 const PING_INTERVAL: Duration = Duration::from_millis(250);
 const BURST_WINDOW: Duration = Duration::from_millis(125);
+type SocialBus = broadcast::Sender<(Option<EndpointId>, AuthoredSocial)>;
 
 /// An incoming request to join, with the identity authenticated by iroh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +74,8 @@ pub struct HostSession {
     network: NetworkMode,
     file_meta: FileMeta,
     sync: watch::Sender<Option<Sync>>,
-    social: broadcast::Sender<(Option<EndpointId>, SocialMessage)>,
+    social: SocialBus,
+    room: Room,
     events: broadcast::Sender<HostEvent>,
 }
 
@@ -126,11 +130,15 @@ impl HostSession {
         })
         .await??;
 
-        let endpoint = bind_endpoint(network, true).await?;
+        let endpoint = bind_endpoint(network, true, None).await?;
         let (sync, _) = watch::channel(None);
         let (social, _) = broadcast::channel(QUEUE_CAPACITY);
         let (events, _) = broadcast::channel(QUEUE_CAPACITY);
+        let movie_bps = qos::movie_bps(file_meta.size, file_meta.duration_us);
+        let room = Room::host(movie_bps);
         let shared = Arc::new(HostState {
+            movie_bps,
+            room: room.clone(),
             file: Arc::new(Mutex::new(file)),
             file_meta: file_meta.clone(),
             approve,
@@ -151,6 +159,7 @@ impl HostSession {
             runtime: Handle::current(),
             network,
             file_meta,
+            room,
             sync,
             social,
             events,
@@ -168,6 +177,11 @@ impl HostSession {
             }
         }
         encode_ticket(&addr)
+    }
+
+    /// Live room administration, roster and A/V transport.
+    pub fn room(&self) -> Room {
+        self.room.clone()
     }
 
     /// Name, size, duration and fingerprint of the shared file.
@@ -217,25 +231,39 @@ impl HostSession {
     /// Send chat or a reaction to every guest.
     pub fn send_social(&self, message: SocialMessage) -> Result<()> {
         message.validate()?;
-        let _ = self.social.send((None, message));
+        let _ = self.social.send((
+            None,
+            AuthoredSocial {
+                author: ParticipantId::HOST,
+                message,
+            },
+        ));
         Ok(())
     }
 }
 
 impl Drop for HostSession {
     fn drop(&mut self) {
-        self.listening.abort();
+        self.room.close();
+        let listening = self.listening.abort_handle();
         let endpoint = self.endpoint.clone();
-        drop(self.runtime.spawn(async move { endpoint.close().await }));
+        drop(self.runtime.spawn(async move {
+            // Give established v2 clients a short chance to receive Closed.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            listening.abort();
+            endpoint.close().await;
+        }));
     }
 }
 
 struct HostState<F> {
+    movie_bps: u64,
     file: Arc<Mutex<File>>,
     file_meta: FileMeta,
     approve: F,
     sync: watch::Sender<Option<Sync>>,
-    social: broadcast::Sender<(Option<EndpointId>, SocialMessage)>,
+    social: SocialBus,
+    room: Room,
     events: broadcast::Sender<HostEvent>,
     /// Peers with an approval prompt on screen; a second request is refused.
     asking: Mutex<HashSet<EndpointId>>,
@@ -299,16 +327,20 @@ where
     F: Fn(JoinApproval) -> Fut,
     Fut: Future<Output = bool>,
 {
+    let dialect = Dialect::from_alpn(connection.alpn());
     let (mut send, mut recv) = within(IO_TIMEOUT, "join request", async {
         connection.accept_bi().await.map_err(Error::transport)
     })
     .await?;
+    let _ = send.set_priority(PriorityClass::Control.value());
     let request = within(IO_TIMEOUT, "join request", async {
-        Ok(read_frame(&mut recv).await?)
+        Ok(dialect.read(&mut recv).await?)
     })
     .await?;
-    let Message::JoinRequest { local_file } = request else {
-        return Err(ProtocolError::Unexpected("message before join").into());
+    let (local_file, profile) = match (dialect, request) {
+        (Dialect::Legacy, Message::JoinRequest { local_file }) => (local_file, Profile::default()),
+        (Dialect::V2, Message::JoinRequestV2(request)) => (request.local_file, request.profile),
+        _ => return Err(ProtocolError::Unexpected("message before join").into()),
     };
     let mode = if local_file == Some(shared.file_meta.identity()) {
         JoinMode::SyncOnly
@@ -319,35 +351,54 @@ where
         peer: connection.remote_id(),
         mode,
     };
-    let approved = match AskGuard::acquire(&shared.asking, approval.peer) {
-        // The same key may have only one prompt open: never stack approval dialogs.
-        None => false,
-        Some(_slot) => tokio::select! {
-            _ = connection.closed() => return Ok(()),
-            result = timeout(APPROVAL_TIMEOUT, (shared.approve)(approval)) => result.unwrap_or(false),
-        },
+    let returning = match shared.room.check_admission(approval.peer) {
+        Ok(returning) => returning,
+        Err(reason) => return reject_join(dialect, &mut send, connection, reason).await,
     };
-    if !approved {
-        write_control(&mut send, &Message::JoinReject).await?;
-        send.finish().map_err(Error::transport)?;
-        // Keep the transport open until the guest reads its rejection and closes.
-        let _ = timeout(IO_TIMEOUT, connection.closed()).await;
-        return Ok(());
-    }
-
+    let approval_slot = match AskGuard::acquire(&shared.asking, approval.peer) {
+        Some(slot) => slot,
+        None => {
+            return reject_join(dialect, &mut send, connection, JoinRejectReason::Declined).await;
+        }
+    };
+    let mut policies = shared.room.subscribe();
+    let approved = returning
+        || tokio::select! {
+            biased;
+            _ = connection.closed() => return Ok(()),
+            _ = async { policies.wait_for(|s| s.state.policy.locked).await.map(|_| ()) } => {
+                return reject_join(dialect, &mut send, connection, JoinRejectReason::Locked).await;
+            }
+            result = async { timeout(APPROVAL_TIMEOUT, (shared.approve)(approval)).await } => result.unwrap_or(false),
+        };
+    let (link, io) = PeerLink::new(connection.clone());
+    let seat = match shared
+        .room
+        .admit(approval.peer, link, dialect, profile, mode, approved)
+    {
+        Ok(seat) => seat,
+        Err(reason) => return reject_join(dialect, &mut send, connection, reason).await,
+    };
+    drop(approval_slot);
+    let id = seat.id;
     let sync = shared.sync.subscribe();
     let social = shared.social.subscribe();
     write_control(
+        dialect,
         &mut send,
         &Message::Hello {
             file_meta: shared.file_meta.clone(),
         },
     )
     .await?;
-    write_control(&mut send, &Message::JoinAccept { mode }).await?;
+    let accepted = match dialect {
+        Dialect::Legacy => Message::JoinAccept { mode },
+        Dialect::V2 => Message::JoinAcceptV2(mode, seat.welcome.clone()),
+    };
+    write_control(dialect, &mut send, &accepted).await?;
     for _ in 0..CLOCK_SAMPLES {
         let message = within(IO_TIMEOUT, "ping", async {
-            Ok(read_frame(&mut recv).await?)
+            Ok(dialect.read(&mut recv).await?)
         })
         .await?;
         let host_recv_us = local_time_us();
@@ -355,6 +406,7 @@ where
             return Err(ProtocolError::Unexpected("message during clock calibration").into());
         };
         write_control(
+            dialect,
             &mut send,
             &Message::Pong {
                 guest_send_us,
@@ -365,50 +417,125 @@ where
         .await?;
     }
 
+    if !shared.room.activate(id) {
+        return Err(Error::Closed);
+    }
     let _ = shared.events.send(HostEvent::Joined(approval));
     let (bye, guest_left) = oneshot::channel();
     let (pongs, pong_rx) = mpsc::channel(4);
+    let IoSide {
+        keyframes,
+        closing,
+        media,
+    } = io;
+    let mut close_timeout = closing.clone();
+    let goodput = AtomicU64::new(0);
+    let pass = GuestControl {
+        connection,
+        dialect,
+        id,
+        room: &shared.room,
+        goodput: &goodput,
+    };
     let control = async {
         tokio::try_join!(
             async {
-                read_guest_control(recv, approval.peer, &shared.events, &shared.social, pongs)
-                    .await?;
+                read_guest_control(recv, &pass, &shared.events, &shared.social, pongs).await?;
                 let _ = bye.send(());
                 Ok(())
             },
-            write_guest_control(send, connection, sync, social, guest_left, pong_rx)
+            write_guest_control(
+                send,
+                &pass,
+                ControlFeed {
+                    sync,
+                    social,
+                    guest_left,
+                    pongs: pong_rx,
+                    keyframes,
+                    closing,
+                    previous: RoomSnapshot {
+                        state: seat.welcome.room,
+                        participants: seat.welcome.roster.clone()
+                    },
+                }
+            )
         )?;
         Ok(())
     };
     let result = tokio::select! {
         result = control => result,
-        result = serve_ranges(connection, mode, &shared.file, shared.file_meta.size) => result,
+        result = serve_ranges(&pass, mode, &shared.file, &shared.file_meta, shared.movie_bps) => result,
+        _ = run_media(connection, shared.room.clone(), Some(id), media), if dialect == Dialect::V2 => Ok(()),
+        reason = async {
+            let reason = wait_for_close(&mut close_timeout).await?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<_, Error>(reason)
+        } => {
+            connection.close(reason?.code().into(), b"Together room closed");
+            Ok(())
+        }
     };
+    drop(seat);
     let _ = shared.events.send(HostEvent::Left(approval.peer));
     result
 }
 
-async fn acknowledge_bye(send: &mut SendStream, connection: &Connection) -> Result<()> {
-    write_control(send, &Message::Bye).await?;
+async fn reject_join(
+    dialect: Dialect,
+    send: &mut SendStream,
+    connection: &Connection,
+    reason: JoinRejectReason,
+) -> Result<()> {
+    let reject = match dialect {
+        Dialect::Legacy => Message::JoinReject,
+        Dialect::V2 => Message::JoinRejectV2(reason),
+    };
+    write_control(dialect, send, &reject).await?;
     send.finish().map_err(Error::transport)?;
     let _ = timeout(IO_TIMEOUT, connection.closed()).await;
     Ok(())
 }
 
+async fn acknowledge_bye(
+    dialect: Dialect,
+    send: &mut SendStream,
+    connection: &Connection,
+) -> Result<()> {
+    write_control(dialect, send, &Message::Bye).await?;
+    send.finish().map_err(Error::transport)?;
+    let _ = timeout(IO_TIMEOUT, connection.closed()).await;
+    Ok(())
+}
+
+struct GuestControl<'a> {
+    connection: &'a Connection,
+    dialect: Dialect,
+    id: ParticipantId,
+    room: &'a Room,
+    goodput: &'a AtomicU64,
+}
+
 async fn read_guest_control(
     mut recv: RecvStream,
-    peer: EndpointId,
+    pass: &GuestControl<'_>,
     events: &broadcast::Sender<HostEvent>,
-    social: &broadcast::Sender<(Option<EndpointId>, SocialMessage)>,
+    social: &SocialBus,
     pongs: mpsc::Sender<Message>,
 ) -> Result<()> {
     let mut next_social = Instant::now();
     let mut next_ping = Instant::now();
+    let mut next_control_update = Instant::now();
+    let peer = pass.connection.remote_id();
     loop {
-        let message = match read_frame(&mut recv).await? {
+        let wire = pass.dialect.read(&mut recv).await?;
+        if !pass.room.is_active(pass.id) {
+            // The close path owns the remaining lifetime of this connection.
+            return std::future::pending().await;
+        }
+        let message = match wire {
             Message::Bye => return within(IO_TIMEOUT, "guest bye", require_end(&mut recv)).await,
             Message::Ping { guest_send_us } => {
-                // Periodic clock refresh. Pings are rate limited per guest.
                 sleep_until(next_ping).await;
                 next_ping = Instant::now() + PING_INTERVAL;
                 let host_recv_us = local_time_us();
@@ -422,81 +549,177 @@ async fn read_guest_control(
             }
             Message::Chat(text) => SocialMessage::Chat(text),
             Message::Reaction(text) => SocialMessage::Reaction(text),
-            _ => return Err(ProtocolError::Unexpected("guest control message").into()),
+            message => {
+                // Bound roster and policy fan-out even if a peer floods reliable control updates.
+                sleep_until(next_control_update).await;
+                next_control_update = Instant::now() + Duration::from_millis(20);
+                match message {
+                    Message::MyMedia(media) => pass.room.update_guest_media(pass.id, media),
+                    Message::Subscribe(items) => pass.room.guest_subscriptions(pass.id, items),
+                    Message::KeyframeRequest(req) => pass.room.keyframe(pass.id, req),
+                    Message::ViewerChoice(choice) => pass.room.viewer_choice(pass.id, choice),
+                    Message::LinkReport(bps) => pass.goodput.store(bps, Ordering::Relaxed),
+                    _ => return Err(ProtocolError::Unexpected("guest control message").into()),
+                }
+                continue;
+            }
         };
-        // Backpressure for fast senders also bounds the room's social fan-out.
         sleep_until(next_social).await;
         next_social = Instant::now() + SOCIAL_INTERVAL;
-        let _ = social.send((Some(peer), message.clone()));
+        let _ = social.send((
+            Some(peer),
+            AuthoredSocial {
+                author: pass.id,
+                message: message.clone(),
+            },
+        ));
         let _ = events.send(HostEvent::Social { peer, message });
     }
 }
 
+struct ControlFeed {
+    sync: watch::Receiver<Option<Sync>>,
+    social: broadcast::Receiver<(Option<EndpointId>, AuthoredSocial)>,
+    guest_left: oneshot::Receiver<()>,
+    pongs: mpsc::Receiver<Message>,
+    keyframes: mpsc::Receiver<kinora_core::rt::KeyframeRequest>,
+    closing: watch::Receiver<Option<ClosedReason>>,
+    previous: RoomSnapshot,
+}
+
+async fn wait_for_close(
+    closing: &mut watch::Receiver<Option<ClosedReason>>,
+) -> Result<ClosedReason> {
+    closing
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| Error::Closed)?
+        .ok_or(Error::Closed)
+}
+
 async fn write_guest_control(
     mut send: SendStream,
-    connection: &Connection,
-    mut sync: watch::Receiver<Option<Sync>>,
-    mut social: broadcast::Receiver<(Option<EndpointId>, SocialMessage)>,
-    mut guest_left: oneshot::Receiver<()>,
-    mut pongs: mpsc::Receiver<Message>,
+    pass: &GuestControl<'_>,
+    mut feed: ControlFeed,
 ) -> Result<()> {
+    let mut room_updates = pass.room.subscribe();
+    let mut health = tokio::time::interval(Duration::from_secs(1));
+    health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut latest_sync = Some(*feed.sync.borrow_and_update());
     loop {
-        let latest = *sync.borrow_and_update();
-        if let Some(sync) = latest {
-            write_control(&mut send, &Message::Sync(sync)).await?;
+        if let Some(Some(sync)) = latest_sync.take() {
+            write_control(pass.dialect, &mut send, &Message::Sync(sync)).await?;
         }
-        loop {
-            tokio::select! {
-                left = &mut guest_left => {
-                    left.map_err(|_| Error::Closed)?;
-                    return acknowledge_bye(&mut send, connection).await;
+        if pass.dialect == Dialect::V2 {
+            let snapshot = room_updates.borrow_and_update().clone();
+            write_room_changes(&mut send, pass.id, &feed.previous, &snapshot).await?;
+            feed.previous = snapshot;
+        }
+        tokio::select! {
+            reason = wait_for_close(&mut feed.closing) => {
+                let reason = reason?;
+                if pass.dialect == Dialect::V2 {
+                    let _ = write_control(pass.dialect, &mut send, &Message::Closed(reason)).await;
+                    let _ = send.finish();
+                    let _ = send.stopped().await;
                 }
-                update = sync.changed() => {
-                    update.map_err(|_| Error::Closed)?;
-                    break;
+                pass.connection.close(reason.code().into(), b"Together room closed");
+                return Ok(());
+            }
+            left = &mut feed.guest_left => {
+                left.map_err(|_| Error::Closed)?;
+                return acknowledge_bye(pass.dialect, &mut send, pass.connection).await;
+            }
+            update = feed.sync.changed() => {
+                update.map_err(|_| Error::Closed)?;
+                latest_sync = Some(*feed.sync.borrow_and_update());
+            }
+            Some(pong) = feed.pongs.recv() => write_control(pass.dialect, &mut send, &pong).await?,
+            update = room_updates.changed(), if pass.dialect == Dialect::V2 => {
+                update.map_err(|_| Error::Closed)?;
+            }
+            Some(req) = feed.keyframes.recv(), if pass.dialect == Dialect::V2 => {
+                write_control(pass.dialect, &mut send, &Message::KeyframeRequest(req)).await?;
+            }
+            _ = health.tick() => {
+                pass.room.update_link(pass.id, link_stats(pass.connection, pass.goodput.load(Ordering::Relaxed)));
+            }
+            message = feed.social.recv() => match message {
+                Ok((author, message)) if author != Some(pass.connection.remote_id()) => {
+                    let wire = match pass.dialect {
+                        Dialect::Legacy => message.message.into_wire(),
+                        Dialect::V2 => Message::AuthoredSocial(message),
+                    };
+                    write_control(pass.dialect, &mut send, &wire).await?;
                 }
-                Some(pong) = pongs.recv() => write_control(&mut send, &pong).await?,
-                message = social.recv() => match message {
-                    Ok((author, message)) if author != Some(connection.remote_id()) => {
-                        write_control(&mut send, &message.into_wire()).await?;
-                    }
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
             }
         }
     }
 }
 
-struct RangeLimiter {
-    requests: Instant,
-    bytes: Instant,
+async fn write_room_changes(
+    send: &mut SendStream,
+    id: ParticipantId,
+    previous: &RoomSnapshot,
+    next: &RoomSnapshot,
+) -> Result<()> {
+    if next.state.epoch != previous.state.epoch {
+        write_control(Dialect::V2, send, &Message::RoomState(next.state)).await?;
+    }
+    for old in &previous.participants {
+        // Kick closes this guest's connection separately.
+        if old.id != id && !next.participants.iter().any(|p| p.id == old.id) {
+            write_control(
+                Dialect::V2,
+                send,
+                &Message::RosterDelta(RosterDelta::Left(old.id)),
+            )
+            .await?;
+        }
+    }
+    for participant in &next.participants {
+        let old = previous
+            .participants
+            .iter()
+            .find(|p| p.id == participant.id);
+        let delta = match old {
+            None => RosterDelta::Joined(participant.clone()),
+            Some(old) if old == participant => continue,
+            Some(_) => RosterDelta::Updated(participant.clone()),
+        };
+        if participant.id == id
+            && let Some(policy) = participant.policy
+            && old.and_then(|p| p.policy) != Some(policy)
+        {
+            write_control(Dialect::V2, send, &Message::PeerPolicy(policy)).await?;
+        }
+        write_control(Dialect::V2, send, &Message::RosterDelta(delta)).await?;
+    }
+    Ok(())
 }
 
-impl RangeLimiter {
-    fn reserve(&mut self, len: u32) -> Instant {
-        let now = Instant::now();
-        let burst_start = now.checked_sub(BURST_WINDOW).unwrap_or(now);
-        self.requests = self.requests.max(burst_start) + RANGE_REQUEST_INTERVAL;
-        self.bytes = self.bytes.max(burst_start)
-            + Duration::from_secs_f64(f64::from(len) / f64::from(RANGE_BYTES_PER_SEC));
-        self.requests.max(self.bytes)
-    }
+struct RangeLimiter {
+    requests: Mutex<Instant>,
+    bytes: AsyncMutex<qos::Pacer>,
 }
 
 async fn serve_ranges(
-    connection: &Connection,
+    pass: &GuestControl<'_>,
     mode: JoinMode,
     file: &Arc<Mutex<File>>,
-    size: u64,
+    meta: &FileMeta,
+    movie_bps: u64,
 ) -> Result<()> {
     let now = Instant::now();
     let burst_start = now.checked_sub(BURST_WINDOW).unwrap_or(now);
-    let limiter = Arc::new(AsyncMutex::new(RangeLimiter {
-        requests: burst_start,
-        bytes: burst_start,
-    }));
+    let limiter = Arc::new(RangeLimiter {
+        requests: Mutex::new(burst_start),
+        bytes: AsyncMutex::new(qos::Pacer(now)),
+    });
     let mut tasks = JoinSet::new();
+    let size = meta.size;
     loop {
         tokio::select! {
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
@@ -504,49 +727,70 @@ async fn serve_ranges(
                     Err(Error::Transport(error)) => {
                         tracing::debug!(%error, "Together range stream ended");
                     }
+                    Err(Error::Timeout("range response")) => {
+                        tracing::debug!("Together range response timed out");
+                    }
                     result => result?,
                 }
             }
-            streams = connection.accept_bi(), if tasks.len() < usize::from(MAX_ACTIVE_RANGES) => {
+            streams = pass.connection.accept_bi(), if tasks.len() < usize::from(MAX_ACTIVE_RANGES) => {
                 let (send, recv) = streams.map_err(Error::transport)?;
+                if !pass.room.is_active(pass.id) {
+                    tasks.abort_all();
+                    return std::future::pending().await;
+                }
                 if mode != JoinMode::Stream {
                     return Err(ProtocolError::Unexpected("range stream in sync-only mode").into());
                 }
                 let file = Arc::clone(file);
                 let limiter = Arc::clone(&limiter);
-                tasks.spawn(serve_range(send, recv, file, size, limiter));
+                let rate = qos::range_bps(movie_bps);
+                tasks.spawn(serve_range(pass.dialect, send, recv, file, size, limiter, rate));
             }
         }
     }
 }
 
 async fn serve_range(
+    dialect: Dialect,
     mut send: SendStream,
     mut recv: RecvStream,
     file: Arc<Mutex<File>>,
     size: u64,
-    limiter: Arc<AsyncMutex<RangeLimiter>>,
+    limiter: Arc<RangeLimiter>,
+    rate: u64,
 ) -> Result<()> {
-    let range = within(IO_TIMEOUT, "range request", async {
-        let Message::Range(range) = read_frame(&mut recv).await? else {
-            return Err(ProtocolError::Unexpected("message on range stream").into());
+    let (range, urgent) = within(IO_TIMEOUT, "range request", async {
+        let (range, urgent) = match (dialect, dialect.read(&mut recv).await?) {
+            (Dialect::Legacy, Message::Range(range)) => (range, false),
+            (Dialect::V2, Message::RangeV2(range, urgent)) => (range, urgent),
+            _ => return Err(ProtocolError::Unexpected("message on range stream").into()),
         };
         if range.end()? > size {
             return Err(ProtocolError::Invalid("range outside shared file").into());
         }
         require_end(&mut recv).await?;
-        Ok(range)
+        Ok((range, urgent))
     })
     .await?;
-
-    let ready = limiter.lock().await.reserve(range.len);
+    let _ = send.set_priority(qos::range_priority(urgent).value());
+    let ready = {
+        let mut requests = limiter
+            .requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let burst_start = now.checked_sub(BURST_WINDOW).unwrap_or(now);
+        *requests = (*requests).max(burst_start) + RANGE_REQUEST_INTERVAL;
+        *requests
+    };
     sleep_until(ready).await;
 
-    within(RANGE_TIMEOUT, "range response", async {
+    let result = within(RANGE_TIMEOUT, "range response", async {
         let mut offset = range.offset;
         let mut remaining = range.len as usize;
         while remaining > 0 {
-            let len = remaining.min(RANGE_CHUNK_BYTES);
+            let len = remaining.min(qos::RANGE_CHUNK_BYTES);
             let file = Arc::clone(&file);
             let chunk = tokio::task::spawn_blocking(move || -> io::Result<Vec<u8>> {
                 let mut chunk = vec![0; len];
@@ -556,6 +800,12 @@ async fn serve_range(
                 Ok(chunk)
             })
             .await??;
+            let ready = limiter
+                .bytes
+                .lock()
+                .await
+                .reserve(Instant::now(), len, rate);
+            sleep_until(ready).await;
             AsyncWriteExt::write_all(&mut send, &chunk)
                 .await
                 .map_err(Error::transport)?;
@@ -565,5 +815,9 @@ async fn serve_range(
         send.finish().map_err(Error::transport)?;
         Ok(())
     })
-    .await
+    .await;
+    if result.is_err() {
+        let _ = send.reset(1u8.into());
+    }
+    result
 }

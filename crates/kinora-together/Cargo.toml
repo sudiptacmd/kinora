@@ -22,9 +22,17 @@ tracing.workspace = true
 workspace = true
 
 [dev-dependencies]
+kinora-core = { workspace = true, features = ["sim"] }
 kinora-media.workspace = true
 
 [features]
 default = []
 # Run the FFmpeg end-to-end test (needs FFmpeg dev libraries and the ffmpeg CLI).
 ffmpeg-tests = ["kinora-media/ffmpeg"]
+# Dependency-free stdin harness for external fuzz runners.
+fuzz-input = []
+
+[[bin]]
+name = "rt-wire-fuzz"
+path = "fuzz/rt_wire.rs"
+required-features = ["fuzz-input"]

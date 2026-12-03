@@ -1,15 +1,98 @@
-//! Version 1 wire types and bounded postcard framing.
+//! Watch Together wire types and bounded postcard framing.
 
 use std::io;
 
+use kinora_core::rt::{
+    KeyframeRequest, MediaState, PeerPolicy, Subscription, Tier, consts::MAX_PARTICIPANTS,
+};
 use kinora_core::{Micros, PlaybackState};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// ALPN identifier negotiated by every Watch Together connection.
-pub const ALPN: &[u8] = b"kinora/together/1";
-/// Protocol version carried by every frame.
-pub const VERSION: u8 = 1;
+pub mod media;
+mod room;
+pub use room::*;
+
+/// ALPN identifier for protocol 2.
+pub const ALPN: &[u8] = b"kinora/together/2";
+/// ALPN identifier for protocol 1.
+pub const LEGACY_ALPN: &[u8] = b"kinora/together/1";
+/// Version byte for protocol 2 frames.
+pub const VERSION: u8 = 2;
+
+/// The wire dialect fixed by the connection's negotiated ALPN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// Legacy movie, sync and chat.
+    Legacy,
+    /// Movie, sync, chat, room controls and real-time media.
+    V2,
+}
+
+impl Dialect {
+    pub(crate) fn from_alpn(alpn: &[u8]) -> Self {
+        match alpn {
+            ALPN => Self::V2,
+            _ => Self::Legacy,
+        }
+    }
+
+    fn version(self) -> u8 {
+        match self {
+            Self::Legacy => 1,
+            Self::V2 => VERSION,
+        }
+    }
+
+    fn validate(self, message: &Message) -> Result<(), ProtocolError> {
+        if self == Self::Legacy
+            && !matches!(
+                message,
+                Message::Hello { .. }
+                    | Message::JoinRequest { .. }
+                    | Message::JoinAccept { .. }
+                    | Message::JoinReject
+                    | Message::Sync(_)
+                    | Message::Ping { .. }
+                    | Message::Pong { .. }
+                    | Message::Chat(_)
+                    | Message::Reaction(_)
+                    | Message::Bye
+                    | Message::Range(_)
+            )
+        {
+            return Err(ProtocolError::Unexpected(
+                "version 2 message on legacy connection",
+            ));
+        }
+        message.validate()
+    }
+
+    /// Read one frame using this dialect. If interrupted, discard the stream.
+    pub async fn read(
+        self,
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> Result<Message, ProtocolError> {
+        let mut prefix = [0; 4];
+        stream.read_exact(&mut prefix).await?;
+        let len = u32::from_be_bytes(prefix) as usize;
+        check_len(len)?;
+        let mut frame = vec![0; 4 + len];
+        frame[..4].copy_from_slice(&prefix);
+        stream.read_exact(&mut frame[4..]).await?;
+        self.decode(&frame)
+    }
+
+    /// Write one frame using this dialect. If interrupted, discard the stream.
+    pub async fn write(
+        self,
+        stream: &mut (impl AsyncWrite + Unpin),
+        message: &Message,
+    ) -> Result<(), ProtocolError> {
+        stream.write_all(&self.encode(message)?).await?;
+        Ok(())
+    }
+}
 /// Maximum encoded payload size, excluding the four-byte prefix.
 pub const MAX_FRAME_SIZE: usize = 64 * 1024;
 /// Largest byte range a guest may request in one stream (4 MiB).
@@ -222,6 +305,35 @@ pub enum Message {
     Bye,
     /// Guest to host on a range stream: request bytes.
     Range(Range),
+    // Append new variants; protocol 1 discriminants above are frozen.
+    /// Guest to host: extended join request.
+    JoinRequestV2(JoinRequestV2),
+    /// Host to guest: delivery mode and initial room state.
+    JoinAcceptV2(JoinMode, Welcome),
+    /// Host to guest: structured rejection.
+    JoinRejectV2(JoinRejectReason),
+    /// Host to guest: room settings changed.
+    RoomState(RoomState),
+    /// Host to guest: participant joined, left, or changed state.
+    RosterDelta(RosterDelta),
+    /// Guest to host: sender's current microphone and camera state.
+    MyMedia(MediaState),
+    /// Host to guest: individual publishing restrictions.
+    PeerPolicy(PeerPolicy),
+    /// Guest to host: replace subscriptions.
+    Subscribe(Vec<Subscription>),
+    /// Receiver to host to source: request a camera keyframe.
+    KeyframeRequest(KeyframeRequest),
+    /// Host to guest: structured removal.
+    Closed(ClosedReason),
+    /// Host to guest: chat or reaction with an authenticated author.
+    AuthoredSocial(AuthoredSocial),
+    /// Guest to host: original-file range with the current playback urgency.
+    RangeV2(Range, bool),
+    /// Guest to host: movie choice.
+    ViewerChoice(Tier),
+    /// Guest-to-host measured range goodput in bits per second.
+    LinkReport(u64),
 }
 
 impl Message {
@@ -244,7 +356,30 @@ impl Message {
             }
             Self::Chat(text) => validate_text(text, MAX_CHAT_BYTES, "chat message"),
             Self::Reaction(text) => validate_text(text, MAX_REACTION_BYTES, "reaction"),
-            Self::Range(range) => range.end().map(|_| ()),
+            Self::Range(range) | Self::RangeV2(range, _) => range.end().map(|_| ()),
+            Self::JoinRequestV2(request) => {
+                validate_text(&request.client_version, 64, "client version")?;
+                if request.profile.name.len() > 512 {
+                    return Err(ProtocolError::Invalid("profile name"));
+                }
+                Ok(())
+            }
+            Self::JoinAcceptV2(_, welcome) => welcome.validate(),
+            Self::Subscribe(items) if items.len() > MAX_PARTICIPANTS * 3 => {
+                Err(ProtocolError::Invalid("subscriptions"))
+            }
+            Self::RosterDelta(RosterDelta::Joined(p) | RosterDelta::Updated(p)) => p.validate(),
+            Self::AuthoredSocial(social) => social.message.validate(),
+            Self::JoinRejectV2(_)
+            | Self::RoomState(_)
+            | Self::RosterDelta(RosterDelta::Left(_))
+            | Self::MyMedia(_)
+            | Self::PeerPolicy(_)
+            | Self::Subscribe(_)
+            | Self::KeyframeRequest(_)
+            | Self::Closed(_)
+            | Self::ViewerChoice(_)
+            | Self::LinkReport(_) => Ok(()),
             Self::JoinRequest { .. } | Self::JoinAccept { .. } | Self::JoinReject | Self::Bye => {
                 Ok(())
             }
@@ -266,40 +401,52 @@ fn nonnegative(value: Micros, what: &'static str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-/// Encode a frame, including its big-endian length prefix.
+/// Encode a protocol 2 frame, including its big-endian length prefix.
 pub fn encode_frame(message: &Message) -> Result<Vec<u8>, ProtocolError> {
-    message.validate()?;
-    let payload = postcard::to_stdvec(message).map_err(|_| ProtocolError::Encoding)?;
-    let len = 1 + payload.len();
-    check_len(len)?;
-    let mut frame = Vec::with_capacity(4 + len);
-    frame.extend_from_slice(&(len as u32).to_be_bytes());
-    frame.push(VERSION);
-    frame.extend_from_slice(&payload);
-    Ok(frame)
+    Dialect::V2.encode(message)
 }
 
-/// Decode exactly one frame, rejecting trailing bytes and noncanonical encodings.
+/// Decode exactly one protocol 2 frame.
 pub fn decode_frame(frame: &[u8]) -> Result<Message, ProtocolError> {
-    let prefix: [u8; 4] = frame
-        .get(..4)
-        .ok_or(ProtocolError::FrameSize)?
-        .try_into()
-        .map_err(|_| ProtocolError::FrameSize)?;
-    let len = u32::from_be_bytes(prefix) as usize;
-    check_len(len)?;
-    if len != frame.len() - 4 {
-        return Err(ProtocolError::FrameSize);
+    Dialect::V2.decode(frame)
+}
+
+impl Dialect {
+    /// Encode a frame, including its big-endian length prefix.
+    pub fn encode(self, message: &Message) -> Result<Vec<u8>, ProtocolError> {
+        self.validate(message)?;
+        let payload = postcard::to_stdvec(message).map_err(|_| ProtocolError::Encoding)?;
+        let len = 1 + payload.len();
+        check_len(len)?;
+        let mut frame = Vec::with_capacity(4 + len);
+        frame.extend_from_slice(&(len as u32).to_be_bytes());
+        frame.push(self.version());
+        frame.extend_from_slice(&payload);
+        Ok(frame)
     }
-    let version = frame[4];
-    if version != VERSION {
-        return Err(ProtocolError::Version(version));
+
+    /// Decode exactly one frame, rejecting trailing bytes and noncanonical encodings.
+    pub fn decode(self, frame: &[u8]) -> Result<Message, ProtocolError> {
+        let prefix: [u8; 4] = frame
+            .get(..4)
+            .ok_or(ProtocolError::FrameSize)?
+            .try_into()
+            .map_err(|_| ProtocolError::FrameSize)?;
+        let len = u32::from_be_bytes(prefix) as usize;
+        check_len(len)?;
+        if len != frame.len() - 4 {
+            return Err(ProtocolError::FrameSize);
+        }
+        let version = frame[4];
+        if version != self.version() {
+            return Err(ProtocolError::Version(version));
+        }
+        let message = postcard::from_bytes(&frame[5..]).map_err(|_| ProtocolError::Encoding)?;
+        if self.encode(&message)? != frame {
+            return Err(ProtocolError::Encoding);
+        }
+        Ok(message)
     }
-    let message = postcard::from_bytes(&frame[5..]).map_err(|_| ProtocolError::Encoding)?;
-    if encode_frame(&message)? != frame {
-        return Err(ProtocolError::Encoding);
-    }
-    Ok(message)
 }
 
 fn check_len(len: usize) -> Result<(), ProtocolError> {
@@ -311,23 +458,15 @@ fn check_len(len: usize) -> Result<(), ProtocolError> {
 
 /// Read one complete frame. If interrupted after reading starts, discard the stream.
 pub async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<Message, ProtocolError> {
-    let mut prefix = [0; 4];
-    stream.read_exact(&mut prefix).await?;
-    let len = u32::from_be_bytes(prefix) as usize;
-    check_len(len)?;
-    let mut frame = vec![0; 4 + len];
-    frame[..4].copy_from_slice(&prefix);
-    stream.read_exact(&mut frame[4..]).await?;
-    decode_frame(&frame)
+    Dialect::V2.read(stream).await
 }
 
-/// Write one complete frame. If interrupted after writing starts, discard the stream.
+/// Write one protocol 2 frame. If interrupted, discard the stream.
 pub async fn write_frame(
     stream: &mut (impl AsyncWrite + Unpin),
     message: &Message,
 ) -> Result<(), ProtocolError> {
-    stream.write_all(&encode_frame(message)?).await?;
-    Ok(())
+    Dialect::V2.write(stream, message).await
 }
 
 #[cfg(test)]
@@ -378,6 +517,154 @@ mod tests {
             for split in 0..frame.len() {
                 assert!(decode_frame(&frame[..split]).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn protocol_one_golden_bytes() {
+        let examples: &[(Message, &[u8])] = &[
+            (
+                Message::Hello {
+                    file_meta: FileMeta {
+                        name: "f".into(),
+                        size: 1,
+                        duration_us: 1,
+                        fingerprint: [0; 32],
+                    },
+                },
+                &[
+                    0, 0, 0, 38, 1, 0, 1, b'f', 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            (
+                Message::JoinRequest { local_file: None },
+                &[0, 0, 0, 3, 1, 1, 0],
+            ),
+            (
+                Message::JoinAccept {
+                    mode: JoinMode::SyncOnly,
+                },
+                &[0, 0, 0, 3, 1, 2, 1],
+            ),
+            (Message::JoinReject, &[0, 0, 0, 2, 1, 3]),
+            (
+                Message::Sync(Sync {
+                    state: PlaybackState::Playing,
+                    pos_us: 0,
+                    rate: 1.0,
+                    host_time_us: 0,
+                    seq: 0,
+                }),
+                &[0, 0, 0, 14, 1, 4, 2, 0, 0, 0, 0, 0, 0, 0, 240, 63, 0, 0],
+            ),
+            (Message::Ping { guest_send_us: 1 }, &[0, 0, 0, 3, 1, 5, 2]),
+            (
+                Message::Pong {
+                    guest_send_us: 1,
+                    host_recv_us: 2,
+                    host_send_us: 3,
+                },
+                &[0, 0, 0, 5, 1, 6, 2, 4, 6],
+            ),
+            (Message::Chat("a".into()), &[0, 0, 0, 4, 1, 7, 1, b'a']),
+            (Message::Reaction("b".into()), &[0, 0, 0, 4, 1, 8, 1, b'b']),
+            (Message::Bye, &[0, 0, 0, 2, 1, 9]),
+            (
+                Message::Range(Range { offset: 2, len: 3 }),
+                &[0, 0, 0, 4, 1, 10, 2, 3],
+            ),
+        ];
+        for (message, bytes) in examples {
+            assert_eq!(&Dialect::Legacy.encode(message).unwrap(), bytes);
+            assert_eq!(Dialect::Legacy.decode(bytes).unwrap(), *message);
+            assert!(matches!(
+                Dialect::V2.decode(bytes),
+                Err(ProtocolError::Version(1))
+            ));
+        }
+    }
+
+    #[test]
+    fn round_trips_appended_variants_and_rejects_them_on_v1() {
+        use kinora_core::rt::{CamTier, LinkStats, MediaKind, ParticipantId, RoomPolicy};
+
+        let id = ParticipantId(1);
+        let profile = Profile {
+            name: "Viewer".into(),
+            color: [9, 5, 7],
+        };
+        let room = RoomState {
+            epoch: 9,
+            policy: RoomPolicy::default(),
+            cam_budget: CamTier::auto_for_room_size(2),
+            movie_stream: MovieStream::Original,
+            anyone_controls: false,
+        };
+        let peer_policy = PeerPolicy {
+            id,
+            allow_mic: false,
+            allow_cam: true,
+            cam_cap: Some(CamTier::Low),
+        };
+        let participant = Participant {
+            id,
+            profile: profile.clone(),
+            media: MediaState::default(),
+            route_quality: LinkStats::default(),
+            legacy: false,
+            quality: ViewerQuality {
+                choice: Tier::Auto,
+                cap: Tier::P720,
+            },
+            policy: Some(peer_policy),
+        };
+        let host = Participant {
+            id: ParticipantId::HOST,
+            policy: None,
+            ..participant.clone()
+        };
+        let examples = [
+            Message::JoinRequestV2(JoinRequestV2 {
+                local_file: None,
+                profile,
+                client_version: "0.2".into(),
+                features: u64::MAX,
+            }),
+            Message::JoinAcceptV2(
+                JoinMode::Stream,
+                Welcome {
+                    participant_id: id,
+                    room,
+                    roster: vec![host, participant.clone()],
+                },
+            ),
+            Message::JoinRejectV2(JoinRejectReason::Locked),
+            Message::RoomState(room),
+            Message::RosterDelta(RosterDelta::Updated(participant)),
+            Message::MyMedia(MediaState::default()),
+            Message::PeerPolicy(peer_policy),
+            Message::Subscribe(vec![Subscription {
+                participant: id,
+                kind: MediaKind::Camera,
+                wanted: false,
+            }]),
+            Message::KeyframeRequest(KeyframeRequest { participant: id }),
+            Message::Closed(ClosedReason::Kicked),
+            Message::AuthoredSocial(AuthoredSocial {
+                author: id,
+                message: SocialMessage::Chat("hello".into()),
+            }),
+            Message::RangeV2(Range { offset: 3, len: 2 }, true),
+            Message::ViewerChoice(Tier::P480),
+            Message::LinkReport(3_000_000),
+        ];
+        for (offset, message) in examples.into_iter().enumerate() {
+            let mut bytes = Dialect::V2.encode(&message).unwrap();
+            assert_eq!(bytes[5] as usize, 11 + offset);
+            assert_eq!(Dialect::V2.decode(&bytes).unwrap(), message);
+            bytes[4] = 1;
+            assert!(Dialect::Legacy.decode(&bytes).is_err());
         }
     }
 

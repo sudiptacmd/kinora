@@ -8,6 +8,7 @@ pub mod fingerprint;
 pub mod guest;
 pub mod host;
 pub mod protocol;
+pub mod rt;
 mod runtime;
 pub mod service;
 mod session;
@@ -40,6 +41,9 @@ pub enum Error {
     /// The host denied or did not answer the join request.
     #[error("the host declined the join request")]
     JoinRejected,
+    /// A protocol 2 join was refused with a specific reason.
+    #[error(transparent)]
+    JoinRefused(#[from] protocol::JoinRejectReason),
     /// The named step took too long.
     #[error("{0} timed out")]
     Timeout(&'static str),
