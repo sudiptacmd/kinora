@@ -409,8 +409,9 @@ jobs:
           make install
           cp COPYING.LGPLv2.1 ../ffmpeg/
           cp ../LIBVPX-LICENSE.txt ../ffmpeg/
-          # CI check: the built libavcodec must expose the libvpx VP8 encoder (webcam sender for Watch Together).
-          nm -gU ../ffmpeg/lib/libavcodec.*.dylib | grep -q ff_libvpx_vp8_encoder
+          # CI check: the built libavcodec must contain the libvpx VP8 encoder (webcam sender for Watch Together).
+          # Its symbol is internal (FFmpeg only exports av_*), so look for the encoder's long name instead.
+          strings ../ffmpeg/lib/libavcodec.*.dylib | grep -q "libvpx VP8"
           cd .. && rm -rf src vpx-src
           cd ..
           fi
