@@ -274,6 +274,28 @@ impl App {
         }
     }
 
+    pub(super) fn guest_movie(&self) -> Option<kinora_together::rt::movie::GuestMovie> {
+        self.tg.guest.as_ref().and_then(GuestHandle::movie)
+    }
+
+    /// Host: serve per-viewer quality tiers from the shared file (probe off the UI thread).
+    fn install_movie_encoder(&mut self) {
+        let (Some(host), Some(path)) = (&self.tg.host, self.current.clone()) else {
+            return;
+        };
+        let movie = host.movie();
+        std::thread::spawn(
+            move || match kinora_media::transcode::Transcoder::probe(&path) {
+                Ok(t) => {
+                    if let Err(error) = movie.install(std::sync::Arc::new(t)) {
+                        tracing::warn!(%error, "movie tiers unavailable");
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "movie tiers unavailable"),
+            },
+        );
+    }
+
     // ---- gates and hooks called from app.rs ----------------------------------------------------
 
     /// Guests follow the host, so their transport controls do nothing. True when `msg` was swallowed.
@@ -510,6 +532,7 @@ impl App {
                 }
                 tracing::info!("watch together room started");
                 self.tg.host = Some(host);
+                self.install_movie_encoder();
                 self.warn_host_bandwidth();
             }
             Err(error) => {
@@ -761,6 +784,12 @@ impl App {
     fn guest_tick(&mut self) -> Task<Message> {
         self.tg.ticks = self.tg.ticks.wrapping_add(1);
         self.guest_evaluate();
+        let state = self.guest_movie().and_then(|m| m.state());
+        if let Some(state) = state
+            && let Some(toast) = self.rt.apply_movie_state(&state)
+        {
+            self.together_toast(toast);
+        }
         if let Some(guest) = &self.tg.guest {
             self.tg.room.quality = Some(quality_of(&guest.quality()));
             if self.tg.ticks.is_multiple_of(BANDWIDTH_EVERY) {

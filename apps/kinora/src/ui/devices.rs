@@ -261,6 +261,20 @@ impl App {
                     } else {
                         tier_label(tier).to_owned()
                     };
+                    let reason = self
+                        .rt
+                        .quality_options
+                        .iter()
+                        .find(|(o, _)| *o == tier)
+                        .and_then(|(_, r)| r.clone());
+                    if let Some(reason) = reason {
+                        // Greyed: shown with why it cannot be picked.
+                        items = items.push(
+                            container(txt(format!("{label}  ·  {reason}"), t.sm, t.muted))
+                                .padding([8, 10]),
+                        );
+                        continue;
+                    }
                     items = items.push(row_item(
                         t,
                         None,

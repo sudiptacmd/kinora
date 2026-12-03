@@ -14,14 +14,14 @@ use std::time::{Duration, Instant};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Subscription, Task};
 use kinora_core::VideoFrame;
-use kinora_media::rt::CameraEngineImpl;
-use kinora_together::rt::{Room, RoomSnapshot};
-use kinora_voice::{CpalOutputBackend, MicTest};
 use kinora_core::rt::{
     CamState, CamTier, CameraEngine, CameraEvent, DeviceInfo, DeviceKind, MediaState, MicMode,
     MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy, RtError, Tier, VoiceEngine,
     VoiceEvent,
 };
+use kinora_media::rt::CameraEngineImpl;
+use kinora_together::rt::{Room, RoomSnapshot};
+use kinora_voice::{CpalOutputBackend, MicTest};
 
 use super::live::{self, Live};
 use super::{App, Menu, Message, View};
@@ -247,6 +247,9 @@ pub struct State {
     /// The viewer's own movie quality choice and what Auto resolved to.
     pub quality: Tier,
     pub quality_active: Tier,
+    /// Menu items from the guest ABR (tier, why it cannot be picked); empty until the host has
+    /// advertised its capabilities.
+    pub quality_options: Vec<(Tier, Option<String>)>,
     pub policy: RoomPolicy,
     pub settings_open: bool,
     pub test_mic: Option<Instant>,
@@ -396,6 +399,7 @@ impl State {
             camera_device: rt.camera_device.clone(),
             quality: Tier::Auto,
             quality_active: Tier::P480,
+            quality_options: Vec::new(),
             policy: RoomPolicy::default(),
             settings_open: false,
             test_mic: None,
@@ -723,8 +727,30 @@ impl State {
 
     // ---- quality -------------------------------------------------------------------------
 
+    /// Mirror the guest's ABR state into the chip. Returns the toast when Auto stepped down.
+    pub fn apply_movie_state(
+        &mut self,
+        st: &kinora_together::rt::movie::QualityState,
+    ) -> Option<String> {
+        let before = self.quality_active;
+        self.quality = st.choice;
+        self.quality_active = st.current;
+        self.quality_options = st
+            .options
+            .iter()
+            .map(|o| (o.tier, o.disabled_reason.clone()))
+            .collect();
+        (st.choice == Tier::Auto && st.current < before && st.reason.is_some())
+            .then(|| st.reason.unwrap_or_default().to_owned())
+    }
+
     /// Choices in the quality chip: tiers not above the source and not above the host's cap.
     pub fn quality_choices(&self, source_height: u32) -> Vec<Tier> {
+        if !self.quality_options.is_empty() {
+            let mut out = vec![Tier::Auto];
+            out.extend(self.quality_options.iter().map(|(t, _)| *t));
+            return out;
+        }
         let mut out = vec![Tier::Auto];
         out.extend(Tier::available(
             source_height,
@@ -1185,7 +1211,10 @@ impl State {
     /// A room is up: start the engines on it. False when this is not a v2 room (older host) or
     /// the build has no real engines.
     pub fn attach(&mut self, room: Room, host: bool) -> bool {
-        let Some(me) = room.participant_id().or(host.then_some(ParticipantId::HOST)) else {
+        let Some(me) = room
+            .participant_id()
+            .or(host.then_some(ParticipantId::HOST))
+        else {
             return false;
         };
         let Some(camera) = self.svc.cam_engine.clone() else {
@@ -1334,8 +1363,7 @@ impl State {
             // Frames of people whose tile is not on screen are dropped (hidden, off, left).
             if visible.contains(&f.sender.0) {
                 self.frame_serial += 1;
-                self.frames
-                    .insert(f.sender.0, (f.frame, self.frame_serial));
+                self.frames.insert(f.sender.0, (f.frame, self.frame_serial));
             }
         }
         if self.cam() == CamState::On
@@ -1559,6 +1587,9 @@ impl App {
             }
             Msg::SetQuality(tier) => {
                 self.rt.set_quality(tier);
+                if let Some(movie) = self.guest_movie() {
+                    let _ = movie.set_choice(tier);
+                }
                 self.menu = Menu::None;
             }
             Msg::Tile(TileEvent::Spotlight(id)) => {

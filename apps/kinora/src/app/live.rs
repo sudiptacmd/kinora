@@ -47,7 +47,8 @@ pub fn mic_backend() -> Arc<dyn MicBackend> {
 }
 
 pub fn fake_mic() -> bool {
-    std::env::var_os("KINORA_FAKE_MIC").is_some_and(|v| FakeMicBackend::from_env().is_some() && !v.is_empty())
+    std::env::var_os("KINORA_FAKE_MIC")
+        .is_some_and(|v| FakeMicBackend::from_env().is_some() && !v.is_empty())
 }
 
 // ---- before a room exists ----------------------------------------------------------------------
@@ -291,9 +292,7 @@ impl Live {
     /// waited long enough), or the player opened a new output since the engine took the last one.
     pub fn voice_due(&self) -> bool {
         match &self.voice {
-            None => {
-                crate::voicehub::has_output() || self.started.elapsed() >= DEVICE_WAIT
-            }
+            None => crate::voicehub::has_output() || self.started.elapsed() >= DEVICE_WAIT,
             Some(_) => {
                 crate::voicehub::generation() != self.voice_generation
                     && crate::voicehub::has_output()
