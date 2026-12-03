@@ -119,8 +119,7 @@ struct Peer {
     voice_frames: Bucket,
     video: Bucket,
     frames: Bucket,
-    movie_bps: Option<u64>,
-    opening_movie_bps: Vec<u64>,
+    movie: MovieBudget,
     cam: CamGovernor,
     upload: CamGovernor,
     uplink_probe: Option<(Instant, u64)>,
@@ -154,19 +153,28 @@ impl Drop for Admission {
 pub(crate) struct MovieReservation {
     room: Room,
     id: ParticipantId,
-    bps: u64,
+    rate: MovieRate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MovieRate {
+    Original,
+    Transcoded(u64),
+}
+
+#[derive(Debug, Default)]
+struct MovieBudget {
+    playing: Option<MovieRate>,
+    opening_tiers: Vec<u64>,
+    original_ranges: usize,
 }
 
 impl Drop for MovieReservation {
     fn drop(&mut self) {
         let mut data = self.room.data();
         if let Ok(peer) = data.peer_mut(self.id)
-            && let Some(index) = peer
-                .opening_movie_bps
-                .iter()
-                .position(|bps| *bps == self.bps)
+            && peer.movie.release(self.rate)
         {
-            peer.opening_movie_bps.swap_remove(index);
             data.update_roster();
             self.room.publish(&data);
         }
@@ -395,8 +403,7 @@ impl Room {
                 voice_frames: Bucket::default(),
                 video: Bucket::default(),
                 frames: Bucket::default(),
-                movie_bps: None,
-                opening_movie_bps: Vec::new(),
+                movie: MovieBudget::default(),
                 cam: CamGovernor::default(),
                 upload: CamGovernor::default(),
                 uplink_probe: None,
@@ -497,28 +504,44 @@ impl Room {
 
     pub(crate) fn set_peer_movie_bps(&self, id: ParticipantId, bps: Option<u64>) {
         let mut data = self.data();
-        let bps = bps.unwrap_or(data.movie_bps);
         if let Ok(peer) = data.peer_mut(id) {
-            peer.movie_bps = Some(bps);
+            peer.movie.playing = Some(bps.map_or(MovieRate::Original, MovieRate::Transcoded));
             data.update_roster();
             self.publish(&data);
         }
     }
 
-    /// Reserve the assigned tier before its first fragment competes with cameras.
+    /// Reserve the assigned tier or Original range traffic before it competes with cameras.
     pub(crate) fn reserve_movie(&self, id: ParticipantId, bps: Option<u64>) -> MovieReservation {
         let mut data = self.data();
-        let bps = bps.unwrap_or(data.movie_bps);
-        if let Ok(peer) = data.peer_mut(id) {
-            peer.opening_movie_bps.push(bps);
+        let rate = bps.map_or(MovieRate::Original, MovieRate::Transcoded);
+        if let Ok(peer) = data.peer_mut(id)
+            && peer.movie.reserve(rate)
+        {
             data.update_roster();
             self.publish(&data);
         }
         MovieReservation {
             room: self.clone(),
             id,
-            bps,
+            rate,
         }
+    }
+
+    /// Voice and camera allowance for a guest considering a higher movie quality.
+    pub(crate) fn incoming_av_budget_bps(&self) -> u64 {
+        let data = self.data();
+        let Some(id) = data.id() else { return 0 };
+        let others = data
+            .snapshot
+            .participants
+            .iter()
+            .filter(|p| p.id != id && !p.legacy);
+        let voice = qos::voice_budget_bps(others.clone().count());
+        let cameras = others
+            .filter(|p| p.media.cam == CamState::On && data.accepts(id, p.id, MediaKind::Camera))
+            .count() as u64;
+        voice + cameras * u64::from(data.snapshot.state.cam_budget.tier.wire_kbps()) * 1_000
     }
 
     pub(crate) fn enable_camera_budget(&self, id: ParticipantId) {
@@ -738,16 +761,60 @@ impl Room {
     }
 }
 
+impl MovieBudget {
+    // Recompute camera limits on the first/last range only. Parallel reads belong to one movie.
+    fn reserve(&mut self, rate: MovieRate) -> bool {
+        match rate {
+            MovieRate::Original => {
+                self.original_ranges += 1;
+                self.original_ranges == 1
+            }
+            MovieRate::Transcoded(bps) => {
+                self.opening_tiers.push(bps);
+                true
+            }
+        }
+    }
+
+    fn release(&mut self, rate: MovieRate) -> bool {
+        match rate {
+            MovieRate::Original => {
+                self.original_ranges = self.original_ranges.saturating_sub(1);
+                self.original_ranges == 0
+            }
+            MovieRate::Transcoded(bps) => {
+                let Some(index) = self.opening_tiers.iter().position(|rate| *rate == bps) else {
+                    return false;
+                };
+                self.opening_tiers.swap_remove(index);
+                true
+            }
+        }
+    }
+
+    fn bps(&self, original_bps: u64) -> u64 {
+        let playing_tier = match self.playing {
+            Some(MovieRate::Transcoded(bps)) => Some(bps),
+            _ => None,
+        };
+        let transcoded = playing_tier
+            .into_iter()
+            .chain(self.opening_tiers.iter().copied())
+            .max();
+        if self.original_ranges > 0 || self.playing == Some(MovieRate::Original) {
+            original_bps.saturating_add(transcoded.unwrap_or(0))
+        } else {
+            transcoded.unwrap_or(original_bps)
+        }
+    }
+}
+
 impl Peer {
     fn movie_bps(&self, original_bps: u64) -> u64 {
         if self.mode == JoinMode::SyncOnly {
             return 0;
         }
-        self.movie_bps
-            .into_iter()
-            .chain(self.opening_movie_bps.iter().copied())
-            .max()
-            .unwrap_or(original_bps)
+        self.movie.bps(original_bps)
     }
 
     fn movie_is_paced(&self, original_bps: u64) -> bool {
@@ -1224,6 +1291,28 @@ fn guest_message(guest: &GuestRoom, message: Message) -> RtResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_ranges_reserve_one_movie_alongside_the_playing_tier() {
+        let mut budget = MovieBudget {
+            playing: Some(MovieRate::Transcoded(900_000)),
+            ..MovieBudget::default()
+        };
+        let original_bps = 3_000_000;
+        assert!(budget.reserve(MovieRate::Transcoded(900_000)));
+        assert_eq!(budget.bps(original_bps), 900_000);
+        assert!(budget.reserve(MovieRate::Original));
+        assert!(!budget.reserve(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 3_900_000);
+        assert!(!budget.release(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 3_900_000);
+        assert!(budget.release(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 900_000);
+
+        budget.playing = Some(MovieRate::Original);
+        assert!(budget.release(MovieRate::Transcoded(900_000)));
+        assert_eq!(budget.bps(original_bps), original_bps);
+    }
 
     #[test]
     fn lock_reconnect_window_and_ban_are_checked_before_admission() {

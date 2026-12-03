@@ -836,6 +836,47 @@ impl RemoteFile {
         ReadCanceller(Arc::clone(&self.cancelled))
     }
 
+    /// Warm the cache at the decoder's current byte position without advancing it. The file's
+    /// average bitrate converts the requested playback time to a contiguous byte count.
+    /// Call this on a blocking thread after seeking and decoding the landing frame.
+    pub fn buffer_ahead(&mut self, time: Duration, deadline: Instant) -> io::Result<()> {
+        if self.movie_bps == 0 {
+            return Err(io::Error::other("Original bitrate is unknown"));
+        }
+        let bytes = u128::from(self.movie_bps).saturating_mul(time.as_micros()) / 8_000_000;
+        let end = self.pos + bytes.min(u128::from(self.size.saturating_sub(self.pos))) as u64;
+        if end <= self.pos {
+            return Ok(());
+        }
+        let block = BLOCK_SIZE as u64;
+        let first = self.pos / block;
+        let last = (end - 1) / block;
+        let cache_bytes = (last + 1).saturating_mul(block).min(self.size) - first * block;
+        if cache_bytes > self.cache.capacity() as u64 {
+            return Err(io::Error::other("Original warm-up exceeds the range cache"));
+        }
+        for index in first..=last {
+            self.collect_prefetch();
+            if self.cache.get(index).is_some() {
+                continue;
+            }
+            let rx = self
+                .pending
+                .remove(&index)
+                .unwrap_or_else(|| self.fetch(index, false));
+            self.prefetch_until(index, last, false);
+            let bytes = self.wait_until(&rx, deadline)?;
+            self.cache.insert(index, bytes);
+        }
+        self.update_health();
+        if (first..=last).any(|index| !self.cache.contains(index)) {
+            return Err(io::Error::other(
+                "Original warm-up was evicted from the range cache",
+            ));
+        }
+        Ok(())
+    }
+
     fn fetch(&self, index: u64, urgent: bool) -> Fetch {
         let offset = index * BLOCK_SIZE as u64;
         let len = (self.size - offset).min(BLOCK_SIZE as u64) as u32;
@@ -906,15 +947,17 @@ impl RemoteFile {
             return;
         }
         let last = (self.size - 1) / BLOCK_SIZE as u64;
+        self.prefetch_until(index, last, self.movie_urgent());
+    }
+
+    fn prefetch_until(&mut self, index: u64, last: u64, urgent: bool) {
         for next in index + 1..=(index + self.readahead as u64).min(last) {
             if self.pending.len() >= self.readahead {
                 break;
             }
             if !self.pending.contains_key(&next) && !self.cache.contains(next) {
-                self.pending.insert(
-                    next,
-                    self.fetch(next, next == index + 1 && self.movie_urgent()),
-                );
+                self.pending
+                    .insert(next, self.fetch(next, next == index + 1 && urgent));
             }
         }
     }
@@ -925,12 +968,16 @@ impl RemoteFile {
 
     /// Wait for a block, polling so cancellation takes effect promptly.
     fn wait(&self, rx: &Fetch) -> io::Result<Bytes> {
-        let deadline = Instant::now() + self.read_timeout;
+        self.wait_until(rx, Instant::now() + self.read_timeout)
+    }
+
+    fn wait_until(&self, rx: &Fetch, deadline: Instant) -> io::Result<Bytes> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 return Err(Self::aborted());
             }
-            match rx.recv_timeout(CANCEL_POLL) {
+            let poll = CANCEL_POLL.min(deadline.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(poll) {
                 Ok(result) => return result,
                 Err(blocking::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
                 Err(blocking::RecvTimeoutError::Timeout) => {
@@ -956,7 +1003,7 @@ impl RemoteFile {
         while index < first + HEALTH_SCAN_BLOCKS && self.cache.contains(index) {
             index += 1;
         }
-        let end = (index * BLOCK_SIZE as u64).min(self.size);
+        let end = index.saturating_mul(BLOCK_SIZE as u64).min(self.size);
         self.stats
             .buffered_ahead
             .store(end.saturating_sub(self.pos), Ordering::Relaxed);

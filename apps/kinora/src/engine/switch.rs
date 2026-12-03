@@ -2,16 +2,24 @@
 //!
 //! A guest starts on the host's original file (seekable range streaming). When the quality ladder
 //! picks another tier the app hands the engine the new byte source and the movie time at which it
-//! starts. The worker opens it in a second sandboxed decoder in the background, and only once its
-//! first frame is ready does it take over: the old decoder keeps playing (video and audio) up to
-//! that boundary, then the new one continues from the same movie time with the clock untouched.
+//! starts. The worker opens it in a second sandboxed decoder in the background. For an upgrade to
+//! Original, it also warms the range cache at the decoder's seek position. The old decoder keeps
+//! playing up to the boundary, then the new one continues with the clock untouched.
 //! A switch caused by a host seek or track change (`jump`) moves the clock instead.
 
 use std::io::Read;
+#[cfg(feature = "ffmpeg")]
+use std::io::{self, Seek, SeekFrom};
+#[cfg(feature = "ffmpeg")]
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kinora_core::{Event, Micros, PlaybackState};
 use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineConfig};
+#[cfg(feature = "ffmpeg")]
+use kinora_together::rt::movie::ORIGINAL_PREROLL_BUFFER;
+use kinora_together::rt::movie::{ORIGINAL_CUT_MARGIN_US, ORIGINAL_PREROLL_TIMEOUT};
+use kinora_together::{ReadCanceller, RemoteFile};
 
 use super::{AudioFeed, Worker};
 
@@ -25,10 +33,11 @@ pub enum SwitchSource {
     /// A transcoded tier: sequential fragmented MP4 starting at the switch boundary.
     Live(Box<dyn Read + Send>),
     /// The original file again: a fresh seekable reader, positioned by the engine.
-    Reader {
-        reader: Box<dyn kinora_media::ReadSeek + Send>,
-        size: u64,
-        name: Option<String>,
+    Original {
+        file: Box<RemoteFile>,
+        name: String,
+        /// An optional upgrade from a tier that can keep playing if warm-up fails.
+        upgrade: bool,
     },
 }
 
@@ -36,7 +45,7 @@ impl std::fmt::Debug for SwitchSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Live(_) => "SwitchSource::Live",
-            Self::Reader { .. } => "SwitchSource::Reader",
+            Self::Original { .. } => "SwitchSource::Original",
         })
     }
 }
@@ -74,10 +83,40 @@ pub(super) struct PendingSwitch {
     pub start_us: Micros,
     pub jump: bool,
     pub live: bool,
+    upgrade: Option<OriginalUpgrade>,
     pub interrupt: InterruptHandle,
     pub ready: Option<Pipeline>,
     /// Movie time after which old audio is dropped and new audio plays (set once ready).
     pub cut: Option<Micros>,
+}
+
+struct OriginalUpgrade {
+    deadline: Instant,
+    cancel: ReadCanceller,
+}
+
+/// Gives the pre-roll thread access to the same cache and byte cursor as the sandbox reader.
+#[cfg(feature = "ffmpeg")]
+struct OriginalReader(Arc<Mutex<Box<RemoteFile>>>);
+
+#[cfg(feature = "ffmpeg")]
+impl Read for OriginalReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read(buf)
+    }
+}
+
+#[cfg(feature = "ffmpeg")]
+impl Seek for OriginalReader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .seek(from)
+    }
 }
 
 /// Open and pre-roll the replacement decoder (runs on its own thread).
@@ -87,20 +126,33 @@ pub(super) fn prepare(
     start_us: Micros,
     target: AudioTarget,
     interrupt: InterruptHandle,
+    upgrade_deadline: Option<Instant>,
 ) -> Result<Pipeline, String> {
     use kinora_media::remote::SandboxedSource;
     if !kinora_media::remote::enabled() {
         return Err("Quality switching needs the sandboxed decoder.".into());
     }
-    let (source, seek) = match source {
-        SwitchSource::Live(reader) => (
-            SandboxedSource::open_live_reader(reader, start_us, interrupt.clone()),
-            false,
-        ),
-        SwitchSource::Reader { reader, size, name } => (
-            SandboxedSource::open_reader(reader, name.as_deref(), Some(size), interrupt.clone()),
-            true,
-        ),
+    let mut warm = None;
+    let seek = matches!(source, SwitchSource::Original { .. });
+    let source = match source {
+        SwitchSource::Live(reader) => {
+            SandboxedSource::open_live_reader(reader, start_us, interrupt.clone())
+        }
+        SwitchSource::Original {
+            file,
+            name,
+            upgrade,
+        } => {
+            let size = file.len();
+            let reader: Box<dyn kinora_media::ReadSeek + Send> = if upgrade {
+                let file = Arc::new(Mutex::new(file));
+                warm = Some(Arc::clone(&file));
+                Box::new(OriginalReader(file))
+            } else {
+                file
+            };
+            SandboxedSource::open_reader(reader, Some(&name), Some(size), interrupt.clone())
+        }
     };
     let source = source.map_err(|error| error.to_string())?;
     // A fragment holds a GOP of video and then its audio (or the reverse), so the demuxer
@@ -119,12 +171,31 @@ pub(super) fn prepare(
         pipeline.seek(start_us, true);
     }
     let video = pipeline.has_video();
-    let deadline = Instant::now() + PREROLL;
+    let deadline = upgrade_deadline.unwrap_or_else(|| Instant::now() + PREROLL);
     loop {
         if interrupt.is_interrupted() {
             return Err("Switch cancelled".into());
         }
-        let ready = if video {
+        if Instant::now() >= deadline {
+            return Err("The new stream did not start in time.".into());
+        }
+        let ready = if let Some(file) = &warm {
+            // The seek flushed the queues. An item sent concurrently with the flush can
+            // carry the old serial, so require at least two items on each selected track.
+            let video_ready = !video || pipeline.video_rx().len() >= 2;
+            let audio_ready = !pipeline.has_audio() || pipeline.audio_rx().len() >= 2;
+            if video_ready
+                && audio_ready
+                && let Ok(mut file) = file.try_lock()
+            {
+                file.buffer_ahead(ORIGINAL_PREROLL_BUFFER, deadline)
+                    .map_err(|error| error.to_string())?;
+                check_preroll(&pipeline)?;
+                true
+            } else {
+                false
+            }
+        } else if video {
             !pipeline.video_rx().is_empty()
         } else {
             !pipeline.audio_rx().is_empty()
@@ -132,16 +203,19 @@ pub(super) fn prepare(
         if ready {
             return Ok(pipeline);
         }
-        for event in pipeline.events().try_iter() {
-            if let kinora_media::PipelineEvent::Error(error) = event {
-                return Err(error);
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err("The new stream did not start in time.".into());
-        }
+        check_preroll(&pipeline)?;
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[cfg(feature = "ffmpeg")]
+fn check_preroll(pipeline: &Pipeline) -> Result<(), String> {
+    for event in pipeline.events().try_iter() {
+        if let kinora_media::PipelineEvent::Error(error) = event {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "ffmpeg"))]
@@ -150,6 +224,7 @@ pub(super) fn prepare(
     _start_us: Micros,
     _target: AudioTarget,
     _interrupt: InterruptHandle,
+    _upgrade_deadline: Option<Instant>,
 ) -> Result<Pipeline, String> {
     Err("Quality switching needs the FFmpeg decoder.".into())
 }
@@ -177,13 +252,25 @@ impl Worker {
                 channels: audio.output.channels(),
             });
         let live = matches!(source, SwitchSource::Live(_));
+        let upgrade = match &source {
+            SwitchSource::Original {
+                file,
+                upgrade: true,
+                ..
+            } => Some(OriginalUpgrade {
+                deadline: Instant::now() + ORIGINAL_PREROLL_TIMEOUT,
+                cancel: file.canceller(),
+            }),
+            _ => None,
+        };
+        let upgrade_deadline = upgrade.as_ref().map(|upgrade| upgrade.deadline);
         let interrupt = InterruptHandle::new();
         let (results, wake) = (self.prep_tx.clone(), self.wake.clone());
         let thread_interrupt = interrupt.clone();
         let spawned = std::thread::Builder::new()
             .name("kinora-switch".into())
             .spawn(move || {
-                let result = prepare(source, start_us, target, thread_interrupt);
+                let result = prepare(source, start_us, target, thread_interrupt, upgrade_deadline);
                 let _ = results.send(Prepared { id, result });
                 let _ = wake.try_send(());
             });
@@ -196,6 +283,7 @@ impl Worker {
             start_us,
             jump,
             live,
+            upgrade,
             interrupt,
             ready: None,
             cut: None,
@@ -221,6 +309,9 @@ impl Worker {
     /// Drop the pending switch. `failure` reports it to the app.
     pub(super) fn drop_switch(&mut self, failure: Option<&str>) {
         if let Some(sw) = self.switch.take() {
+            if let Some(upgrade) = sw.upgrade {
+                upgrade.cancel.cancel();
+            }
             sw.interrupt.interrupt();
             if let Some(audio) = self.session.as_mut().and_then(|s| s.audio.as_mut()) {
                 audio.cancel_handover();
@@ -238,14 +329,25 @@ impl Worker {
 
     /// Take the replacement over when its boundary is reached.
     pub(super) fn drive_switch(&mut self) {
-        let Some(sw) = self.switch.as_mut().filter(|sw| sw.ready.is_some()) else {
-            return;
-        };
-        let Some(s) = self.session.as_mut() else {
+        let Some(sw) = self.switch.as_mut() else {
             return;
         };
         let now = self.clock.now();
-        let cut = *sw.cut.get_or_insert(if sw.jump {
+        if sw.cut.is_none()
+            && let Some(upgrade) = &sw.upgrade
+            && (Instant::now() >= upgrade.deadline
+                || now.saturating_add(ORIGINAL_CUT_MARGIN_US) >= sw.start_us)
+        {
+            self.drop_switch(Some("Original quality was not ready for the handover."));
+            return;
+        }
+        if sw.ready.is_none() {
+            return;
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let cut = *sw.cut.get_or_insert(if sw.jump || sw.upgrade.is_some() {
             sw.start_us
         } else {
             // A late switch skips the content the clock has already passed.
@@ -259,7 +361,10 @@ impl Worker {
         let due = sw.jump
             || now.saturating_add(s.frame_period) >= cut
             // The old decoder has nothing more to show: do not wait for a clock that is not coming.
-            || (s.video_eof && s.early_frame.is_none() && s.pipeline.video_rx().is_empty());
+            || (sw.upgrade.is_none()
+                && s.video_eof
+                && s.early_frame.is_none()
+                && s.pipeline.video_rx().is_empty());
         if due {
             self.handover();
         }

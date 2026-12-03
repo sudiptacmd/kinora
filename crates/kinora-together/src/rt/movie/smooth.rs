@@ -34,7 +34,10 @@ use kinora_media::rt::CameraEngineImpl;
 use kinora_voice::testing::SimOutput;
 use kinora_voice::{FakeMicBackend, FakeSignal, RtVoiceEngine, VoiceConfig};
 
-use super::{GuestMovie, Ladder, LiveProgress, MovieSwitch, PendingMovie, Sighting, StartPlan};
+use super::{
+    GuestMovie, Ladder, LiveProgress, MovieSwitch, ORIGINAL_CUT_MARGIN_US, ORIGINAL_PREROLL_BUFFER,
+    ORIGINAL_PREROLL_TIMEOUT, PendingMovie, Sighting, StartPlan,
+};
 use crate::{GuestOptions, GuestSession, HostSession, NetworkMode, local_time_us};
 
 const TICK: Duration = Duration::from_millis(400);
@@ -134,14 +137,27 @@ fn drain(mut reader: super::LiveMovieReader, start_us: Micros) -> Source {
 
 /// Play the original through a real range reader: read what the playhead needs, as the demuxer
 /// does, and no more than a fraction of a second ahead of it.
-fn play_original(mut file: crate::RemoteFile, geometry: File, playhead: Arc<AtomicI64>) -> Source {
+fn play_original(
+    mut file: crate::RemoteFile,
+    geometry: File,
+    playhead: Arc<AtomicI64>,
+    warm: Option<(Micros, Instant)>,
+) -> Source {
     let stop = Arc::new(AtomicBool::new(false));
     let pos = Arc::new(AtomicU64::new(0));
     let cancel = file.canceller();
     let (flag, done) = (Arc::clone(&stop), Arc::clone(&pos));
     std::thread::spawn(move || {
-        let head = geometry.bytes_at(playhead.load(Ordering::Relaxed) as f64);
+        let start = warm.map_or_else(|| playhead.load(Ordering::Relaxed), |(start, _)| start);
+        let head = geometry.bytes_at(start as f64);
         if file.seek(SeekFrom::Start(head)).is_err() {
+            return;
+        }
+        if let Some((_, deadline)) = warm
+            && file
+                .buffer_ahead(ORIGINAL_PREROLL_BUFFER, deadline)
+                .is_err()
+        {
             return;
         }
         done.store(head, Ordering::Relaxed);
@@ -228,9 +244,16 @@ struct Run {
     playhead: Arc<AtomicI64>,
     stalled_since: Option<Instant>,
     switching: Option<tokio::task::JoinHandle<crate::Result<PendingMovie>>>,
-    staged: Option<PendingMovie>,
+    staged: Option<Staged>,
     started: Option<Instant>,
     ticks: u32,
+}
+
+struct Staged {
+    pending: PendingMovie,
+    original: Option<Source>,
+    /// Cleared once the Original cache is warm and can meet the requested boundary.
+    deadline: Option<Instant>,
 }
 
 impl Run {
@@ -280,19 +303,46 @@ impl Run {
 
     /// The old source plays on until the boundary the new one starts at, or until it has nothing.
     fn handover(&mut self) {
-        let Some(pending) = &self.staged else { return };
+        let head = self.head();
+        let Some(staged) = &mut self.staged else {
+            return;
+        };
+        let pending = &staged.pending;
+        let original_upgrade = pending.request().original_upgrade;
         let start = pending.start.start_us as f64;
+        if let Some(deadline) = staged.deadline {
+            if Instant::now() >= deadline || head + ORIGINAL_CUT_MARGIN_US as f64 >= start {
+                self.movie.reject(pending.request());
+                self.staged = None;
+                return;
+            }
+            if let Some(Source {
+                kind: Kind::Original { pos, .. },
+                ..
+            }) = &staged.original
+                && pos.load(Ordering::Relaxed) >= self.file.bytes_at(start)
+            {
+                staged.deadline = None;
+            } else {
+                return;
+            }
+        }
         let old_dry = self.source.as_ref().is_none_or(|old| !self.covered(old));
-        if self.head() + 50_000.0 < start && !old_dry {
+        if head + 50_000.0 < start && (original_upgrade || !old_dry) {
             return;
         }
-        let mut pending = self.staged.take().expect("staged");
+        let Staged {
+            mut pending,
+            original,
+            ..
+        } = self.staged.take().expect("staged");
         if self.movie.commit(&pending).unwrap_or(false) {
             let tier = pending.start.tier;
-            let mut next = match pending.reader.take() {
-                Some(reader) => drain(reader, pending.start.start_us),
-                None => match self.guest.fresh_original() {
-                    Some(file) => play_original(file, self.file, Arc::clone(&self.playhead)),
+            let mut next = match (pending.reader.take(), original) {
+                (Some(reader), _) => drain(reader, pending.start.start_us),
+                (None, Some(original)) => original,
+                (None, None) => match self.guest.fresh_original() {
+                    Some(file) => play_original(file, self.file, Arc::clone(&self.playhead), None),
                     None => return,
                 },
             };
@@ -337,7 +387,8 @@ impl Run {
         }
         let switching = self.switching.is_some() || self.staged.is_some();
         if let Kind::Tier { progress, .. } = &source.kind {
-            progress.set_hold(switching);
+            let warming_original = state.as_ref().and_then(|s| s.pending) == Some(Tier::Original);
+            progress.set_hold(switching && !warming_original);
         }
         self.movie
             .hold_original(switching && matches!(source.kind, Kind::Original { .. }));
@@ -352,7 +403,23 @@ impl Run {
                 self.since()
             );
             if let Ok(Ok(pending)) = done {
-                self.staged = Some(pending);
+                let deadline = pending
+                    .request()
+                    .original_upgrade
+                    .then(|| now + ORIGINAL_PREROLL_TIMEOUT);
+                let original = deadline.map(|deadline| {
+                    play_original(
+                        self.guest.fresh_original().expect("original reader"),
+                        self.file,
+                        Arc::clone(&self.playhead),
+                        Some((pending.start.start_us, deadline)),
+                    )
+                });
+                self.staged = Some(Staged {
+                    pending,
+                    original,
+                    deadline,
+                });
             }
         }
         if reading.quiet || self.switching.is_some() || self.staged.is_some() {
@@ -540,6 +607,7 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
                 guest.fresh_original().expect("original reader"),
                 file,
                 Arc::clone(&playhead),
+                None,
             );
             let request = movie
                 .update_with_goodput(head, None, 50_000_000)
@@ -638,8 +706,8 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
             run.sample(now).await;
         }
     }
+    run.finish_stall(Instant::now());
     if let Some(camera) = camera {
-        run.finish_stall(Instant::now());
         camera.abort();
         run.report.voice_down = guest_room.test_voice();
         run.report.voice_up = host_room.test_voice();
@@ -848,8 +916,48 @@ async fn voice_stays_continuous_both_ways_while_the_movie_switches_tiers() {
     );
     assert!(report.switches() >= 2, "{:?}", report.tiers);
     assert!(
+        report.longest_after(report.tiers[1].0) <= 500,
+        "stalls {:?}",
+        report.stalls
+    );
+    assert!(
         report.voice_gap_up_ms > 0,
         "the guest's voice never arrived"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stepping_up_to_original_is_seamless() {
+    let Some((_clip, host, guest, _voice)) = rig(LENGTH, "step-up-original").await else {
+        eprintln!("ffmpeg CLI cannot make a fixture: skipping");
+        return;
+    };
+    let report = play(
+        &host,
+        guest,
+        Scenario {
+            secs: 42.0,
+            rates: &[(0.0, 4_000_000), (10.0, 14_000_000)],
+            choice: Some(Tier::P480),
+            auto_at: Some(10.0),
+            guest_talks: false,
+            host_camera: true,
+        },
+    )
+    .await;
+    assert_eq!(report.tiers[0].1, Tier::P480);
+    let (index, &(landed, _)) = report
+        .tiers
+        .iter()
+        .enumerate()
+        .find(|(_, (_, tier))| *tier == Tier::Original)
+        .expect("the recovered link must switch to Original");
+    assert!((10.0..32.0).contains(&landed), "landed at {landed:.1} s");
+    assert_eq!(index + 1, report.tiers.len(), "{:?}", report.tiers);
+    assert!(
+        report.longest_after(10.0) <= 500,
+        "stalls {:?}",
+        report.stalls
     );
 }
 

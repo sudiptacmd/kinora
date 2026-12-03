@@ -8,6 +8,7 @@ use kinora_core::rt::consts::{
 };
 
 use super::MovieCatalog;
+use crate::rt::qos;
 
 const LOW: Duration = Duration::from_secs(ABR_LOW_BUFFER_SECS as u64);
 const DOWN: Duration = Duration::from_secs(ABR_DOWN_AFTER_SECS as u64);
@@ -26,6 +27,9 @@ const STARVED: Duration = Duration::from_millis(1_500);
 const RAMP_UP_AFTER: Duration = Duration::from_secs(4);
 const RAMP_BUFFER: Duration = Duration::from_secs(6);
 const ORIGINAL_GOODPUT_FRACTION: f64 = 0.85;
+/// Switching back has to fund range warm-up while the current tier is still playing.
+const ORIGINAL_UP_FRACTION: f64 = 0.70;
+const ORIGINAL_UP_AFTER: Duration = Duration::from_secs(6);
 const DOWN_REASON: &str = "Lower quality to keep playing smoothly";
 
 /// One quality-chip menu item. Unknown source dimensions hide transcode options.
@@ -61,6 +65,7 @@ pub struct AutoQuality {
     choice: Option<Tier>,
     low: Duration,
     healthy: Duration,
+    original_healthy: Duration,
     reason: Option<&'static str>,
     restarting: bool,
     accepted_request: Option<Tier>,
@@ -83,6 +88,18 @@ impl AutoQuality {
         source_bps: u64,
         sample: Option<(Duration, Duration)>,
     ) -> Option<Tier> {
+        self.observe_with_budget(catalog, choice, cap, goodput_bps, (source_bps, 0), sample)
+    }
+
+    pub(super) fn observe_with_budget(
+        &mut self,
+        catalog: &MovieCatalog,
+        choice: Tier,
+        cap: Tier,
+        goodput_bps: u64,
+        (source_bps, av_bps): (u64, u64),
+        sample: Option<(Duration, Duration)>,
+    ) -> Option<Tier> {
         let seconds = sample.map_or(0.0, |(elapsed, _)| elapsed.as_secs_f64());
         self.peak_bps = (self.peak_bps * (1.0 - 0.1 * seconds)).max(goodput_bps as f64);
         // The estimate right after a collapse still holds some of the good times, so what it
@@ -98,8 +115,7 @@ impl AutoQuality {
             self.reason = None;
         }
         let fits = |tier: Tier, margin: f64| {
-            // The original has no encoder in the way and no headroom to trade: it is used
-            // whenever the link clearly exceeds the file's own bitrate.
+            // Once Original is playing, judge it by the link needed to sustain it.
             let (bps, fraction) = if tier == Tier::Original {
                 (
                     (source_bps > 0).then_some(source_bps),
@@ -110,11 +126,11 @@ impl AutoQuality {
             };
             bps.is_some_and(|bps| (bps as f64) < goodput_bps as f64 * fraction)
         };
-        let best = || {
+        let best = |include_original: bool| {
             available
                 .iter()
                 .copied()
-                .find(|&tier| fits(tier, 1.0))
+                .find(|&tier| (include_original || tier != Tier::Original) && fits(tier, 1.0))
                 .unwrap_or_else(|| *available.last().expect("quality ladder"))
         };
         if self.pending.is_some() {
@@ -135,13 +151,21 @@ impl AutoQuality {
             // since stopped being able to carry it.
             current
                 .filter(|tier| available.contains(tier))
-                .map_or_else(best, |tier| tier.min(best()))
+                .map_or_else(|| best(true), |tier| tier.min(best(true)))
         } else if let Some(index) =
             current.and_then(|tier| available.iter().position(|&t| t == tier))
         {
             let (elapsed, buffer) = sample?;
-            let fit = best();
             let current_tier = available[index];
+            let original_room = source_bps > 0
+                && (qos::movie_wire_bps(source_bps).saturating_add(av_bps) as f64)
+                    < goodput_bps as f64 * ORIGINAL_UP_FRACTION;
+            self.original_healthy = if original_room && buffer >= RAMP_BUFFER {
+                self.original_healthy.saturating_add(elapsed)
+            } else {
+                Duration::ZERO
+            };
+            let fit = best(current_tier == Tier::Original || original_room);
             if fit < current_tier {
                 // The link cannot carry what is playing. How long it may wait depends on how
                 // much is buffered; the target is the tier that fits, however far down.
@@ -202,16 +226,19 @@ impl AutoQuality {
                 // Going up needs clear room, or a link that only just carries the higher tier
                 // makes the ladder flap.
                 let up_target = if self.ramp { fit } else { available[index - 1] };
-                if !fits(up_target, 0.8) {
+                let ready = if up_target == Tier::Original {
+                    self.original_healthy >= ORIGINAL_UP_AFTER
+                } else {
+                    fits(up_target, 0.8)
+                };
+                if !ready {
                     return None;
                 }
-                // Upgrades after the first minutes go one tier at a time.
-                let up = if self.ramp { fit } else { available[index - 1] };
                 self.reason = Some("Connection is ready for higher quality");
-                up
+                up_target
             }
         } else {
-            best()
+            best(true)
         };
         if !self.restarting
             && (Some(target) == current
@@ -224,6 +251,7 @@ impl AutoQuality {
         self.pending = Some(target);
         self.low = Duration::ZERO;
         self.healthy = Duration::ZERO;
+        self.original_healthy = Duration::ZERO;
         Some(target)
     }
 
@@ -259,6 +287,7 @@ impl AutoQuality {
         self.pending = None;
         self.low = Duration::ZERO;
         self.healthy = Duration::ZERO;
+        self.original_healthy = Duration::ZERO;
     }
 
     /// Stable state on which the UI chip and toast can be based.
@@ -408,9 +437,9 @@ mod tests {
             Some(Tier::P720)
         );
         abr.commit(Tier::P720);
-        assert_eq!(sample(&mut abr, Tier::Original, 10_000_000, 19, 4), None);
+        assert_eq!(sample(&mut abr, Tier::Original, 10_000_000, 19, 7), None);
         assert_eq!(
-            sample(&mut abr, Tier::Original, 10_000_000, 1, 4),
+            sample(&mut abr, Tier::Original, 10_000_000, 1, 7),
             Some(Tier::Original)
         );
     }
@@ -546,13 +575,13 @@ mod tests {
             Some(Tier::P360)
         );
         abr.commit(Tier::P360);
-        // Four healthy seconds with a few seconds of buffer, then straight to the best tier.
+        // Original needs six healthy seconds with a few seconds of buffer.
         assert_eq!(
             sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 2_000, 7),
             None
         );
         assert_eq!(
-            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 2_000, 7),
+            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 4_000, 7),
             Some(Tier::Original)
         );
         abr.commit(Tier::Original);
@@ -563,9 +592,36 @@ mod tests {
         );
         abr.commit(Tier::P360);
         assert_eq!(
-            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 4_000, 8),
+            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 6_000, 8),
             Some(Tier::Original)
         );
+    }
+
+    #[test]
+    fn original_upgrade_needs_sustained_headroom_after_the_av_budget() {
+        let catalog = catalog();
+        let mut abr = AutoQuality::default();
+        abr.commit(Tier::P720);
+        let av = qos::voice_budget_bps(1)
+            + u64::from(kinora_core::rt::CamTier::Standard.wire_kbps()) * 1_000;
+        let sample = |abr: &mut AutoQuality, bps, secs| {
+            abr.observe_with_budget(
+                &catalog,
+                Tier::Auto,
+                Tier::Original,
+                bps,
+                (5_000_000, av),
+                Some((Duration::from_secs(secs), Duration::from_secs(7))),
+            )
+        };
+        assert_eq!(sample(&mut abr, 8_000_000, 20), None);
+        assert_eq!(sample(&mut abr, 9_000_000, 5), None);
+        assert_eq!(sample(&mut abr, 8_000_000, 1), None);
+        assert_eq!(sample(&mut abr, 9_000_000, 5), None);
+        assert_eq!(sample(&mut abr, 9_000_000, 1), Some(Tier::Original));
+        abr.reject();
+        assert_eq!(abr.current(), Some(Tier::P720));
+        assert_eq!(sample(&mut abr, 9_000_000, 1), None);
     }
 
     #[test]

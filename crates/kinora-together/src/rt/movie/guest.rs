@@ -40,6 +40,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(2_500);
 /// The probe must show at least this much (and a margin over the file's bitrate) to open the
 /// original file straight away.
 const FAST_LINK_BPS: u64 = 6_000_000;
+/// Leave time for the container seek, decoded warm-up, and several seconds of range data.
+const ORIGINAL_LEAD_US: Micros = 5_000_000;
 
 /// A request to prepare a new decoder without disturbing the currently playing source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,8 @@ pub struct MovieSwitch {
     pub epoch: u64,
     /// Requested boundary in movie microseconds.
     pub start_us: Micros,
+    /// A same-timeline upgrade from a live tier, which can be abandoned safely.
+    pub original_upgrade: bool,
     token: u64,
 }
 
@@ -232,6 +236,15 @@ impl GuestMovie {
         Some(state)
     }
 
+    /// Whether this request is still wanted and permitted while the replacement warms up.
+    pub fn is_pending(&self, request: MovieSwitch) -> bool {
+        let playback = self.0.playback.lock().expect("movie playback");
+        playback.request == Some(request)
+            && self.0.catalog.borrow().as_ref().is_some_and(|catalog| {
+                super::abr::available(catalog, self.quality().cap).contains(&request.tier)
+            })
+    }
+
     /// Propose a switch, using the same goodput sample as the connection quality report.
     /// `sample` is the elapsed advancing-playback time and the playable buffer at the sample.
     pub fn update(
@@ -257,18 +270,27 @@ impl GuestMovie {
         let ViewerQuality { choice, cap } = self.quality();
         let choice = playback.choice.unwrap_or(choice);
         let current = playback.abr.current();
-        let target =
-            playback
-                .abr
-                .observe(catalog, choice, cap, goodput_bps, self.0.source_bps, sample);
+        let target = playback.abr.observe_with_budget(
+            catalog,
+            choice,
+            cap,
+            goodput_bps,
+            (self.0.source_bps, self.0.room.incoming_av_budget_bps()),
+            sample,
+        );
         if playback.abr.pending().is_none() {
             playback.request = None;
         }
         let target = target?;
+        let original_upgrade = target == Tier::Original
+            && current.is_some_and(Tier::is_transcoded)
+            && playback.epoch == catalog.epoch
+            && !catalog.failed;
         // Going down because the link cannot carry the current tier: the replacement needs a few
         // fragments in hand before it takes over, and the old tier's buffer is what pays for the
         // wait. Otherwise leave just enough to transfer and pre-roll.
         let lead_us = match (sample, current) {
+            _ if original_upgrade => ORIGINAL_LEAD_US,
             (Some((_, buffer)), Some(current)) if target < current => {
                 // The replacement takes as long as the last ones did (the host starts its
                 // encoder, a fragment crosses the link). A boundary that has passed by the time
@@ -288,13 +310,15 @@ impl GuestMovie {
             _ => 1_500_000,
         };
         let start_us = Self::boundary(&playback, catalog, current, playhead_us, lead_us);
-        // A boundary at the end of the movie has nothing to serve (the host answers with the end
-        // of the stream): finish on the tier that is playing.
+        // Finish on the playing tier if there is too little movie left at the boundary.
         if self.0.source_bps > 0
             && current.is_some()
-            && target != Tier::Original
-            && start_us.saturating_add(MOVIE_GOP_US)
-                >= (self.0.size as f64 * 8.0 / self.0.source_bps as f64 * 1e6) as Micros
+            && (target.is_transcoded() || original_upgrade)
+            && start_us.saturating_add(if original_upgrade {
+                super::ORIGINAL_PREROLL_BUFFER.as_micros() as Micros
+            } else {
+                MOVIE_GOP_US
+            }) >= (self.0.size as f64 * 8.0 / self.0.source_bps as f64 * 1e6) as Micros
         {
             playback.abr.reject();
             return None;
@@ -303,6 +327,7 @@ impl GuestMovie {
             tier: target,
             epoch: catalog.epoch,
             start_us,
+            original_upgrade,
             token: self.0.token.fetch_add(1, Ordering::Relaxed),
         };
         playback.request = Some(request);
@@ -357,7 +382,7 @@ impl GuestMovie {
     }
 
     async fn prepare_inner(&self, request: MovieSwitch, urgent: bool) -> Result<PendingMovie> {
-        if self.0.playback.lock().expect("movie playback").request != Some(request) {
+        if !self.is_pending(request) {
             return Err(Error::Movie(MovieEnd::Restarted));
         }
         if request.tier == Tier::Original {
@@ -615,6 +640,7 @@ impl GuestMovie {
                 tier: target,
                 epoch: catalog.epoch,
                 start_us,
+                original_upgrade: false,
                 token: self.0.token.fetch_add(1, Ordering::Relaxed),
             };
             playback.request = Some(request);

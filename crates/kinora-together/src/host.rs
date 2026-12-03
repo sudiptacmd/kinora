@@ -882,10 +882,9 @@ async fn serve_stream(
         let _ = send.reset(1u8.into());
         return Ok(());
     }
-    // Small join probes are already urgent and finish before deciding on a movie tier.
+    // Range reads have their own movie reservation, including while a tier is still playing.
     let _budget = movie
         .as_ref()
-        .filter(|_| u64::from(range.len) > crate::rt::movie::PROBE_BYTES)
         .map(|peer| peer.room.reserve_movie(peer.id, None));
     let _ = send.set_priority(qos::range_priority(urgent).value());
     let ready = {

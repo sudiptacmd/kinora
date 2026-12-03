@@ -55,6 +55,15 @@ const VOICE_RESERVE_BPS: u64 = 48_000;
 /// Share of the measured goodput the budget plans with: the rest absorbs overhead and swings.
 const BUDGET_SHARE_PERCENT: u64 = 90;
 
+pub(crate) fn voice_budget_bps(streams: usize) -> u64 {
+    VOICE_RESERVE_BPS * streams as u64
+}
+
+pub(crate) fn movie_wire_bps(payload_bps: u64) -> u64 {
+    // Allow for transport overhead and variation between fragments at the same tier.
+    payload_bps.saturating_mul(110) / 100
+}
+
 /// Camera tiers that fit after reserving voice and the movie, including wire overhead.
 pub(crate) fn video_tier(
     stats: LinkStats,
@@ -69,8 +78,7 @@ pub(crate) fn video_tier(
         return None;
     }
     let capacity = stats.goodput_bps / 100 * BUDGET_SHARE_PERCENT;
-    // Allow for transport overhead and variation between fragments at the same tier.
-    let reserved = movie_bps.saturating_mul(110) / 100 + VOICE_RESERVE_BPS * voice_streams as u64;
+    let reserved = movie_wire_bps(movie_bps) + voice_budget_bps(voice_streams);
     let per_camera = capacity.saturating_sub(reserved) / cameras.max(1) as u64;
     let tier = CamTier::ALL
         .into_iter()
