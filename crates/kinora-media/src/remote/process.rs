@@ -43,6 +43,13 @@ mod unix {
         pub fn id(&self) -> u32 {
             self.0.id()
         }
+
+        /// Wait for the child and report the signal that ended it (policy tests).
+        #[cfg(debug_assertions)]
+        pub fn wait_signal(&mut self) -> Option<i32> {
+            use std::os::unix::process::ExitStatusExt;
+            self.0.wait().ok().and_then(|status| status.signal())
+        }
     }
 
     impl Drop for Decoder {

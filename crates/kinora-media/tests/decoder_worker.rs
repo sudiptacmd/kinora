@@ -233,7 +233,7 @@ fn play_and_seek(path: &Path) {
 fn enforce_policy() {
     use std::os::unix::process::ExitStatusExt;
 
-    for operation in ["socket", "open", "landlock"] {
+    for operation in ["socket", "open", "landlock", "camera-memory"] {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--decoderd-policy-test",
@@ -242,7 +242,7 @@ fn enforce_policy() {
             ])
             .status()
             .unwrap();
-        if operation == "landlock" {
+        if operation == "landlock" || operation == "camera-memory" {
             assert!(
                 status.success(),
                 "Landlock allowed opening an unrelated file: {status}"

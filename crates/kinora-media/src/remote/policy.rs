@@ -14,7 +14,12 @@ mod linux {
         SeccompRule,
     };
 
-    pub fn prepare(parent: u32) -> io::Result<()> {
+    /// Address-space limit of the general decoder worker.
+    pub const DECODER_ADDRESS_SPACE: u64 = 6 * 1024 * 1024 * 1024;
+    /// Address-space limit of the real-time camera worker (up to 8 small VP8/VP9 streams).
+    pub const CAMERA_ADDRESS_SPACE: u64 = 2 * 1024 * 1024 * 1024;
+
+    pub fn prepare(parent: u32, address_space: u64) -> io::Result<()> {
         // SAFETY: these prctl operations take integer arguments; getppid takes none.
         unsafe {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
@@ -34,10 +39,7 @@ mod linux {
             return Err(io::Error::last_os_error());
         }
 
-        for (resource, max) in [
-            (libc::RLIMIT_CORE, 0),
-            (libc::RLIMIT_AS, 6 * 1024 * 1024 * 1024),
-        ] {
+        for (resource, max) in [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_AS, address_space)] {
             // SAFETY: both resource constants are valid and the limit is a live, initialized value.
             if unsafe {
                 libc::setrlimit(
@@ -320,6 +322,15 @@ mod linux {
     #[cfg(debug_assertions)]
     pub fn probe(probe: &std::ffi::OsStr) -> io::Result<()> {
         let probe = probe.to_str().ok_or_else(super::super::wire::invalid)?;
+        if probe == "camera-memory" {
+            // The camera worker's cap must refuse a larger allocation than it allows.
+            super::prepare_camera(std::os::unix::process::parent_id())?;
+            let mut hog = Vec::<u8>::new();
+            return match hog.try_reserve_exact(CAMERA_ADDRESS_SPACE as usize) {
+                Err(_) => Ok(()),
+                Ok(()) => Err(io::Error::other("address-space cap not enforced")),
+            };
+        }
         super::restrict(probe == "landlock", None)?;
         if probe == "landlock" {
             return match std::fs::File::open("/etc/passwd") {
@@ -342,11 +353,22 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 pub(super) fn prepare(parent: u32) -> std::io::Result<()> {
-    linux::prepare(parent)
+    linux::prepare(parent, linux::DECODER_ADDRESS_SPACE)
+}
+
+/// Same lockdown for the real-time camera worker, with its smaller memory cap.
+#[cfg(target_os = "linux")]
+pub(super) fn prepare_camera(parent: u32) -> std::io::Result<()> {
+    linux::prepare(parent, linux::CAMERA_ADDRESS_SPACE)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn prepare(_parent: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn prepare_camera(_parent: u32) -> std::io::Result<()> {
     Ok(())
 }
 

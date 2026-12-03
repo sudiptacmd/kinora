@@ -89,6 +89,17 @@ late frames dropped; early frames wait. Clock exposed via atomics.
   the restrictions that succeeded.
 - On **macOS**, `sandbox_init` attempts to deny file writes, spawning and exec. The local profile also denies
   network access. When installing the profile fails, the app logs the error and continues with process isolation.
+- **Real-time camera streams** (Watch Together v2 remote webcams, untrusted) are decoded by a second worker mode,
+  `kinora --decoderd-rt` (`kinora-media::remote::camera`, `SandboxedBackend`, the default `CamDecoderBackend`;
+  `KINORA_NO_SANDBOX=1` keeps `InProcessBackend`). One worker serves every remote camera stream of a room under the
+  same Landlock + seccomp profile as local playback, with a 2 GiB address-space cap and at most 16 streams. A
+  supervisor thread in the parent (which also owns the child, since the Linux parent-death signal follows the spawning
+  thread) takes packets from a bounded 8-deep queue: a full queue or a packet older than 300 ms is dropped, which the
+  stream client turns into a keyframe request. Packets go to the worker as a small postcard header plus the raw payload
+  (at most 256 KiB); frames come back as sealed memfd I420 slots on Linux (a 16-slot ring per stream, the same checks
+  as playback frames) or raw bytes on the pipe elsewhere. A worker that dies, hangs for 2 s or sends an invalid reply is
+  killed and replaced with exponential back-off (250 ms up to 4 s); every stream is re-opened and refuses delta frames
+  until its next keyframe, so each sender is asked for one. The worker never takes the app down.
 - The sandbox uses software video decoding. Hardware device access, including Linux VAAPI's `/dev/dri`,
   is available through the in-process debugging mode.
 

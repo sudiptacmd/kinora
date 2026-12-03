@@ -81,6 +81,8 @@ pub fn validate_header(header: &VideoFrameHeader, payload_len: usize) -> Result<
 /// FFmpeg decode in the current process.
 pub struct InProcessBackend {
     codec: VideoCodec,
+    /// Slice-thread count (0 = FFmpeg's choice).
+    threads: usize,
     dec: Option<decoder::Video>,
     frame: frame::Video,
 }
@@ -99,8 +101,15 @@ fn dec_err(e: ffmpeg::Error) -> DecodeError {
 
 impl InProcessBackend {
     pub fn new(codec: VideoCodec) -> Result<Self, DecodeError> {
+        Self::with_threads(codec, 0)
+    }
+
+    /// Like [`new`](Self::new) with a fixed slice-thread count (the sandboxed worker hosts
+    /// several streams and keeps each one small).
+    pub fn with_threads(codec: VideoCodec, threads: usize) -> Result<Self, DecodeError> {
         let mut me = Self {
             codec,
+            threads,
             dec: None,
             frame: frame::Video::empty(),
         };
@@ -118,9 +127,9 @@ impl InProcessBackend {
         let c = decoder::find(id).ok_or(DecodeError::Unsupported(self.codec))?;
         let mut ctx = codec::Context::new_with_codec(c);
         // One frame in, one frame out: no frame threading (it adds a frame of delay per thread).
-        ctx.set_threading(codec::threading::Config::kind(
-            codec::threading::Type::Slice,
-        ));
+        let mut threading = codec::threading::Config::kind(codec::threading::Type::Slice);
+        threading.count = self.threads;
+        ctx.set_threading(threading);
         self.dec = Some(
             ctx.decoder()
                 .open_as(c)
@@ -265,7 +274,7 @@ impl std::fmt::Debug for CamDecoderClient {
 
 impl Default for CamDecoderClient {
     fn default() -> Self {
-        Self::in_process()
+        Self::auto()
     }
 }
 
@@ -275,6 +284,33 @@ impl CamDecoderClient {
         Self::with_factory(Box::new(|codec| {
             Ok(Box::new(InProcessBackend::new(codec)?) as Box<dyn CamDecoderBackend>)
         }))
+    }
+
+    /// Decode in the sandboxed real-time worker (`kinora --decoderd-rt`), one worker process for
+    /// every stream of this client. Only usable from an executable that calls
+    /// `kinora_media::remote::run_if_requested` first, like the desktop app.
+    pub fn sandboxed() -> Self {
+        match crate::remote::RtDecoder::new() {
+            Ok(worker) => Self::with_worker(&worker),
+            Err(e) => Self::with_factory(Box::new(move |_| Err(e.clone()))),
+        }
+    }
+
+    /// Decode through an existing sandboxed worker handle.
+    pub fn with_worker(worker: &crate::remote::RtDecoder) -> Self {
+        let worker = worker.clone();
+        Self::with_factory(Box::new(move |codec| {
+            Ok(Box::new(worker.backend(codec)?) as Box<dyn CamDecoderBackend>)
+        }))
+    }
+
+    /// The default: sandboxed, unless `KINORA_NO_SANDBOX=1` keeps decoding in this process.
+    pub fn auto() -> Self {
+        if crate::remote::enabled() {
+            Self::sandboxed()
+        } else {
+            Self::in_process()
+        }
     }
 
     /// Use another backend (the sandboxed worker, or a test double).
