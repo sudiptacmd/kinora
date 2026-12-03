@@ -49,5 +49,11 @@ Release packages (AppImage/tar.gz, MSI/zip, app/dmg) are built by the scripts in
 * The webcam encoder needs an FFmpeg with the `libvpx` VP8 encoder: BtbN `lgpl-shared` and most distro builds have
   it; the macOS release workflow builds libvpx 1.15.0 into FFmpeg (`--enable-libvpx`). Tests that need it skip with a
   notice when it is missing, and fail when `KINORA_REQUIRE_VPX=1` (set this in CI).
-* No camera needed for tests: `KINORA_FAKE_CAMERA=pattern|bars|motion[:WxH@fps]` (or `denied`, `nodevice`, `busy`,
-  `lost[:N]`) selects the fake camera in `kinora_capture::default_source()`.
+* For debugging and tests without a webcam, `KINORA_FAKE_CAMERA=pattern|bars|motion[:WxH@fps]`
+  selects a synthetic feed in `kinora_capture::default_source()`. Use `denied`, `nodevice`,
+  `busy`, or `lost[:N]` to simulate camera failures.
+* `KINORA_FAKE_CAMERA=y4m:<path>[@fps]` loops a YUV4MPEG2 file as I420. Use 8-bit 4:2:0
+  (`C420`, `C420jpeg`, `C420paldv`, or omit `C`) with even dimensions up to 1920×1080.
+  Playback uses the file's frame rate. Append a positive integer to override it or supply a
+  missing rate, as in `KINORA_FAKE_CAMERA=y4m:fixtures/clip.y4m@30`. Frame markers are available
+  on synthetic feeds.

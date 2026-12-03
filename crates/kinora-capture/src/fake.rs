@@ -2,11 +2,14 @@
 //!
 //! `KINORA_FAKE_CAMERA=pattern|bars|motion[:WxH@fps]` (default `1280x720@30`), plus the failure
 //! modes `denied`, `nodevice`, `busy` and `lost[:N]` (device disappears after N frames, default
-//! 30). Every frame carries two rows of [`MARKER_BLOCKS`] luma blocks at the top: a 16-bit frame
+//! 30). `KINORA_FAKE_CAMERA=y4m:<path>[@fps]` loops an 8-bit 4:2:0 file. Synthetic frames
+//! carry two rows of [`MARKER_BLOCKS`] luma blocks at the top: a 16-bit frame
 //! counter and the capture time in milliseconds (mod 65536), readable with [`decode_markers`] so
 //! tests can check loss, freezes and latency end to end (the blocks are 16/235 luma and survive
 //! lossy coding).
 
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -68,27 +71,27 @@ impl Default for FakeSpec {
 pub struct FakeCamera {
     spec: FakeSpec,
     behavior: FakeBehavior,
+    y4m: Option<String>,
 }
 
 impl FakeCamera {
     pub fn new(spec: FakeSpec) -> Self {
-        Self {
-            spec,
-            behavior: FakeBehavior::Normal,
-        }
+        Self::with_spec_and_behavior(spec, FakeBehavior::Normal)
     }
 
     pub fn with_behavior(behavior: FakeBehavior) -> Self {
-        Self {
-            spec: FakeSpec::default(),
-            behavior,
-        }
+        Self::with_spec_and_behavior(FakeSpec::default(), behavior)
     }
 
     pub fn with_spec_and_behavior(spec: FakeSpec, behavior: FakeBehavior) -> Self {
-        Self { spec, behavior }
+        Self {
+            spec,
+            behavior,
+            y4m: None,
+        }
     }
 
+    /// The synthetic pattern configuration. File playback reports its mode on the stream.
     pub fn spec(&self) -> FakeSpec {
         self.spec
     }
@@ -103,8 +106,11 @@ pub fn fake_from_env() -> Option<FakeCamera> {
 impl FakeCamera {
     /// Parse a spec string (see the module docs). Unknown words give `None`.
     pub fn parse(s: &str) -> Option<FakeCamera> {
-        if s.is_empty() {
-            return None;
+        if let Some(setting) = s.strip_prefix("y4m:") {
+            return Some(FakeCamera {
+                y4m: Some(setting.to_owned()),
+                ..Self::new(FakeSpec::default())
+            });
         }
         let (kind, rest) = s.split_once(':').unwrap_or((s, ""));
         let mut spec = FakeSpec::default();
@@ -132,7 +138,7 @@ impl FakeCamera {
         spec.width = spec.width.clamp(32, 3840) & !1;
         spec.height = spec.height.clamp(32, 2160) & !1;
         spec.fps = spec.fps.clamp(1, 120);
-        Some(FakeCamera { spec, behavior })
+        Some(Self::with_spec_and_behavior(spec, behavior))
     }
 }
 
@@ -172,6 +178,20 @@ impl CameraSource for FakeCamera {
             return Err(CameraError::NoDevice(id.to_string()));
         }
         let spec = self.spec;
+        let (mut y4m, mode, file_period) = if let Some(setting) = &self.y4m {
+            let (reader, mode, period) = Y4mReader::open(setting)?;
+            (Some(reader), mode, Some(period))
+        } else {
+            (
+                None,
+                OpenRequest {
+                    width: spec.width,
+                    height: spec.height,
+                    fps: spec.fps,
+                },
+                None,
+            )
+        };
         let lost_after = match self.behavior {
             FakeBehavior::LostAfter(n) => Some(n),
             _ => None,
@@ -182,7 +202,8 @@ impl CameraSource for FakeCamera {
         let thread = std::thread::Builder::new()
             .name("fake-camera".into())
             .spawn(move || {
-                let period = Duration::from_secs_f64(1.0 / f64::from(spec.fps));
+                let period = file_period
+                    .unwrap_or_else(|| Duration::from_secs_f64(1.0 / f64::from(spec.fps)));
                 let t0 = Instant::now();
                 let mut n: u32 = 0;
                 while !stop2.load(Ordering::Acquire) {
@@ -201,14 +222,28 @@ impl CameraSource for FakeCamera {
                         }
                     }
                     let captured = Instant::now();
-                    let ms = captured.duration_since(t0).as_millis() as u32;
-                    let f = render(&spec, n, ms);
+                    let (width, height, data) = if let Some(reader) = &mut y4m {
+                        match reader.next_frame() {
+                            Ok(data) => (mode.width, mode.height, data),
+                            Err(e) => {
+                                let _ = tx.send_timeout(
+                                    CaptureEvent::Lost(format!("Y4M playback failed: {e}")),
+                                    Duration::from_secs(1),
+                                );
+                                return;
+                            }
+                        }
+                    } else {
+                        let ms = captured.duration_since(t0).as_millis() as u32;
+                        let f = render(&spec, n, ms);
+                        (f.width, f.height, [f.y, f.u, f.v].concat())
+                    };
                     n = n.wrapping_add(1);
                     let raw = RawFrame {
-                        width: f.width,
-                        height: f.height,
+                        width,
+                        height,
                         format: RawFormat::I420,
-                        data: [f.y, f.u, f.v].concat(),
+                        data,
                         captured,
                     };
                     // Consumer lagging: drop the frame (the counter still advances).
@@ -216,17 +251,221 @@ impl CameraSource for FakeCamera {
                 }
             })
             .map_err(|e| CameraError::Other(e.to_string()))?;
-        Ok(CameraStream::new(
-            rx,
-            stop,
-            thread,
-            OpenRequest {
-                width: spec.width,
-                height: spec.height,
-                fps: spec.fps,
-            },
-        ))
+        Ok(CameraStream::new(rx, stop, thread, mode))
     }
+}
+
+struct Y4mReader {
+    reader: BufReader<File>,
+    first_frame: u64,
+    frame_len: usize,
+    mixed: bool,
+    header: Vec<u8>,
+}
+
+impl Y4mReader {
+    fn open(setting: &str) -> Result<(Self, OpenRequest, Duration), CameraError> {
+        let (path, fps) = match setting.rsplit_once('@') {
+            Some((path, fps)) if !fps.is_empty() && fps.bytes().all(|b| b.is_ascii_digit()) => {
+                (path, Some(fps))
+            }
+            _ => (setting, None),
+        };
+        Self::read_file(path, fps)
+            .map_err(|e| CameraError::Other(format!("Y4M file {path:?}: {e}")))
+    }
+
+    fn read_file(path: &str, fps: Option<&str>) -> io::Result<(Self, OpenRequest, Duration)> {
+        if path.is_empty() {
+            return Err(invalid_y4m("missing file path"));
+        }
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(invalid_y4m("expected a regular file"));
+        }
+        let mut reader = BufReader::new(file);
+        let mut header = Vec::new();
+        let tags = read_y4m_header(&mut reader, &mut header, "YUV4MPEG2")?
+            .ok_or_else(|| invalid_y4m("missing YUV4MPEG2 header"))?;
+        let (mode, period, mixed) = y4m_mode(tags, fps)?;
+        let luma = (mode.width * mode.height) as usize;
+        let frame_len = luma + luma / 2;
+        let first_frame = header.len() as u64;
+        let mut stream = Self {
+            reader,
+            first_frame,
+            frame_len,
+            mixed,
+            header,
+        };
+
+        // Check every frame boundary at open, skipping the pixel data without storing it.
+        let mut remaining = metadata.len().saturating_sub(first_frame);
+        if remaining == 0 {
+            return Err(invalid_y4m("file contains no frames"));
+        }
+        while remaining > 0 {
+            if !stream.read_frame_header()? {
+                return Err(invalid_y4m("missing FRAME header"));
+            }
+            remaining = remaining
+                .checked_sub((stream.header.len() + frame_len) as u64)
+                .ok_or_else(|| invalid_y4m("truncated frame data"))?;
+            stream.reader.seek_relative(frame_len as i64)?;
+        }
+        stream.reader.seek(SeekFrom::Start(first_frame))?;
+        Ok((stream, mode, period))
+    }
+
+    fn read_frame_header(&mut self) -> io::Result<bool> {
+        let Some(tags) = read_y4m_header(&mut self.reader, &mut self.header, "FRAME")? else {
+            return Ok(false);
+        };
+        let mut interlace = false;
+        for tag in tags {
+            match tag.as_bytes() {
+                [b'X', _, ..] => {}
+                [
+                    b'I',
+                    b't' | b'T' | b'b' | b'B' | b'1' | b'2' | b'3',
+                    b'p' | b'i',
+                    b'p' | b'i',
+                ] if self.mixed && !interlace => {
+                    interlace = true;
+                }
+                _ => return Err(invalid_y4m("invalid FRAME header tag")),
+            }
+        }
+        if self.mixed && !interlace {
+            return Err(invalid_y4m("missing FRAME interlacing tag for mixed mode"));
+        }
+        Ok(true)
+    }
+
+    fn next_frame(&mut self) -> io::Result<Vec<u8>> {
+        if !self.read_frame_header()? {
+            self.reader.seek(SeekFrom::Start(self.first_frame))?;
+            if !self.read_frame_header()? {
+                return Err(invalid_y4m("missing FRAME header after rewind"));
+            }
+        }
+        let mut data = vec![0; self.frame_len];
+        self.reader.read_exact(&mut data)?;
+        Ok(data)
+    }
+}
+
+fn invalid_y4m(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn read_y4m_header<'a>(
+    reader: &mut BufReader<File>,
+    bytes: &'a mut Vec<u8>,
+    magic: &str,
+) -> io::Result<Option<std::str::Split<'a, char>>> {
+    const HEADER_LIMIT: u64 = 4096;
+    bytes.clear();
+    if reader.take(HEADER_LIMIT).read_until(b'\n', bytes)? == 0 {
+        return Ok(None);
+    }
+    let line = bytes
+        .strip_suffix(b"\n")
+        .ok_or_else(|| invalid_y4m(&format!("unterminated or oversized {magic} header")))?;
+    let line = std::str::from_utf8(line)
+        .ok()
+        .filter(|line| line.bytes().all(|b| (b' '..=b'~').contains(&b)))
+        .ok_or_else(|| invalid_y4m(&format!("invalid ASCII in {magic} header")))?;
+    let mut tags = line.split(' ');
+    if tags.next() != Some(magic) {
+        return Err(invalid_y4m(&format!("expected {magic} header")));
+    }
+    Ok(Some(tags))
+}
+
+fn y4m_mode<'a>(
+    tags: impl Iterator<Item = &'a str>,
+    fps: Option<&str>,
+) -> io::Result<(OpenRequest, Duration, bool)> {
+    let (mut width, mut height, mut rate, mut chroma, mut interlace, mut aspect) =
+        (None, None, None, None, None, None);
+    for tag in tags {
+        let (kind, value) = tag
+            .split_at_checked(1)
+            .filter(|(_, value)| !value.is_empty())
+            .ok_or_else(|| invalid_y4m("empty stream header tag or value"))?;
+        let slot = match kind {
+            "W" => &mut width,
+            "H" => &mut height,
+            "F" => &mut rate,
+            "C" => &mut chroma,
+            "I" => &mut interlace,
+            "A" => &mut aspect,
+            "X" => continue,
+            _ => return Err(invalid_y4m(&format!("unknown stream header tag {kind:?}"))),
+        };
+        if slot.replace(value).is_some() {
+            return Err(invalid_y4m(&format!("duplicate stream header tag {kind}")));
+        }
+    }
+    let width = y4m_dimension(width, "width", 1920)?;
+    let height = y4m_dimension(height, "height", 1080)?;
+    if !matches!(chroma, None | Some("420" | "420jpeg" | "420paldv")) {
+        return Err(invalid_y4m(
+            "expected 8-bit 4:2:0 chroma (C420, C420jpeg, or C420paldv)",
+        ));
+    }
+    if !matches!(interlace, None | Some("?" | "p" | "t" | "b" | "m")) {
+        return Err(invalid_y4m("invalid stream interlacing tag (I)"));
+    }
+    if aspect.is_some_and(|value| y4m_ratio(value).is_none()) {
+        return Err(invalid_y4m("invalid sample aspect ratio (A)"));
+    }
+    let file_rate = rate
+        .map(|value| y4m_ratio(value).ok_or_else(|| invalid_y4m("invalid frame rate (F)")))
+        .transpose()?;
+    let (numerator, denominator) = match fps {
+        Some(value) => (
+            y4m_number(value)
+                .filter(|&fps| fps > 0)
+                .ok_or_else(|| invalid_y4m("@fps must be a positive integer"))?,
+            1,
+        ),
+        None => file_rate.filter(|&(n, _)| n > 0).ok_or_else(|| {
+            invalid_y4m("missing frame rate (F); supply @fps for an unknown rate")
+        })?,
+    };
+    let fps = f64::from(numerator) / f64::from(denominator);
+    let period = Duration::from_secs_f64(1.0 / fps).max(Duration::from_nanos(1));
+    let mode = OpenRequest {
+        width,
+        height,
+        // The stream's informational mode has an integer FPS field.
+        fps: fps.round().max(1.0) as u32,
+    };
+    Ok((mode, period, interlace == Some("m")))
+}
+
+fn y4m_dimension(value: Option<&str>, name: &str, max: u32) -> io::Result<u32> {
+    value
+        .and_then(y4m_number)
+        .filter(|&dim| (2..=max).contains(&dim) && dim.is_multiple_of(2))
+        .ok_or_else(|| invalid_y4m(&format!("{name} must be an even integer from 2 to {max}")))
+}
+
+fn y4m_number(value: &str) -> Option<u32> {
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        value.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn y4m_ratio(value: &str) -> Option<(u32, u32)> {
+    let (n, d) = value.split_once(':')?;
+    let (n, d) = (y4m_number(n)?, y4m_number(d)?);
+    ((n == 0) == (d == 0)).then_some((n, d))
 }
 
 /// Render frame `n` captured at `ms` milliseconds after start.
@@ -356,6 +595,35 @@ pub fn decode_markers(f: &I420Frame) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Y4mFixture(PathBuf);
+
+    impl Y4mFixture {
+        fn new(bytes: &[u8]) -> Self {
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!(
+                "fake-camera-{}-{}.y4m",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, bytes).unwrap();
+            Self(path)
+        }
+
+        fn setting(&self) -> String {
+            format!("y4m:{}", self.0.display())
+        }
+    }
+
+    impl Drop for Y4mFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
 
     fn spec(p: FakePattern) -> FakeSpec {
         FakeSpec {
@@ -387,6 +655,89 @@ mod tests {
         );
         assert!(FakeCamera::parse("nonsense").is_none());
         assert!(FakeCamera::parse("").is_none());
+    }
+
+    #[test]
+    fn y4m_streams_i420_planes_and_loops() {
+        let first = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110];
+        let second = [255, 240, 230, 220, 210, 200, 190, 180, 170, 160, 150, 140];
+        let mut bytes = b"YUV4MPEG2 W4 H2 F24000:1001 Ip A1:1 C420jpeg\nFRAME\n".to_vec();
+        bytes.extend(first);
+        bytes.extend(b"FRAME Xsample=second\n");
+        bytes.extend(second);
+        let file = Y4mFixture::new(&bytes);
+        let (_, _, period) = Y4mReader::open(file.0.to_str().unwrap()).unwrap();
+        assert_eq!(period, Duration::from_secs_f64(1001.0 / 24000.0));
+
+        let camera = FakeCamera::parse(&file.setting()).unwrap();
+        let stream = camera.open(None, OpenRequest::default()).unwrap();
+        assert_eq!((stream.width, stream.height, stream.fps), (4, 2, 24));
+        for expected in [first, second, first, second] {
+            let event = stream
+                .events()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            let CaptureEvent::Frame(raw) = event else {
+                panic!("expected a Y4M frame, got {event:?}");
+            };
+            assert_eq!((raw.width, raw.height, raw.format), (4, 2, RawFormat::I420));
+            assert_eq!(raw.data.len(), expected.len());
+            let frame = crate::to_i420(&raw).unwrap();
+            assert_eq!(frame.y, expected[..8]);
+            assert_eq!(frame.u, expected[8..10]);
+            assert_eq!(frame.v, expected[10..]);
+        }
+    }
+
+    #[test]
+    fn y4m_accepts_supported_chroma_and_fps_override() {
+        for chroma in ["", " C420", " C420jpeg", " C420paldv"] {
+            let mut bytes = format!("YUV4MPEG2 W2 H2 F2:1{chroma}\nFRAME\n").into_bytes();
+            bytes.extend([16; 6]);
+            let file = Y4mFixture::new(&bytes);
+            let camera = FakeCamera::parse(&format!("{}@25", file.setting())).unwrap();
+            let stream = camera.open(None, OpenRequest::default()).unwrap();
+            assert_eq!((stream.width, stream.height, stream.fps), (2, 2, 25));
+            let override_setting = format!("{}@25", file.0.display());
+            let (_, _, period) = Y4mReader::open(&override_setting).unwrap();
+            assert_eq!(period, Duration::from_millis(40));
+        }
+
+        let file = Y4mFixture::new(b"YUV4MPEG2 W2 H2 F0:0\nFRAME\n123456");
+        let camera = FakeCamera::parse(&format!("{}@25", file.setting())).unwrap();
+        assert_eq!(camera.open(None, OpenRequest::default()).unwrap().fps, 25);
+    }
+
+    #[test]
+    fn y4m_rejects_malformed_files_at_open() {
+        let cases: &[(&[u8], &str)] = &[
+            (b"YUV4MPEG2BAD W2 H2 F25:1\n", "expected YUV4MPEG2"),
+            (b"YUV4MPEG2 W2 H2 F25:1", "unterminated"),
+            (b"YUV4MPEG2 H2 F25:1\n", "width"),
+            (b"YUV4MPEG2 W3 H2 F25:1\n", "width"),
+            (b"YUV4MPEG2 W1922 H2 F25:1\n", "width"),
+            (b"YUV4MPEG2 W2 H1082 F25:1\n", "height"),
+            (b"YUV4MPEG2 W2 H2 F25:0\n", "invalid frame rate"),
+            (b"YUV4MPEG2 W2 H2\n", "missing frame rate"),
+            (b"YUV4MPEG2 W2 H2 F25:1 C420p10\n", "8-bit 4:2:0"),
+            (b"YUV4MPEG2 W2 H2 F25:1 W2\n", "duplicate"),
+            (b"YUV4MPEG2 W2 H2 F25:1 X\xff\n", "invalid ASCII"),
+            (b"YUV4MPEG2 W2 H2 F25:1\n", "no frames"),
+            (b"YUV4MPEG2 W2 H2 F25:1\nFRAMEX\n123456", "expected FRAME"),
+            (
+                b"YUV4MPEG2 W2 H2 F25:1\nFRAME\n123456FRAME\n12345",
+                "truncated frame",
+            ),
+        ];
+        for (bytes, expected) in cases {
+            let file = Y4mFixture::new(bytes);
+            let camera = FakeCamera::parse(&file.setting()).unwrap();
+            let err = camera.open(None, OpenRequest::default()).unwrap_err();
+            assert!(
+                matches!(err, CameraError::Other(ref message) if message.contains(expected)),
+                "{err}"
+            );
+        }
     }
 
     #[test]
