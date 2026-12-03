@@ -30,7 +30,9 @@ use kinora_core::{
 };
 
 pub use net::OpenOptions;
-pub use thumbnail::{DEFAULT_THUMB_WIDTH, ThumbnailExtractor, is_mostly_black, poster_frame};
+pub use thumbnail::{
+    DEFAULT_THUMB_WIDTH, ThumbnailExtractor, is_mostly_black, is_poor_poster, poster_frame,
+};
 
 use net::IoState;
 
