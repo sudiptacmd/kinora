@@ -158,8 +158,8 @@ Machine: Intel Core i7-8665U (4 cores, 8 threads), Linux, Wayland, Mesa Vulkan, 
 | this branch (voice, camera, rt engines, transcode, tier switching) | 37,652,584 | 35.91 |
 | delta | +3,298,296 | +3.15 (budget +2.5 MiB: over by 0.65 MiB) |
 
-Not trimmed yet. The new code is ropus, sonora, nokhwa and the transcoder; trimming would start with
-the sonora features that are not used (AGC2 variants) and the nokhwa backends.
+Not trimmed yet. The new code is ropus, sonora, nokhwa and the transcoder; where the bytes go was not
+analysed.
 
 ### Host + 7 guests (release code, debug assertions on, no LTO)
 
@@ -175,8 +175,8 @@ build (opt-level 3, 16 codegen units), so absolute numbers are a little pessimis
 | total | 811% | about 2.5 GiB |
 
 Every guest here is a full application with its own window and GPU renderer, which a real room does not
-have on one machine, so the total over-states the per-person cost. Two of the guests were picked by Auto
-for a transcoded tier; the host kept two tier encoders busy (hardware encoders, `h264_vaapi`).
+have on one machine, so the total over-states the per-person cost. Which tier each guest ended on was not
+logged in this run (log level was warnings only).
 
 Not measured: voice mouth-to-ear latency from timestamps, and the camera scaler hot spot (the scaler is
 the pure-Rust bilinear in `kinora-capture`; moving it to swscale would make that crate depend on FFmpeg,
