@@ -372,7 +372,7 @@ jobs:
         with:
           path: third_party
           # Bump the suffix when the configure flags below change. The key includes the architecture.
-          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-v3
+          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-v4
 
       - name: Build an LGPL-only FFmpeg 9.1 from source
         env:
@@ -388,7 +388,8 @@ jobs:
           mkdir src && tar -xzf ffmpeg-src.tar.gz --strip-components=1 -C src
           cd src
           # No --enable-gpl / --enable-nonfree and no external codec libraries: stays LGPL-2.1+.
-          ./configure --prefix="$PWD/../ffmpeg" --enable-shared --disable-static --disable-programs \
+          # Absolute prefix without "src/..": the dylib install names must survive deleting src/.
+          ./configure --prefix="$(cd .. && pwd -P)/ffmpeg" --enable-shared --disable-static --disable-programs \
             --disable-doc --disable-debug --disable-autodetect \
             --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox
           make -j"$(sysctl -n hw.ncpu)"

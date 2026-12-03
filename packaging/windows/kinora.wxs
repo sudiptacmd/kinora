@@ -19,10 +19,6 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Kinora">
-        <!-- Everything except the exe (FFmpeg DLLs, license documents). -->
-        <Files Include="$(Payload)\**" ComponentGroup="Kinora.Files">
-          <Exclude Files="$(Payload)\kinora.exe" />
-        </Files>
         <Component Id="KinoraExeComponent" Guid="7B2E9A14-5D03-4C6F-A8E1-0F93C4D7B215">
           <File Id="KinoraExe" Source="$(Payload)\kinora.exe" KeyPath="yes" />
         </Component>
@@ -36,6 +32,13 @@
         <RegistryValue Root="HKCU" Key="Software\Kinora" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+
+    <!-- Everything except the exe (FFmpeg DLLs, license documents). WiX 5 harvests these with Files. -->
+    <ComponentGroup Id="Kinora.Files" Directory="INSTALLFOLDER">
+      <Files Include="$(Payload)\**">
+        <Exclude Files="$(Payload)\kinora.exe" />
+      </Files>
+    </ComponentGroup>
 
     <!-- Optional file associations (off by default; enable them on the feature page). -->
     <ComponentGroup Id="VideoAssociations" Directory="INSTALLFOLDER">
