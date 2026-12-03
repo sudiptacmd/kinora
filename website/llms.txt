@@ -10,7 +10,7 @@ Kinora is written in Rust and licensed under MPL-2.0. The first public release i
 - [Features](https://sudiptacmd.github.io/kinora/features/): See Kinora’s playback controls, subtitle support, photo viewer, layouts, appearance settings and keyboard shortcuts.
 - [Watch Together](https://sudiptacmd.github.io/kinora/watch-together/): Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.
 - [Security](https://sudiptacmd.github.io/kinora/security/): Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.
-- [Download](https://sudiptacmd.github.io/kinora/download/): Find Kinora packages for Windows x64, macOS Apple Silicon, and Linux x86_64, plus install, verification, and source build instructions.
+- [Download](https://sudiptacmd.github.io/kinora/download/): Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.
 
 ## Guides
 
@@ -22,7 +22,7 @@ Kinora is written in Rust and licensed under MPL-2.0. The first public release i
 
 ## Project documentation
 
-- [Source and README](https://github.com/sudiptacmd/kinora): App features, installation, shortcuts and privacy.
+- [Source and README](https://github.com/sudiptacmd/kinora): App features, installation, build instructions and privacy.
 - [Changelog](https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md): Project release history.
 - [Build guide](https://github.com/sudiptacmd/kinora/blob/main/docs/BUILDING.md): Platform build dependencies and instructions.
 - [Architecture](https://github.com/sudiptacmd/kinora/blob/main/docs/ARCHITECTURE.md): Playback, sandbox and Watch Together internals.

@@ -334,10 +334,10 @@ pre code { font-size: inherit; }
 .copy-url { display: block; inline-size: 100%; min-block-size: 2.75rem; }
 .platform { padding-block: 1.375rem 1.5rem; border-block-start: 1px solid var(--line); }
 .platform:last-child { border-block-end: 1px solid var(--line); }
-.platform-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; }
-.platform-heading p { margin: 0; font-size: .875rem; }
-.platform-heading [data-platform-match] { color: var(--accent); font-weight: 750; }
-.platform .actions { margin-block: .75rem 1rem; }
+.package-option { margin-block: 1rem; }
+.package-option h4 { margin: 0; font-size: .875rem; }
+.package-option [data-platform-match] { color: var(--accent); }
+.package-option .actions { margin-block-start: .5rem; }
 .platform > :last-child { margin-block-end: 0; }
 
 .error-page { padding-block-end: var(--section); }

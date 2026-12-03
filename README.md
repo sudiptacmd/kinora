@@ -1,172 +1,82 @@
-<p align="center">
-  <img src="docs/design/assets/logo.png" alt="Kinora" width="96">
-</p>
+![Kinora feature poster with screenshots of playback, Watch Together, subtitles, the photo viewer and appearance settings](docs/poster/kinora-poster.png)
 
-<h1 align="center">Kinora</h1>
+Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux.
 
-<p align="center">
-  A fast, light and secure open-source media player and photo viewer, written in Rust.<br>
-  Windows, macOS and Linux.
-</p>
+[![CI](https://img.shields.io/github/actions/workflow/status/sudiptacmd/kinora/ci.yml?branch=main&label=CI)][ci]
+[![Latest release including pre-releases](https://img.shields.io/github/v/release/sudiptacmd/kinora?include_prereleases&sort=date)][releases]
+[![License MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)][license]
+[![Website](https://img.shields.io/badge/website-Kinora-efb35f)][website]
 
-Kinora plays practically anything through FFmpeg, opens photos instantly, looks good without any
-configuration, and decodes untrusted media in a sandboxed helper process so a malicious file cannot
-take over your machine.
+## Download
 
-<!-- Screenshots: replace with real captures before the release is announced. -->
-| Cinema | Home |
-|---|---|
-| ![Cinema layout](docs/design/comps/cinema.png) | ![Home](docs/design/comps/home.png) |
+Use the [download page][download] for installation and verification instructions, or go
+straight to [GitHub Releases][releases]. The first public release, `v0.1.0-beta`, is a beta.
 
-| Classic | Mini (frameless, resizable) |
-|---|---|
-| ![Classic layout](docs/design/comps/classic.png) | ![Mini PiP](docs/design/comps/mini-pip.png) |
-
-| Photos | Settings |
-|---|---|
-| ![Photo viewer](docs/design/comps/photo.png) | ![Settings](docs/design/comps/settings.png) |
-
-> The images above are the approved design comps. They stand in for screenshots of the shipping app.
+- **Windows (x64 and ARM64)** — MSI installer or portable ZIP.
+- **macOS (Intel and Apple silicon)** — one universal DMG.
+- **Linux (x86_64 and aarch64)** — AppImage, `.deb`, `.rpm` or `.tar.gz`.
 
 ## Features
 
-**Playback**
-- Plays video and audio in nearly any format and codec (FFmpeg), with hardware decoding
-  (D3D11VA on Windows, VideoToolbox on macOS, VAAPI on Linux) and a wgpu video renderer.
-- Network streams: open a URL with `Ctrl+U` (HTTP(S) and other FFmpeg-supported protocols from a safe
-  whitelist).
-- Playlist and folder playback (including `.m3u`), per-file resume, and a recent-files home screen with posters.
-- Seek bar with thumbnail previews and chapter marks; chapter jumps, frame step forward and backward,
-  A-B loop, and screenshots.
-- Playback speed from 0.25x to 4x with pitch preserved; audio and subtitle delay adjustment.
-- Audio, subtitle and video track selection.
+- **Playback** — Play video and audio in a wide range of formats with FFmpeg. Use playlists,
+  resume per file, jump to chapters, step through frames, set an A–B loop, and save screenshots.
+  Decoding runs in a sandboxed process with software decoding; hardware decoding (D3D11VA, VideoToolbox, VAAPI) is available when the sandbox is turned off.
+- **Sandboxed decoder** — A separate worker handles media demuxing and decoding.
+- **Watch Together** — Send an invite and approve your guest. Stream your file over an encrypted
+  peer-to-peer connection, watch in sync and chat.
+- **Subtitles** — Play embedded or sidecar subtitles, including styled ASS/SSA. Search
+  OpenSubtitles or SubDL online using your own API key.
+- **Photo viewer** — Browse a folder, zoom, rotate, start a slideshow and inspect EXIF metadata.
+- **Appearance and controls** — Choose a theme, custom accent colour and interface font.
+  Edit keyboard shortcuts and switch between Cinema, Classic and Mini layouts.
 
-**Subtitles**
-- SRT, ASS/SSA (styled), WebVTT and bitmap subtitles (PGS, VobSub); embedded or sidecar files, auto-selected by
-  your preferred languages.
-- Optional online search through the official OpenSubtitles and SubDL APIs, using keys you provide.
-
-**Photos**
-- Pure-Rust decoders for JPEG, PNG/APNG, GIF, WebP, AVIF, JPEG XL, BMP, TIFF, ICO and more; embedded EXIF
-  preview first for near-instant opening, neighbours prefetched for instant next/previous.
-- Zoom to cursor, pan, fit/fill/1:1, rotate (EXIF orientation honoured), slideshow, EXIF panel, copy to
-  clipboard, delete to trash.
-
-**Look and feel**
-- Four built-in themes (Midnight, Daylight, Ember, OLED) and three layouts: Cinema, Classic and a frameless
-  Mini layout (no OS title bar, freely resizable, hover controls with its own window buttons). Ctrl/Cmd+L cycles layouts.
-- Always-on-top toggle in every layout.
-- Appearance: pick your own accent colour (presets or any hex colour) and the UI font (Manrope, Inter or the
-  system font); both change live.
-
-**Watch Together**
-- Start a room from the people icon, copy the invite and send it to a friend; they paste it (Home → Join a room)
-  and stream only the parts they watch over an end-to-end encrypted peer-to-peer connection (iroh). If they already
-  have the same file, only playback is synced.
-- You approve every join. The host controls playback; guests stay in sync automatically (drift correction by small
-  rate nudges, re-seek on large drift). Chat, emoji reactions and a connection-quality indicator.
-
-## Install
-
-Download the package for your system from the [Releases](https://github.com/sudiptacmd/kinora/releases) page.
-Verify it with `SHA256SUMS` or `gh attestation verify <file> --repo sudiptacmd/kinora`.
-
-| System | Package |
-|---|---|
-| Linux (x86_64) | `Kinora-<version>-linux-x86_64.AppImage` (`chmod +x`, then run), or the `.tar.gz` (run `./kinora`) |
-| Windows (x64) | `Kinora-<version>-windows-x64.msi` installer (Start-menu shortcut, optional file associations) or the portable `.zip` |
-| macOS (Apple Silicon) | `Kinora-<version>-macos-aarch64.dmg`; drag Kinora to Applications. The app is ad-hoc signed, not notarized: on first launch right-click it and choose **Open**. |
-
-AppImages need FUSE 2 (`libfuse2`); without it run with `--appimage-extract-and-run`.
+| Watch Together | Photo viewer |
+| --- | --- |
+| ![Synced playback with the room and chat open](website/assets/img/shots/together-800.webp) | ![Photo viewer showing a still and a filmstrip](website/assets/img/shots/photo-800.webp) |
+| **Subtitles** | **Appearance** |
+| ![Kinora playing a subtitled video with the subtitle menu open](website/assets/img/shots/subtitles-800.webp) | ![Appearance settings for themes, layouts, accent colours and fonts](website/assets/img/shots/appearance-800.webp) |
 
 ## Build from source
 
-You need stable Rust, FFmpeg 9.x development libraries (LGPL shared build is recommended) and libclang.
+Install stable Rust, FFmpeg 9.x shared development libraries and libclang.
 
 ```sh
+git clone https://github.com/sudiptacmd/kinora.git
+cd kinora
 cargo build --release -p kinora
 cargo run --release -p kinora -- path/to/video.mkv
 ```
 
-Platform setup (Windows MSVC and FFmpeg download, macOS Homebrew, Linux packages) is in
-[docs/BUILDING.md](docs/BUILDING.md). Packaging scripts live in [`packaging/`](packaging/) and the
-release process is described in [docs/RELEASING.md](docs/RELEASING.md).
-
-## Keyboard shortcuts
-
-Use `Cmd` instead of `Ctrl` on macOS. Every shortcut can be changed in Settings, Keyboard shortcuts: search the list,
-click a key to record a new one (`Esc` cancels, `Backspace` clears), add several keys per action, and reset one or
-all to the defaults below. Only your changes are saved, in the `[keybinds]` table of `config.toml`.
-
-**Player**
-
-| Key | Action |
-|---|---|
-| `Space` | Play / pause |
-| `Left` / `Right` | Seek 5 s (60 s with `Shift`) |
-| `Up` / `Down` | Volume |
-| `M` | Mute |
-| `F`, double-click | Full screen |
-| `Esc` | Close open panel or leave full screen |
-| `,` / `.` | Step one frame back / forward |
-| `[` / `]`, `\` | Speed -0.1x / +0.1x, reset to 1x |
-| `-` / `=` | Audio delay -50 ms / +50 ms |
-| `Z` / `X` | Subtitle delay -100 ms / +100 ms |
-| `V` / `B` | Cycle subtitle / audio tracks |
-| `N` / `P`, `PgDn` / `PgUp` | Next / previous item in the playlist |
-| `Ctrl+Left` / `Ctrl+Right`, `Shift+PgUp` / `Shift+PgDn` | Previous / next chapter |
-| `L` | Set A-B loop start, then end, then clear |
-| `S` | Save a screenshot to Pictures/Kinora |
-| `Ctrl+U` | Open a network URL |
-| `Ctrl+T` | Always on top |
-
-**Photo viewer**
-
-| Key | Action |
-|---|---|
-| `Left` / `Right`, `PgUp` / `PgDn`, `N` / `P` | Previous / next photo |
-| `Home` / `End` | First / last photo |
-| `+` / `-`, `0`, `1`, `Z` | Zoom in / out, fit, actual size, cycle zoom |
-| `R`, `Shift+R` | Rotate clockwise / counter-clockwise |
-| `Space` | Start / stop slideshow |
-| `I` | EXIF information |
-| `Ctrl+C` | Copy image |
-| `Delete` | Move to trash (asks for confirmation) |
+See the [platform build guide](docs/BUILDING.md) for system dependencies.
 
 ## Privacy
 
-Kinora has no telemetry, no accounts and no update pings. **Nothing leaves your computer unless you ask it to:**
-
-- **Subtitle search** is off until you click *Find subtitles*. It then sends a file hash and a parsed title
-  (never the file path) to OpenSubtitles or SubDL, using the API keys you configured.
-- **Watch Together** connects to your friend peer to peer, end-to-end encrypted. Discovery and relay
-  servers help the two peers find each other but cannot read the stream. The host approves every guest, and
-  only the one shared file is served.
-- **Network URLs** you open are fetched, of course.
-
-Settings, resume positions, posters and cached subtitles stay in your user config and cache directories.
-API keys are stored in `config.toml` in plain text.
-
-## Security
-
-Media files are untrusted input. Kinora is written in memory-safe Rust (`unsafe` is confined to the FFmpeg
-and GPU boundary crates) and runs demuxing and decoding in a **separate sandboxed worker process**
-(the same executable started as `kinora --decoderd`):
-
-- Linux: Landlock and seccomp. Windows and macOS use their native sandbox facilities (implemented; Linux is the
-  most thoroughly verified).
-- The player maps and validates every frame the worker produces and offers *Retry* if the worker dies.
-- Set `KINORA_NO_SANDBOX=1` only for debugging.
-
-Dependencies are audited in CI with `cargo deny` (advisories, licenses, sources). Report vulnerabilities as
-described in [SECURITY.md](SECURITY.md). Design details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Kinora has no telemetry, accounts or update pings. Settings and playback history stay on
+your device. Kinora connects to the network when you use Watch Together, search for
+subtitles or open a network URL.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and
+[CHANGELOG.md](CHANGELOG.md) for release history.
+
+## Security
+
+Report vulnerabilities using [SECURITY.md](SECURITY.md). See [the architecture guide](docs/ARCHITECTURE.md)
+for details on playback, decoder isolation and Watch Together.
 
 ## License
 
-Kinora is licensed under the [Mozilla Public License 2.0](LICENSE). It uses FFmpeg under the LGPL as dynamically
-linked shared libraries, the Manrope font under the SIL OFL, and many Rust crates; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Kinora uses the [Mozilla Public License 2.0][license] and links to FFmpeg as LGPL shared
+libraries. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency notices.
+
+Screenshot media comes from the *Sintel* and *Big Buck Bunny* trailers, © Blender Foundation,
+under [CC BY 3.0][cc-by]. See [screenshot credits][credits] for the sources.
+
+[ci]: https://github.com/sudiptacmd/kinora/actions/workflows/ci.yml
+[releases]: https://github.com/sudiptacmd/kinora/releases
+[license]: LICENSE
+[website]: https://sudiptacmd.github.io/kinora/
+[download]: https://sudiptacmd.github.io/kinora/download/
+[cc-by]: https://creativecommons.org/licenses/by/3.0/
+[credits]: website/features/index.html#credits

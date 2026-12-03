@@ -13,19 +13,27 @@
   const onDownloadPage = Boolean(document.getElementById('platforms'));
   const api = 'https://api.github.com/repos/sudiptacmd/kinora/releases?per_page=10';
   const releaseBase = 'https://github.com/sudiptacmd/kinora/releases/';
-  const cacheKey = 'kinora.release';
+  const cacheKey = 'kinora.release.v2';
   const formats = {
-    msi: /-windows-x64\.msi$/i,
-    zip: /-windows-x64\.zip$/i,
-    dmg: /-macos-aarch64\.dmg$/i,
-    appimage: /-linux-x86_64\.AppImage$/i,
-    targz: /-linux-x86_64\.tar\.gz$/i,
+    'msi-x64': /-windows-x64\.msi$/i,
+    'zip-x64': /-windows-x64\.zip$/i,
+    'msi-arm64': /-windows-arm64\.msi$/i,
+    'zip-arm64': /-windows-arm64\.zip$/i,
+    'dmg-universal': /-macos-universal\.dmg$/i,
+    'appimage-x64': /-linux-x86_64\.AppImage$/i,
+    'targz-x64': /-linux-x86_64\.tar\.gz$/i,
+    'deb-x64': /-linux-x86_64\.deb$/i,
+    'rpm-x64': /-linux-x86_64\.rpm$/i,
+    'appimage-arm64': /-linux-aarch64\.AppImage$/i,
+    'targz-arm64': /-linux-aarch64\.tar\.gz$/i,
+    'deb-arm64': /-linux-aarch64\.deb$/i,
+    'rpm-arm64': /-linux-aarch64\.rpm$/i,
     sums: /^SHA256SUMS$/,
   };
   const platforms = {
-    windows: { name: 'Windows', package: 'msi', detail: 'MSI · x64' },
-    macos: { name: 'macOS', package: 'dmg', detail: 'DMG · Apple Silicon' },
-    linux: { name: 'Linux', package: 'appimage', detail: 'AppImage · x86_64' },
+    windows: { name: 'Windows', package: 'msi', detail: 'MSI', arch: { x64: 'x64', arm64: 'ARM64' } },
+    macos: { name: 'macOS', package: 'dmg', detail: 'DMG', arch: { universal: 'Universal' } },
+    linux: { name: 'Linux', package: 'appimage', detail: 'AppImage', arch: { x64: 'x86_64', arm64: 'aarch64' } },
   };
 
   function detectPlatform() {
@@ -45,7 +53,12 @@
     } else if (chromeOS || /Linux/i.test(signature)) {
       os = 'linux';
     }
-    const architecture = /aarch64|arm64|armv\d/i.test(signature) ? 'arm' : '';
+    let architecture = 'x64';
+    if (/aarch64|arm64/i.test(signature)) {
+      architecture = 'arm64';
+    } else if (/armv\d/i.test(signature)) {
+      architecture = 'arm-32';
+    }
     return { os, chromeOS, architecture };
   }
 
@@ -58,11 +71,11 @@
         hints.getHighEntropyValues(['architecture', 'bitness']),
         new Promise((resolve) => setTimeout(resolve, 750)),
       ]);
-      if (hintsResult?.architecture === 'arm') device.architecture = 'arm';
+      if (hintsResult?.architecture === 'arm') device.architecture = 'arm64';
       if (hintsResult?.architecture === 'x86') {
         device.architecture = hintsResult.bitness === '32' && !/Win64|WOW64/i.test(navigator.userAgent)
           ? 'x86-32'
-          : 'x86';
+          : 'x64';
       }
     } catch {
       // The user agent may decline to share architecture.
@@ -157,10 +170,7 @@
       setButton('Get Kinora for desktop', onDownloadPage ? '#platforms' : downloadPage.href);
     } else if (platforms[os]) {
       const platform = platforms[os];
-      if (os === 'macos' && architecture.startsWith('x86')) {
-        unsupported = true;
-        message = 'The prebuilt DMG is for Apple Silicon Macs. On an Intel Mac, build Kinora from source.';
-      } else if (os !== 'macos' && (architecture === 'arm' || architecture === 'x86-32')) {
+      if (os !== 'macos' && architecture.endsWith('-32')) {
         unsupported = true;
         message = 'There is no prebuilt package for this processor. Build Kinora from source.';
       } else if (chromeOS) {
@@ -170,13 +180,14 @@
       if (unsupported) {
         setButton('Build Kinora from source', anchor('build'));
       } else {
-        const asset = release?.assets[platform.package];
+        const arch = os === 'macos' ? 'universal' : architecture;
+        const asset = release?.assets[platform.package + '-' + arch];
         setButton(
           asset ? 'Download for ' + platform.name : 'Install on ' + platform.name,
           asset || anchor(os),
-          asset && onDownloadPage ? platform.detail : '',
+          asset && onDownloadPage ? platform.detail + ' · ' + platform.arch[arch] : '',
         );
-        const match = document.querySelector('#' + os + ' [data-platform-match]');
+        const match = document.querySelector('#' + os + ' [data-platform-match="' + arch + '"]');
         if (match && !chromeOS) match.hidden = false;
       }
     }

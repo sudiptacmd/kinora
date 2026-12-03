@@ -114,7 +114,7 @@ Demuxing and decoding run in a separate sandboxed process. Kinora validates the 
 
 ### Screenshot credits
 
-Screenshots show *Big Buck Bunny*, *Sintel* and *Tears of Steel* (© Blender Foundation, CC BY 3.0/4.0) and photos from Wikimedia Commons under their stated licences.
+Screenshot media comes from the [*Sintel* trailer](https://durian.blender.org/) and the [*Big Buck Bunny* trailer](https://peach.blender.org/), © Blender Foundation and licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The photo viewer shows stills from the same trailers. The subtitle lines and chapter names are original to Kinora.
 
 ---
 
@@ -201,7 +201,7 @@ Kinora reports a playback error and offers Retry, which starts a fresh decoder w
 
 https://sudiptacmd.github.io/kinora/download/
 
-Kinora is free and open source. Prebuilt packages target Windows x64, Apple Silicon Macs and x86_64 Linux.
+Kinora is free and open source. Get packages for Windows (x64 and ARM64), macOS (Intel and Apple silicon), and Linux (x86_64 and aarch64).
 
 First public release: `v0.1.0-beta`. If packages aren’t listed on GitHub yet, [build from source](https://sudiptacmd.github.io/kinora/download/#build).
 
@@ -213,11 +213,7 @@ First public release: `v0.1.0-beta`. If packages aren’t listed on GitHub yet, 
 
 #### Windows
 
-x64
-
-[Get the MSI installer](https://github.com/sudiptacmd/kinora/releases)
-
-[Get the portable ZIP](https://github.com/sudiptacmd/kinora/releases)
+[MSI installers and portable ZIPs for x64 and ARM64](https://github.com/sudiptacmd/kinora/releases).
 
 Run the MSI for a Start menu shortcut and optional file associations. For the portable package, extract the ZIP and run `kinora.exe`.
 
@@ -225,21 +221,13 @@ Windows SmartScreen may show a prompt because Windows builds are unsigned. Verif
 
 #### macOS
 
-Apple Silicon
+[Universal DMG for Intel and Apple silicon](https://github.com/sudiptacmd/kinora/releases).
 
-[Get the DMG](https://github.com/sudiptacmd/kinora/releases)
-
-Open the DMG and drag Kinora into Applications. The app is ad-hoc signed and requires a first-launch approval because it hasn’t been notarized. Right-click the app and choose **Open**, or use **Open Anyway** under System Settings → Privacy & Security if macOS blocks it.
-
-On an Intel Mac, [build from source](https://sudiptacmd.github.io/kinora/download/#build).
+Open the DMG and drag Kinora into Applications. The app is ad-hoc signed. On first launch, right-click the app and choose **Open**. If macOS blocks it, use **Open Anyway** under System Settings → Privacy & Security.
 
 #### Linux
 
-x86_64
-
-[Get the AppImage](https://github.com/sudiptacmd/kinora/releases)
-
-[Get the tar.gz](https://github.com/sudiptacmd/kinora/releases)
+[AppImage, Debian/Ubuntu (.deb), Fedora/openSUSE (.rpm) and tar.gz for x86_64 and aarch64](https://github.com/sudiptacmd/kinora/releases).
 
 Make the AppImage executable and run it.
 
@@ -248,7 +236,14 @@ chmod +x Kinora-*.AppImage
 ./Kinora-*.AppImage
 ```
 
-The AppImage needs FUSE 2 (`libfuse2`). Without it, pass `--appimage-extract-and-run`. For the tar.gz, unpack it and run `./kinora`. ChromeOS users can use the Linux development environment. On ARM Linux, [build from source](https://sudiptacmd.github.io/kinora/download/#build).
+The AppImage needs FUSE 2 (`libfuse2`). Without it, pass `--appimage-extract-and-run`.
+
+- **Debian/Ubuntu:** `sudo apt install ./Kinora-…-linux-x86_64.deb`
+- **Fedora:** `sudo dnf install ./Kinora-…-linux-x86_64.rpm`
+- **openSUSE:** `sudo zypper install ./Kinora-…-linux-x86_64.rpm`
+- **tar.gz:** Extract the archive and run `./kinora`.
+
+Use the exact filename you downloaded, including its version and architecture. ChromeOS users can follow these instructions in the Linux development environment.
 
 ### Verify your download
 
@@ -324,7 +319,7 @@ Yes. Kinora is open source under the Mozilla Public License 2.0.
 
 #### Which operating systems does Kinora support?
 
-Kinora runs on Windows, macOS and Linux. Check the [package list](https://sudiptacmd.github.io/kinora/download/#platforms) for supported CPU architectures.
+Kinora runs on Windows (x64 and ARM64), macOS (Intel and Apple silicon), and Linux (x86_64 and aarch64). See the [package list](https://sudiptacmd.github.io/kinora/download/#platforms) for download options.
 
 #### Is there a mobile app?
 
