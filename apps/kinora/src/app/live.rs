@@ -27,7 +27,7 @@ use kinora_media::rt::{CamDecoderClient, CameraEngineImpl, ClientOutput};
 use kinora_together::rt::{Room, RoomSnapshot};
 use kinora_voice::backend::selection_exists;
 use kinora_voice::{
-    CpalMicBackend, FakeMicBackend, MicBackend, OutputBackend, RtVoiceEngine, VadKind, VoiceConfig,
+    CpalMicBackend, FakeMicBackend, MicBackend, OutputBackend, RtVoiceEngine, VoiceConfig,
 };
 use tokio::sync::watch;
 
@@ -308,15 +308,14 @@ impl Live {
             return Ok(voice);
         }
         let fake = fake_mic();
-        let mut cfg = VoiceConfig {
-            local: self.me,
-            ..VoiceConfig::default()
+        let cfg = if fake {
+            VoiceConfig::fake_mic(self.me)
+        } else {
+            VoiceConfig {
+                local: self.me,
+                ..VoiceConfig::default()
+            }
         };
-        if fake {
-            // A synthetic tone is not speech to the VAD and has nothing to echo-cancel.
-            cfg.vad = VadKind::Energy;
-            cfg.dtx = false;
-        }
         let transport: Arc<dyn MediaTransport> = Arc::new(self.room.clone());
         self.voice_generation = crate::voicehub::generation();
         let voice = Arc::new(RtVoiceEngine::new(
@@ -363,6 +362,10 @@ fn watch_voice(voice: &Arc<RtVoiceEngine>) {
                     tracing::info!(
                         target: "kinora::voice",
                         packets = arrivals.packets,
+                        sent = arrivals.sent,
+                        no_room = arrivals.send_no_room,
+                        send_errors = arrivals.send_errors,
+                        decode_errors = arrivals.decode_errors,
                         max_gap_ms = arrivals.max_gap_ms,
                         longest_gap_ms = longest,
                         concealed_frames = plc,

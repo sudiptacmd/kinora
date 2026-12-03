@@ -830,7 +830,11 @@ async fn serve_stream(
         (Dialect::Legacy, Message::Range(range)) => (range, false),
         (Dialect::V2, Message::RangeV2(range, urgent)) => (range, urgent),
         (Dialect::V2, Message::MovieOpen(request)) if movie.is_some() => {
-            return serve_movie(movie.expect("movie host"), send, recv, request).await;
+            let served = serve_movie(movie.expect("movie host"), send, recv, request).await;
+            if let Err(error) = &served {
+                tracing::warn!(target: "kinora::tier", %error, tier = ?request.tier, start_us = request.start_us, "movie stream ended with an error");
+            }
+            return served;
         }
         _ => return Err(ProtocolError::Unexpected("message on range stream").into()),
     };

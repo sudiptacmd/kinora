@@ -19,13 +19,16 @@ pub(crate) fn range_bps(movie_bps: u64) -> u64 {
     movie_bps.saturating_mul(2).max(8_000_000)
 }
 
+/// Tiers up to this bitrate are the ones slow links play (360p and 480p).
+pub(crate) const SLOW_LINK_TIER_BPS: u64 = 1_200_000;
+
 /// Rate at which the first fragment of a tier is sent: the guest is waiting on it.
 pub(crate) const OPENING_FRAGMENT_BPS: u64 = 40_000_000;
 
 /// How far ahead of the host's playhead a tier stream is sent, in movie microseconds. Tiers
 /// that small links play get a deeper buffer: it is cheap in bytes and is what rides out a dip.
 pub(crate) fn prefetch_us(tier_bps: u64) -> kinora_core::Micros {
-    if tier_bps <= 1_200_000 {
+    if tier_bps <= SLOW_LINK_TIER_BPS {
         14_000_000
     } else {
         8_000_000

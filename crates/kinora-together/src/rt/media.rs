@@ -17,8 +17,12 @@ use crate::protocol::media::{
 };
 use crate::session::require_end;
 
-static VOICE_PACKETS: AtomicU64 = AtomicU64::new(0);
-static VOICE_MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
+static VOICE_PACKETS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static VOICE_MAX_GAP_US: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static VOICE_SENT: AtomicU64 = AtomicU64::new(0);
+static VOICE_SEND_NO_ROOM: AtomicU64 = AtomicU64::new(0);
+static VOICE_SEND_ERR: AtomicU64 = AtomicU64::new(0);
+static VOICE_DECODE_ERR: AtomicU64 = AtomicU64::new(0);
 
 /// Voice datagrams that reached this process, and the longest silence between two of them since
 /// the last call. Measured where they come off the wire, so a stalled player does not hide a gap.
@@ -29,14 +33,42 @@ pub struct VoiceArrivals {
     pub packets: u64,
     /// Longest gap between consecutive packets since the previous call, in milliseconds.
     pub max_gap_ms: u64,
+    /// Voice packets handed to the connection to send.
+    pub sent: u64,
+    /// Voice packets not sent because the connection had no datagram room for them.
+    pub send_no_room: u64,
+    /// Voice packets the connection refused.
+    pub send_errors: u64,
+    /// Datagrams received that were not valid voice packets.
+    pub decode_errors: u64,
 }
 
-/// Read (and reset) the voice arrival gap.
-pub fn voice_arrivals() -> VoiceArrivals {
+fn arrivals(side: usize) -> VoiceArrivals {
     VoiceArrivals {
-        packets: VOICE_PACKETS.load(Ordering::Relaxed),
-        max_gap_ms: VOICE_MAX_GAP_US.swap(0, Ordering::Relaxed) / 1000,
+        packets: VOICE_PACKETS[side].load(Ordering::Relaxed),
+        max_gap_ms: VOICE_MAX_GAP_US[side].swap(0, Ordering::Relaxed) / 1000,
+        sent: VOICE_SENT.load(Ordering::Relaxed),
+        send_no_room: VOICE_SEND_NO_ROOM.load(Ordering::Relaxed),
+        send_errors: VOICE_SEND_ERR.load(Ordering::Relaxed),
+        decode_errors: VOICE_DECODE_ERR.load(Ordering::Relaxed),
     }
+}
+
+/// Read (and reset) the voice arrival gap of whichever side this process is (a guest hears the
+/// host, the host hears its guests).
+pub fn voice_arrivals() -> VoiceArrivals {
+    let (guest, host) = (arrivals(0), arrivals(1));
+    VoiceArrivals {
+        packets: guest.packets + host.packets,
+        max_gap_ms: guest.max_gap_ms.max(host.max_gap_ms),
+        ..guest
+    }
+}
+
+/// Voice reaching guests from the host, and voice reaching the host from guests, separately
+/// (for tests that run both in one process). Each gap is the longest since the previous call.
+pub fn voice_arrivals_by_direction() -> (VoiceArrivals, VoiceArrivals) {
+    (arrivals(0), arrivals(1))
 }
 
 const IN_FLIGHT_VIDEO: usize = 8;
@@ -101,7 +133,12 @@ impl PeerLink {
             .max_datagram_size()
             .is_some_and(|size| wire.len() <= size.min(1000))
         {
-            let _ = self.connection.send_datagram(wire);
+            match self.connection.send_datagram(wire) {
+                Ok(()) => VOICE_SENT.fetch_add(1, Ordering::Relaxed),
+                Err(_) => VOICE_SEND_ERR.fetch_add(1, Ordering::Relaxed),
+            };
+        } else {
+            VOICE_SEND_NO_ROOM.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -137,13 +174,18 @@ pub(crate) async fn run_media(
     let voice = async {
         let mut last: Option<Instant> = None;
         while let Ok(data) = connection.read_datagram().await {
-            if let Ok(packet) = decode_audio(&data) {
+            let Ok(packet) = decode_audio(&data) else {
+                VOICE_DECODE_ERR.fetch_add(1, Ordering::Relaxed);
+                continue;
+            };
+            {
                 let now = Instant::now();
+                let side = usize::from(remote.is_some());
                 if let Some(last) = last.replace(now) {
                     let gap = now.duration_since(last).as_micros() as u64;
-                    VOICE_MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
+                    VOICE_MAX_GAP_US[side].fetch_max(gap, Ordering::Relaxed);
                 }
-                VOICE_PACKETS.fetch_add(1, Ordering::Relaxed);
+                VOICE_PACKETS[side].fetch_add(1, Ordering::Relaxed);
                 room.incoming_audio(remote, packet, data.len());
             }
         }

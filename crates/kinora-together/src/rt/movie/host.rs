@@ -699,8 +699,14 @@ pub(crate) async fn serve_movie(
         .as_ref()
         .and_then(|c| c.bitrate(lease.start.tier))
         .unwrap_or(1_000_000);
-    let rate = qos::range_bps(bps);
-    // Low tiers are for slow links: keep more of them buffered, it costs little.
+    // Low tiers are for slow links, where a burst at the usual 8 Mbit/s fills the bottleneck
+    // queue and holds voice behind the movie: send them just above their own bitrate.
+    let rate = if bps <= qos::SLOW_LINK_TIER_BPS {
+        bps.saturating_mul(11) / 5
+    } else {
+        qos::range_bps(bps)
+    };
+    // Low tiers get a deeper buffer: keep more of them buffered, it costs little.
     let prefetch_us = qos::prefetch_us(bps);
     let tier_rate = rate;
     // The previous fragment may still be on its way when the next is written: the guest asks one

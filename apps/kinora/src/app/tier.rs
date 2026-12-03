@@ -28,7 +28,7 @@ pub type PlanSlot = Arc<Mutex<Option<Result<StartPlan, String>>>>;
 /// Below this much buffered playback a switch asks the host for its fragment ahead of prefetch.
 const URGENT_BUFFER: Duration = Duration::from_secs(6);
 /// How long to wait before asking again after a switch failed.
-const RETRY_AFTER: Duration = Duration::from_secs(4);
+const RETRY_AFTER: Duration = Duration::from_secs(2);
 /// A switch that has not taken over after this long is abandoned.
 const GIVE_UP: Duration = Duration::from_secs(15);
 
@@ -391,7 +391,7 @@ impl App {
         let mut pending = match result {
             Ok(pending) => pending,
             Err(error) => {
-                tracing::warn!(%error, tier = ?request.tier, "quality switch not prepared");
+                tracing::warn!(%error, tier = ?request.tier, start_us = request.start_us, epoch = request.epoch, "quality switch not prepared");
                 movie.reject(request);
                 self.tg.tier.since = None;
                 self.tg.tier.retry_at = Some(Instant::now() + RETRY_AFTER);

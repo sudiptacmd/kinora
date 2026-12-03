@@ -48,6 +48,28 @@ pub struct VoiceConfig {
     pub master_volume: f32,
 }
 
+impl VoiceConfig {
+    /// For a fake (synthetic tone) microphone, as the scripted two-instance runs and tests use.
+    /// Every instance plays the same tone, so the echo canceller would remove each one's
+    /// microphone as the other's echo and noise suppression would learn a steady tone as noise:
+    /// voice would fall silent a few seconds in. The signal is left alone.
+    pub fn fake_mic(local: kinora_core::rt::ParticipantId) -> Self {
+        Self {
+            local,
+            vad: VadKind::Energy,
+            dtx: false,
+            mic_mode: MicMode::OpenMic,
+            apm: ApmConfig {
+                high_pass: false,
+                echo_cancellation: false,
+                noise_suppression: crate::apm::NoiseLevel::Off,
+                auto_gain: false,
+            },
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {

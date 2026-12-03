@@ -403,7 +403,8 @@ enjoy in lower quality."* This overrides D8 ("Experimental, may slip"): the movi
   cache says nothing about the link (it jitters between empty and full), so it counts only when range reads are
   piling up unanswered. **Landing:** the replacement's keyframe boundary is the playhead plus the time the last
   replacements took to arrive (so it lands ahead, not behind); fragments are requested one ahead of the last so a
-  slow link is never idle for a round trip.
+  slow link is never idle for a round trip. **Voice first:** tiers a slow link plays (up to 1.2 Mbit/s) are sent at 2.2x
+  their own bitrate instead of 8 Mbit/s, so the bottleneck queue stays short and voice is not held behind the movie.
 * **How (extends TL):** the host runs **one transcode session per tier in use** (not per viewer), shared by all
   viewers on that tier, following host playback; at most **2 concurrent transcoded tiers** (configurable), further
   requests snap to the nearest active tier. Bitrate ladder (H.264 / VP9), video only: 1080p 5 / 3.5 Mbps, 720p 2.8 / 1.8,

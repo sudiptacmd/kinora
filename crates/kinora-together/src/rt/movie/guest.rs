@@ -287,6 +287,17 @@ impl GuestMovie {
             _ => 1_500_000,
         };
         let start_us = Self::boundary(&playback, catalog, current, playhead_us, lead_us);
+        // A boundary at the end of the movie has nothing to serve (the host answers with the end
+        // of the stream): finish on the tier that is playing.
+        if self.0.source_bps > 0
+            && current.is_some()
+            && target != Tier::Original
+            && start_us.saturating_add(MOVIE_GOP_US)
+                >= (self.0.size as f64 * 8.0 / self.0.source_bps as f64 * 1e6) as Micros
+        {
+            playback.abr.reject();
+            return None;
+        }
         let request = MovieSwitch {
             tier: target,
             epoch: catalog.epoch,

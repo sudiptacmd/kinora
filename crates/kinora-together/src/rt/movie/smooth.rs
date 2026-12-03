@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 use kinora_core::Micros;
 use kinora_core::PlaybackState;
-use kinora_core::rt::{MediaState, MicMode, MicState, ParticipantId, Tier, VoiceEngine};
+use kinora_core::rt::{MediaState, MicState, ParticipantId, Tier, VoiceEngine};
 use kinora_voice::testing::SimOutput;
-use kinora_voice::{FakeMicBackend, FakeSignal, RtVoiceEngine, VadKind, VoiceConfig};
+use kinora_voice::{FakeMicBackend, FakeSignal, RtVoiceEngine, VoiceConfig};
 
 use super::{GuestMovie, Ladder, LiveProgress, MovieSwitch, PendingMovie, Sighting, StartPlan};
 use crate::{GuestOptions, GuestSession, HostSession, NetworkMode, local_time_us};
@@ -183,8 +183,10 @@ struct Report {
     tiers: Vec<(f64, Tier)>,
     /// Stalls as (seconds into playback, length in ms).
     stalls: Vec<(f64, u64)>,
-    /// Longest silence between two voice packets reaching the guest, milliseconds.
+    /// Longest silence between two voice packets reaching the guest (from the host), milliseconds.
     voice_gap_ms: u64,
+    /// Likewise reaching the host from the guest (0 when the guest is not talking).
+    voice_gap_up_ms: u64,
 }
 
 impl Report {
@@ -365,20 +367,14 @@ impl Run {
     }
 }
 
-/// The host talks: a 440 Hz fake microphone through the real voice engine, over the room's own
+/// Someone talks: a 440 Hz fake microphone through the real voice engine, over the room's own
 /// connection, for the whole run.
-fn host_talks(room: &crate::rt::Room) -> Arc<RtVoiceEngine> {
+fn talks(room: &crate::rt::Room, local: ParticipantId) -> Arc<RtVoiceEngine> {
     let engine = RtVoiceEngine::new(
         Arc::new(room.clone()),
         Arc::new(FakeMicBackend::new(FakeSignal::parse("sine:440").unwrap())),
         Arc::new(SimOutput::new(48_000, 1)),
-        VoiceConfig {
-            local: ParticipantId::HOST,
-            vad: VadKind::Energy,
-            dtx: false,
-            mic_mode: MicMode::OpenMic,
-            ..VoiceConfig::default()
-        },
+        VoiceConfig::fake_mic(local),
     )
     .unwrap();
     engine.start_capture().unwrap();
@@ -413,7 +409,7 @@ async fn rig(
     host.movie().install(Arc::new(transcoder)).unwrap();
     host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
         .unwrap();
-    let voice = host_talks(&host.room());
+    let voice = talks(&host.room(), ParticipantId::HOST);
     let guest = GuestSession::connect(
         &host.ticket().unwrap(),
         GuestOptions {
@@ -436,6 +432,8 @@ struct Scenario {
     choice: Option<Tier>,
     /// Go back to Auto at this second.
     auto_at: Option<f64>,
+    /// The guest talks too (voice both ways).
+    guest_talks: bool,
 }
 
 /// Join, play, and report what the viewer experienced.
@@ -520,16 +518,24 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
     };
     let mut rate = scenario.rates[0].1;
     let mut last = Instant::now();
-    let _ = crate::rt::voice_arrivals();
+    let _ = crate::rt::voice_arrivals_by_direction();
+    let _guest_voice = scenario.guest_talks.then(|| {
+        let room = run.guest.room();
+        let me = room.participant_id().expect("guest id");
+        talks(&room, me)
+    });
     let mut next_tick = Instant::now() + TICK;
     while started.elapsed().as_secs_f64() < scenario.secs {
         tokio::time::sleep(Duration::from_millis(20)).await;
         let now = Instant::now();
         run.advance(now, now - last);
         last = now;
-        let voice = crate::rt::voice_arrivals();
-        if voice.packets > 20 {
-            run.report.voice_gap_ms = run.report.voice_gap_ms.max(voice.max_gap_ms);
+        let (down, up) = crate::rt::voice_arrivals_by_direction();
+        if down.packets > 20 {
+            run.report.voice_gap_ms = run.report.voice_gap_ms.max(down.max_gap_ms);
+        }
+        if up.packets > 20 {
+            run.report.voice_gap_up_ms = run.report.voice_gap_up_ms.max(up.max_gap_ms);
         }
         let due = scenario
             .rates
@@ -554,13 +560,18 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
         }
     }
     eprintln!(
-        "voice: longest gap between packets {} ms",
-        run.report.voice_gap_ms
+        "voice: longest gap host to guest {} ms, guest to host {} ms",
+        run.report.voice_gap_ms, run.report.voice_gap_up_ms
     );
     assert!(
         run.report.voice_gap_ms <= 200,
         "voice gap {} ms",
         run.report.voice_gap_ms
+    );
+    assert!(
+        run.report.voice_gap_up_ms <= 200,
+        "voice gap up {} ms",
+        run.report.voice_gap_up_ms
     );
     eprintln!("tiers {:?}", run.report.tiers);
     eprintln!("stalls {:?}", run.report.stalls);
@@ -584,6 +595,7 @@ async fn joining_on_a_one_megabit_link_starts_fast_and_plays_without_stalls() {
             rates: &[(0.0, 1_000_000)],
             choice: None,
             auto_at: None,
+            guest_talks: false,
         },
     )
     .await;
@@ -621,6 +633,7 @@ async fn a_sudden_collapse_to_one_megabit_switches_once_and_keeps_playing() {
             rates: &[(0.0, 4_000_000), (14.0, 1_000_000)],
             choice: Some(Tier::P720),
             auto_at: Some(4.0),
+            guest_talks: false,
         },
     )
     .await;
@@ -657,6 +670,7 @@ async fn a_collapse_while_playing_the_original_lands_ahead_and_plays_on() {
             rates: &[(0.0, 20_000_000), (15.0, 1_000_000)],
             choice: None,
             auto_at: None,
+            guest_talks: false,
         },
     )
     .await;
@@ -701,6 +715,7 @@ async fn a_healthy_link_never_switches_and_never_stalls() {
             ],
             choice: None,
             auto_at: None,
+            guest_talks: false,
         },
     )
     .await;
@@ -713,5 +728,37 @@ async fn a_healthy_link_never_switches_and_never_stalls() {
         report.longest_after(0.0) <= 500,
         "stalls {:?}",
         report.stalls
+    );
+}
+
+/// Voice must outlive everything the movie does: a minute of talking both ways over the real
+/// connection while the ladder switches tiers (the link falls, then recovers). Regression for a
+/// voice stream that went silent a few seconds in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn voice_stays_continuous_both_ways_while_the_movie_switches_tiers() {
+    let Some((_clip, host, guest, _voice)) = rig(80, "voice").await else {
+        eprintln!("ffmpeg CLI cannot make a fixture: skipping");
+        return;
+    };
+    let report = play(
+        &host,
+        guest,
+        Scenario {
+            secs: 65.0,
+            rates: &[(0.0, 4_000_000), (15.0, 1_000_000), (40.0, 6_000_000)],
+            choice: Some(Tier::P720),
+            auto_at: Some(4.0),
+            guest_talks: true,
+        },
+    )
+    .await;
+    eprintln!(
+        "SMOOTH voice both ways: tiers {:?}, up {} ms, down {} ms",
+        report.tiers, report.voice_gap_up_ms, report.voice_gap_ms
+    );
+    assert!(report.switches() >= 2, "{:?}", report.tiers);
+    assert!(
+        report.voice_gap_up_ms > 0,
+        "the guest's voice never arrived"
     );
 }
