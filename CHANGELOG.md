@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta] - 2026-12-03
+
 Watch Together v2: talk and see each other while you watch.
 
 ### Added
@@ -86,5 +88,6 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.1.0-beta...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.0-beta...HEAD
+[0.2.0-beta]: https://github.com/sudiptacmd/kinora/compare/v0.1.0-beta...v0.2.0-beta
 [0.1.0-beta]: https://github.com/sudiptacmd/kinora/releases/tag/v0.1.0-beta
