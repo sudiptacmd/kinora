@@ -15,9 +15,9 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Subscription, Task};
 use kinora_core::VideoFrame;
 use kinora_core::rt::{
-    CamState, CamTier, CameraEngine, CameraEvent, DeviceInfo, DeviceKind, MediaState, MicMode,
-    MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy, RtError, Tier, VoiceEngine,
-    VoiceEvent,
+    CamLimit, CamState, CamTier, CameraEngine, CameraEvent, DeviceInfo, DeviceKind, MediaState,
+    MicMode, MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy, RtError, Tier,
+    VoiceEngine, VoiceEvent,
 };
 use kinora_media::rt::CameraEngineImpl;
 use kinora_together::rt::{Room, RoomSnapshot};
@@ -64,6 +64,7 @@ pub struct Participant {
     pub mic_allowed: bool,
     pub cam_allowed: bool,
     pub cam_cap: Option<CamTier>,
+    pub cam_limit: CamLimit,
     /// Smoothed speaking ring, 0.0 to 1.0.
     pub ring: f32,
 }
@@ -85,6 +86,7 @@ impl Participant {
             mic_allowed: true,
             cam_allowed: true,
             cam_cap: None,
+            cam_limit: CamLimit::Full,
             ring: 0.0,
         }
     }
@@ -1395,6 +1397,11 @@ impl State {
             return Vec::new();
         };
         let old = std::mem::take(&mut self.parts);
+        let download = snap
+            .participants
+            .iter()
+            .find(|p| p.id == me)
+            .map_or(CamLimit::Full, |p| p.route_quality.cam_limit);
         let mut parts = Vec::with_capacity(snap.participants.len());
         for p in &snap.participants {
             let prev = old.iter().find(|o| o.id == p.id);
@@ -1417,6 +1424,24 @@ impl State {
             part.mic_allowed = p.policy.is_none_or(|x| x.allow_mic);
             part.cam_allowed = p.policy.is_none_or(|x| x.allow_cam);
             part.cam_cap = p.policy.and_then(|x| x.cam_cap);
+            part.cam_limit = p.route_quality.cam_send_limit;
+            if !you {
+                part.cam_limit = part.cam_limit.min(download);
+            }
+            let normal_tier = if part.host {
+                CamTier::High
+            } else {
+                snap.state
+                    .cam_budget
+                    .tier
+                    .min(part.cam_cap.unwrap_or(CamTier::High))
+            };
+            if part.cam_limit.allows(normal_tier) {
+                part.cam_limit = CamLimit::Full;
+            }
+            if !you && prev.is_some_and(|old| old.cam_limit != part.cam_limit) {
+                self.frames.remove(&p.id.0);
+            }
             part.media = p.media;
             if let Some(prev) = prev {
                 part.gain = prev.gain;
@@ -1503,7 +1528,12 @@ impl State {
         let visible = self.tile_ids();
         for f in frames {
             // Frames of people whose tile is not on screen are dropped (hidden, off, left).
-            if visible.contains(&f.sender.0) {
+            if visible.contains(&f.sender.0)
+                && self
+                    .parts
+                    .iter()
+                    .any(|p| p.id == f.sender && p.cam_limit != CamLimit::Paused)
+            {
                 self.frame_serial += 1;
                 self.frames.insert(f.sender.0, (f.frame, self.frame_serial));
             }

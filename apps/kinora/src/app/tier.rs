@@ -3,17 +3,17 @@
 //! `GuestMovie` decides (Auto from goodput and buffer, or the viewer's choice, within the host's
 //! cap) and fetches the first fragment of the chosen tier. This module hands the new byte source
 //! to the engine, which pre-rolls a second sandboxed decoder and takes over at the keyframe
-//! boundary while the old one keeps playing. Original is just another source: a fresh seekable
-//! range reader.
+//! boundary while the old one keeps playing. Upgrading to Original also warms its range reader
+//! ahead of the handover.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use iced::Task;
 use kinora_core::rt::Tier;
-use kinora_together::GuestHandle;
 use kinora_together::rt::movie::{
-    GuestMovie, Ladder, LiveProgress, MovieSwitch, PendingMovie, Sighting, StartPlan,
+    GuestMovie, Ladder, LiveProgress, MovieSwitch, ORIGINAL_PREROLL_TIMEOUT, PendingMovie,
+    Sighting, StartPlan,
 };
 
 use super::together::Msg;
@@ -226,27 +226,39 @@ impl App {
         let Some(state) = movie.state() else {
             return Task::none();
         };
-        if self
-            .tg
-            .tier
-            .since
-            .is_some_and(|t| now.duration_since(t) > GIVE_UP)
-        {
+        let tier = &mut self.tg.tier;
+        let upgrade = tier
+            .request
+            .or_else(|| tier.staged.as_ref().map(|staged| staged.request))
+            .is_some_and(|request| request.original_upgrade);
+        let timeout = if upgrade {
+            ORIGINAL_PREROLL_TIMEOUT
+        } else {
+            GIVE_UP
+        };
+        if tier.since.is_some_and(|t| now.duration_since(t) > timeout) {
             // A congested link cannot finish this switch: forget it so the ladder can pick again.
             tracing::warn!("quality switch timed out");
-            if let Some(request) = self.tg.tier.request.take() {
+            if let Some(request) = tier.request.take() {
                 movie.reject(request);
             }
-            if self.tg.tier.staged.take().is_some() {
+            if let Some(staged) = tier.staged.take() {
                 self.engine.cancel_switch();
+                movie.reject(staged.request);
             }
-            self.tg.tier.inflight = false;
-            self.tg.tier.since = None;
+            tier.inflight = false;
+            tier.since = None;
+            tier.retry_at = Some(now + RETRY_AFTER);
         }
-        if self.tg.tier.staged.is_some() && state.pending.is_none() {
+        if let Some(staged) = self
+            .tg
+            .tier
+            .staged
+            .take_if(|staged| !movie.is_pending(staged.request))
+        {
             // The viewer's choice, the host's cap or the host's position changed underneath it.
             self.engine.cancel_switch();
-            self.tg.tier.staged = None;
+            movie.reject(staged.request);
             self.tg.tier.since = None;
         }
         let playhead = self.engine.position();
@@ -290,16 +302,13 @@ impl App {
             .replace(now)
             .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         let tier = &self.tg.tier;
-        if reading.quiet {
-            return Task::none();
-        }
         let switching = tier.inflight || tier.staged.is_some();
         if let Some(live) = &tier.live {
-            live.set_hold(switching);
+            // Original fills in the background. The current tier remains fully fed until cutover.
+            live.set_hold(switching && !upgrade);
         }
-        movie.hold_original(switching && tier.live.is_none());
-        if tier.inflight
-            || tier.staged.is_some()
+        if reading.quiet
+            || switching
             || tier.retry_at.is_some_and(|at| now < at)
             || (reading.goodput_bps == 0 && !tier.started)
         {
@@ -334,10 +343,11 @@ impl App {
     fn tier_event(&mut self, movie: &GuestMovie, event: SwitchEvent, now: Instant) {
         match event {
             SwitchEvent::Committed(id) => {
-                self.tg.tier.since = None;
-                let Some(staged) = self.tg.tier.staged.take().filter(|s| s.id == id) else {
+                let staged = &mut self.tg.tier.staged;
+                let Some(staged) = staged.take_if(|s| s.id == id) else {
                     return;
                 };
+                self.tg.tier.since = None;
                 match movie.commit(&staged.pending) {
                     Ok(true) => {
                         self.tg.tier.started = true;
@@ -354,12 +364,12 @@ impl App {
                 }
             }
             SwitchEvent::Failed(id, error) => {
-                tracing::warn!(%error, "quality switch failed");
-                self.tg.tier.since = None;
-                if let Some(staged) = self.tg.tier.staged.take().filter(|s| s.id == id) {
+                if let Some(staged) = self.tg.tier.staged.take_if(|s| s.id == id) {
+                    tracing::warn!(%error, "quality switch failed");
+                    self.tg.tier.since = None;
                     movie.reject(staged.request);
+                    self.tg.tier.retry_at = Some(now + RETRY_AFTER);
                 }
-                self.tg.tier.retry_at = Some(now + RETRY_AFTER);
             }
             SwitchEvent::LiveFailed(error) => {
                 tracing::warn!(%error, "live quality tier failed; reopening");
@@ -398,6 +408,11 @@ impl App {
                 return;
             }
         };
+        if !movie.is_pending(request) {
+            movie.reject(request);
+            self.tg.tier.since = None;
+            return;
+        }
         let tier = pending.start.tier;
         if tier == Tier::Original && self.tg.tier.live.is_none() {
             // Already playing the original: only tell the host.
@@ -419,17 +434,16 @@ impl App {
                 (SwitchSource::Live(Box::new(reader)), Some(progress), cancel)
             }
             None => {
-                let Some(file) = original_reader(guest) else {
+                let Some(file) = guest.fresh_original() else {
                     movie.reject(request);
                     return;
                 };
                 let cancel = file.canceller();
-                let meta = guest.file_meta();
                 (
-                    SwitchSource::Reader {
-                        size: file.len(),
-                        name: Some(meta.name.clone()),
-                        reader: Box::new(file),
+                    SwitchSource::Original {
+                        file: Box::new(file),
+                        name: guest.file_meta().name.clone(),
+                        upgrade: request.original_upgrade,
                     },
                     None,
                     cancel,
@@ -457,8 +471,4 @@ impl App {
             live,
         });
     }
-}
-
-fn original_reader(guest: &GuestHandle) -> Option<kinora_together::RemoteFile> {
-    guest.fresh_original()
 }

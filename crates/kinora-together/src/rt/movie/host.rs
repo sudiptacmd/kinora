@@ -277,7 +277,7 @@ impl HostMovie {
             .send_if_modified(|viewers| viewers.remove(&id).is_some());
     }
 
-    pub(crate) fn playing(&self, id: ParticipantId, tier: Tier, cap: Tier) {
+    pub(crate) fn playing(&self, id: ParticipantId, tier: Tier, cap: Tier) -> bool {
         let state = self.state();
         if (tier == Tier::Original && original_allowed(&state, cap))
             || (tier <= cap
@@ -289,7 +289,14 @@ impl HostMovie {
             self.0
                 .viewers
                 .send_if_modified(|viewers| viewers.insert(id, tier) != Some(tier));
+            return true;
         }
+        false
+    }
+
+    /// Bitrate of a tier in the catalog; None for the original (the room knows its own).
+    pub(crate) fn bitrate_of(&self, tier: Tier) -> Option<u64> {
+        self.state().catalog.as_ref().and_then(|c| c.bitrate(tier))
     }
 
     pub(crate) fn original_allowed(&self, cap: Tier) -> bool {
@@ -621,17 +628,25 @@ pub(crate) struct MoviePeer {
 pub(crate) struct MoviePacer {
     bytes: AsyncMutex<qos::Pacer>,
     switch: RwLock<()>,
+    #[cfg(test)]
+    test_link: Arc<qos::TestLink>,
 }
 
 impl MoviePacer {
-    pub(crate) fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant, #[cfg(test)] test_link: Arc<qos::TestLink>) -> Self {
         Self {
             bytes: AsyncMutex::new(qos::Pacer(now)),
             switch: RwLock::new(()),
+            #[cfg(test)]
+            test_link,
         }
     }
 
     async fn pace(&self, len: usize, rate: u64) {
+        #[cfg(test)]
+        if self.test_link.pace(len).await {
+            return;
+        }
         let ready = self.bytes.lock().await.reserve(Instant::now(), len, rate);
         sleep_until(ready).await;
     }
@@ -689,8 +704,6 @@ pub(crate) async fn serve_movie(
         }
     };
     tokio::pin!(invalid);
-    write_control(Dialect::V2, &mut send, &Message::MovieStart(lease.start)).await?;
-    let mut index = lease.index;
     let bps = peer
         .host
         .0
@@ -699,6 +712,9 @@ pub(crate) async fn serve_movie(
         .as_ref()
         .and_then(|c| c.bitrate(lease.start.tier))
         .unwrap_or(1_000_000);
+    let _budget = peer.room.reserve_movie(peer.id, Some(bps));
+    write_control(Dialect::V2, &mut send, &Message::MovieStart(lease.start)).await?;
+    let mut index = lease.index;
     // Low tiers are for slow links, where a burst at the usual 8 Mbit/s fills the bottleneck
     // queue and holds voice behind the movie: send them just above their own bitrate.
     let rate = if bps <= qos::SLOW_LINK_TIER_BPS {
@@ -963,7 +979,7 @@ mod tests {
 
     #[tokio::test]
     async fn urgent_switch_paces_before_background_reads() {
-        let pacer = MoviePacer::new(Instant::now());
+        let pacer = MoviePacer::new(Instant::now(), Arc::default());
         let first_fragment = pacer.switch.write().await;
         let mut background = std::pin::pin!(pacer.pace_background(0, 1_000_000));
         tokio::select! {

@@ -3,10 +3,17 @@
 use std::time::{Duration, Instant};
 
 use kinora_core::rt::consts::VIDEO_DELTA_DEADLINE_MS;
-use kinora_core::rt::{CamTier, LinkStats, PriorityClass};
+use kinora_core::rt::{CamLimit, CamTier, LinkStats, PriorityClass};
 
 pub(crate) const RANGE_CHUNK_BYTES: usize = 4 * 1024;
 pub(crate) const URGENT_BUFFER_SECS: u64 = 6;
+
+/// Estimate on-wire bytes for streams and datagrams at the application boundary.
+pub(crate) fn stream_wire_bytes(payload: u64) -> u64 {
+    payload.saturating_mul(107).div_ceil(100)
+}
+
+pub(crate) const VOICE_WIRE_OVERHEAD_BYTES: u64 = 61;
 
 pub(crate) fn movie_bps(size: u64, duration_us: i64) -> u64 {
     if duration_us <= 0 {
@@ -43,20 +50,82 @@ pub(crate) fn range_priority(urgent: bool) -> PriorityClass {
     }
 }
 
-pub(crate) fn video_tier(stats: LinkStats, movie_bps: u64, participants: usize) -> Option<CamTier> {
+/// Voice reserved per incoming voice stream on a guest's downlink (Opus plus overhead).
+const VOICE_RESERVE_BPS: u64 = 48_000;
+/// Share of the measured goodput the budget plans with: the rest absorbs overhead and swings.
+const BUDGET_SHARE_PERCENT: u64 = 90;
+
+pub(crate) fn voice_budget_bps(streams: usize) -> u64 {
+    VOICE_RESERVE_BPS * streams as u64
+}
+
+pub(crate) fn movie_wire_bps(payload_bps: u64) -> u64 {
+    // Allow for transport overhead and variation between fragments at the same tier.
+    payload_bps.saturating_mul(110) / 100
+}
+
+/// Camera tiers that fit after reserving voice and the movie, including wire overhead.
+pub(crate) fn video_tier(
+    stats: LinkStats,
+    movie_bps: u64,
+    voice_streams: usize,
+    cameras: usize,
+) -> Option<CamLimit> {
     if stats.relayed && stats.rtt_ms > 300 {
-        return None;
+        return Some(CamLimit::Paused);
     }
     if stats.goodput_bps == 0 {
-        return Some(CamTier::High);
+        return None;
     }
-    let streams = participants.saturating_sub(1).max(1) as u64;
-    let reserved = movie_bps.saturating_mul(12) / 10 + 48_000 * streams;
-    let per_camera = stats.goodput_bps.saturating_sub(reserved) / streams;
-    CamTier::ALL
+    let capacity = stats.goodput_bps / 100 * BUDGET_SHARE_PERCENT;
+    let reserved = movie_wire_bps(movie_bps) + voice_budget_bps(voice_streams);
+    let per_camera = capacity.saturating_sub(reserved) / cameras.max(1) as u64;
+    let tier = CamTier::ALL
         .into_iter()
         .rev()
-        .find(|tier| u64::from(tier.wire_kbps()) * 1000 <= per_camera)
+        .find(|tier| u64::from(tier.wire_kbps()) * 1000 <= per_camera);
+    Some(match tier {
+        Some(CamTier::High) => CamLimit::Full,
+        Some(tier) => CamLimit::Tier(tier),
+        None => CamLimit::Paused,
+    })
+}
+
+const CAM_UP_AFTER: Duration = Duration::from_secs(10);
+
+/// Lower the camera ceiling immediately. Recover one tier at a time.
+#[derive(Debug, Default)]
+pub(crate) struct CamGovernor {
+    level: CamLimit,
+    better_since: Option<Instant>,
+}
+
+impl CamGovernor {
+    pub(crate) fn update(&mut self, now: Instant, affordable: Option<CamLimit>) -> CamLimit {
+        let Some(affordable) = affordable else {
+            self.better_since = None;
+            return self.level;
+        };
+        match affordable.cmp(&self.level) {
+            std::cmp::Ordering::Less => {
+                self.level = affordable;
+                self.better_since = None;
+            }
+            std::cmp::Ordering::Equal => self.better_since = None,
+            std::cmp::Ordering::Greater => {
+                let since = *self.better_since.get_or_insert(now);
+                if now.duration_since(since) >= CAM_UP_AFTER {
+                    self.level = match self.level {
+                        CamLimit::Paused => CamLimit::Tier(CamTier::Low),
+                        CamLimit::Tier(CamTier::Low) => CamLimit::Tier(CamTier::Standard),
+                        _ => CamLimit::Full,
+                    };
+                    self.better_since = None;
+                }
+            }
+        }
+        self.level
+    }
 }
 
 pub(crate) fn video_deadline(keyframe: bool) -> tokio::time::Instant {
@@ -84,6 +153,41 @@ impl Pacer {
     ) -> tokio::time::Instant {
         self.0 = self.0.max(now) + Duration::from_secs_f64(bytes as f64 * 8.0 / bps.max(1) as f64);
         self.0
+    }
+}
+
+/// Shared simulated wire for the camera-on loopback test. Camera and movie data reserve
+/// serialization time on the same link. Voice is sent immediately and charged to the link.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct TestLink {
+    rate: std::sync::atomic::AtomicU64,
+    next: std::sync::Mutex<Option<Pacer>>,
+}
+
+#[cfg(test)]
+impl TestLink {
+    #[cfg(feature = "ffmpeg-tests")]
+    pub(crate) fn set_rate(&self, rate: u64) {
+        self.rate.store(rate, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn reserve(&self, bytes: usize) -> Option<tokio::time::Instant> {
+        let rate = self.rate.load(std::sync::atomic::Ordering::Relaxed);
+        if rate == 0 {
+            return None;
+        }
+        let now = tokio::time::Instant::now();
+        let mut next = self.next.lock().expect("test link");
+        Some(next.get_or_insert(Pacer(now)).reserve(now, bytes, rate))
+    }
+
+    pub(crate) async fn pace(&self, bytes: usize) -> bool {
+        if let Some(ready) = self.reserve(stream_wire_bytes(bytes as u64) as usize) {
+            tokio::time::sleep_until(ready).await;
+            return true;
+        }
+        false
     }
 }
 
@@ -129,14 +233,70 @@ mod tests {
     }
 
     #[test]
+    fn one_megabit_guest_gets_voice_and_the_movie_first_then_a_small_camera() {
+        let stats = |goodput_bps| LinkStats {
+            goodput_bps,
+            ..LinkStats::default()
+        };
+        assert_eq!(
+            video_tier(stats(1_000_000), 546_000, 1, 1),
+            Some(CamLimit::Tier(CamTier::Low))
+        );
+        assert_eq!(
+            video_tier(stats(800_000), 546_000, 1, 1),
+            Some(CamLimit::Paused)
+        );
+        assert_eq!(
+            video_tier(stats(2_000_000), 546_000, 1, 1),
+            Some(CamLimit::Full)
+        );
+        assert_eq!(
+            video_tier(stats(1_000_000), 546_000, 2, 2),
+            Some(CamLimit::Paused)
+        );
+        // Guest upload carries a single camera and a single voice stream.
+        assert_eq!(
+            video_tier(stats(350_000), 0, 1, 1),
+            Some(CamLimit::Tier(CamTier::Low))
+        );
+        assert_eq!(video_tier(stats(160_000), 0, 1, 1), Some(CamLimit::Paused));
+    }
+
+    #[test]
+    fn cameras_step_down_at_once_and_up_one_tier_after_a_sustained_margin() {
+        use CamLimit::{Full, Paused, Tier};
+        let start = Instant::now();
+        let mut gov = CamGovernor::default();
+        let low = Tier(CamTier::Low);
+        let standard = Tier(CamTier::Standard);
+        let mut update = |secs, limit| gov.update(start + Duration::from_secs(secs), limit);
+        assert_eq!(update(0, Some(low)), low);
+        assert_eq!(update(1, Some(Full)), low);
+        assert_eq!(update(10, Some(Full)), low);
+        assert_eq!(update(11, Some(Full)), standard);
+        assert_eq!(update(12, Some(Paused)), Paused);
+        assert_eq!(update(13, Some(low)), Paused);
+        assert_eq!(update(20, None), Paused);
+        assert_eq!(update(22, Some(low)), Paused);
+        assert_eq!(update(32, Some(low)), low);
+    }
+
+    #[test]
     fn governor_keeps_voice_on_slow_paths_and_prefers_lower_camera_tiers() {
         let stats = LinkStats {
             goodput_bps: 10_000_000,
             ..LinkStats::default()
         };
-        assert_eq!(video_tier(stats, 4_000_000, 8), Some(CamTier::High));
-        assert_eq!(video_tier(stats, 7_300_000, 8), Some(CamTier::Low));
-        assert_eq!(video_tier(stats, 8_000_000, 8), None);
+        assert_eq!(video_tier(stats, 3_000_000, 7, 7), Some(CamLimit::Full));
+        assert_eq!(
+            video_tier(stats, 4_000_000, 7, 7),
+            Some(CamLimit::Tier(CamTier::Standard))
+        );
+        assert_eq!(
+            video_tier(stats, 7_100_000, 7, 7),
+            Some(CamLimit::Tier(CamTier::Low))
+        );
+        assert_eq!(video_tier(stats, 8_000_000, 7, 7), Some(CamLimit::Paused));
         assert_eq!(
             video_tier(
                 LinkStats {
@@ -145,9 +305,10 @@ mod tests {
                     ..stats
                 },
                 0,
-                2
+                1,
+                1,
             ),
-            None
+            Some(CamLimit::Paused),
         );
     }
 

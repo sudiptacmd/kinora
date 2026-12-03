@@ -333,7 +333,7 @@ pub enum Message {
     RangeV2(Range, bool),
     /// Guest to host: movie choice.
     ViewerChoice(Tier),
-    /// Guest-to-host measured range goodput in bits per second.
+    /// Guest-to-host estimated downlink goodput in bits per second.
     LinkReport(u64),
     /// Host to guest: available movie tiers and the current epoch.
     MovieCatalog(MovieCatalog),
@@ -349,6 +349,10 @@ pub enum Message {
     MoviePlaying(Tier),
     /// Host to guest: subtitle text on the movie timeline.
     MovieSubtitle(MovieSubtitle),
+    /// Host to guest: the current participant camera ceilings.
+    CameraLimits(Vec<CameraLimits>),
+    /// Guest to host: measured bandwidth of a camera probe.
+    CameraProbeReport(u64),
 }
 
 impl Message {
@@ -384,6 +388,9 @@ impl Message {
             Self::MovieOpen(request) => request.validate(),
             Self::MovieStart(start) => start.validate(),
             Self::MovieSubtitle(cue) => cue.validate(),
+            Self::CameraLimits(limits) if limits.len() > MAX_PARTICIPANTS => {
+                Err(ProtocolError::Invalid("camera limits"))
+            }
             Self::MoviePlaying(Tier::Auto) => Err(ProtocolError::Invalid("playing tier")),
             Self::Subscribe(items) if items.len() > MAX_PARTICIPANTS * 3 => {
                 Err(ProtocolError::Invalid("subscriptions"))
@@ -400,6 +407,8 @@ impl Message {
             | Self::Closed(_)
             | Self::ViewerChoice(_)
             | Self::LinkReport(_)
+            | Self::CameraLimits(_)
+            | Self::CameraProbeReport(_)
             | Self::MovieNext(_)
             | Self::MovieEnd(_)
             | Self::MoviePlaying(_) => Ok(()),
@@ -713,6 +722,12 @@ mod tests {
                 text: "A subtitle".into(),
                 is_ass: false,
             }),
+            Message::CameraLimits(vec![CameraLimits {
+                id: ParticipantId::HOST,
+                download: kinora_core::rt::CamLimit::Full,
+                upload: kinora_core::rt::CamLimit::Paused,
+            }]),
+            Message::CameraProbeReport(350_000),
         ];
         for (offset, message) in examples.into_iter().enumerate() {
             let mut bytes = Dialect::V2.encode(&message).unwrap();

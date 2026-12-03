@@ -392,12 +392,15 @@ fn pipe_loop(room: &Room, camera: &CameraEngineImpl, stop: &AtomicBool) {
         }
         if checked.elapsed() >= BUDGET_EVERY {
             checked = Instant::now();
-            let now = room.camera_budget();
-            if now != budget
-                && let Some(b) = now
+            let now = (room.camera_budget(), room.camera_paused());
+            if budget != Some(now)
+                && let Some(b) = now.0
             {
-                budget = now;
+                budget = Some(now);
                 camera.set_budget(b);
+                if !now.1 {
+                    camera.request_keyframe();
+                }
             }
         }
     }

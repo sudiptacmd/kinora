@@ -1,6 +1,7 @@
 mod transport;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -8,17 +9,17 @@ use crossbeam_channel::{Receiver, Sender};
 use iroh::EndpointId;
 use kinora_core::rt::consts::{KEYFRAME_REQUEST_MIN_INTERVAL_MS, MAX_PARTICIPANTS};
 use kinora_core::rt::{
-    AudioPacket, CamBudget, CamState, CamTier, EncodedVideoFrame, KeyframeRequest, LinkStats,
-    MediaKind, MediaState, MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy, RtError,
-    RtResult, Subscription, Tier, VideoCodec, VideoFrameHeader,
+    AudioPacket, CamBudget, CamLimit, CamState, CamTier, EncodedVideoFrame, KeyframeRequest,
+    LinkStats, MediaKind, MediaState, MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy,
+    RtError, RtResult, Subscription, Tier, VideoCodec, VideoFrameHeader,
 };
 use tokio::sync::{mpsc, watch};
 
 use super::media::PeerLink;
-use super::qos::Bucket;
+use super::qos::{self, Bucket, CamGovernor};
 use crate::protocol::{
-    ClosedReason, Dialect, JoinMode, JoinRejectReason, Message, MovieStream, Participant, Profile,
-    RoomState, RosterDelta, ViewerQuality, Welcome,
+    CameraLimits, ClosedReason, Dialect, JoinMode, JoinRejectReason, Message, MovieStream,
+    Participant, Profile, RoomState, RosterDelta, ViewerQuality, Welcome,
 };
 
 const REJOIN_WINDOW: Duration = Duration::from_secs(60);
@@ -45,7 +46,11 @@ struct Inner {
     audio: Pipe<AudioPacket>,
     video: Pipe<EncodedVideoFrame>,
     keyframes: Pipe<KeyframeRequest>,
-    movie_bps: u64,
+    received_av_wire_bytes: AtomicU64,
+    #[cfg(test)]
+    test_link: Arc<qos::TestLink>,
+    #[cfg(all(test, feature = "ffmpeg-tests"))]
+    test_voice: Mutex<(u64, u64, Option<tokio::time::Instant>)>,
 }
 
 #[derive(Debug)]
@@ -82,6 +87,8 @@ struct Data {
     subscriptions: Vec<Subscription>,
     keyframes: HashMap<ParticipantId, Instant>,
     closed: bool,
+    camera_budget_supported: bool,
+    movie_bps: u64,
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +119,14 @@ struct Peer {
     voice_frames: Bucket,
     video: Bucket,
     frames: Bucket,
+    movie: MovieBudget,
+    cam: CamGovernor,
+    upload: CamGovernor,
+    uplink_probe: Option<(Instant, u64)>,
+    downlink_probe: Option<(Instant, u64)>,
+    upload_limit: CamLimit,
+    camera_budget_supported: bool,
+    last_probe: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -135,6 +150,37 @@ impl Drop for Admission {
     }
 }
 
+pub(crate) struct MovieReservation {
+    room: Room,
+    id: ParticipantId,
+    rate: MovieRate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MovieRate {
+    Original,
+    Transcoded(u64),
+}
+
+#[derive(Debug, Default)]
+struct MovieBudget {
+    playing: Option<MovieRate>,
+    opening_tiers: Vec<u64>,
+    original_ranges: usize,
+}
+
+impl Drop for MovieReservation {
+    fn drop(&mut self) {
+        let mut data = self.room.data();
+        if let Ok(peer) = data.peer_mut(self.id)
+            && peer.movie.release(self.rate)
+        {
+            data.update_roster();
+            self.room.publish(&data);
+        }
+    }
+}
+
 impl Room {
     fn new(role: Role, snapshot: RoomSnapshot, movie_bps: u64) -> Self {
         let changes = watch::channel(snapshot.clone()).0;
@@ -146,12 +192,18 @@ impl Room {
                 subscriptions: Vec::new(),
                 keyframes: HashMap::new(),
                 closed: false,
+                camera_budget_supported: false,
+                movie_bps,
             }),
             changes,
             audio: Pipe::new(64),
             video: Pipe::new(8),
             keyframes: Pipe::new(MAX_PARTICIPANTS),
-            movie_bps,
+            received_av_wire_bytes: AtomicU64::new(0),
+            #[cfg(test)]
+            test_link: Arc::default(),
+            #[cfg(all(test, feature = "ffmpeg-tests"))]
+            test_voice: Mutex::default(),
         }))
     }
 
@@ -165,6 +217,37 @@ impl Room {
             participants: w.roster,
         });
         Self::new(Role::Guest(guest), snapshot, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_link(&self) -> &Arc<qos::TestLink> {
+        &self.0.test_link
+    }
+
+    #[cfg(all(test, feature = "ffmpeg-tests"))]
+    pub(crate) fn record_test_voice(&self, now: tokio::time::Instant) {
+        let mut sample = self.0.test_voice.lock().expect("test voice");
+        if let Some(last) = sample.2.replace(now) {
+            sample.1 = sample.1.max(now.duration_since(last).as_millis() as u64);
+        }
+        sample.0 += 1;
+    }
+
+    #[cfg(all(test, feature = "ffmpeg-tests"))]
+    pub(crate) fn test_voice(&self) -> (u64, u64) {
+        let sample = self.0.test_voice.lock().expect("test voice");
+        let trailing = sample.2.map_or(0, |at| at.elapsed().as_millis() as u64);
+        (sample.0, sample.1.max(trailing))
+    }
+
+    pub(crate) fn received_av_wire_bytes(&self) -> u64 {
+        self.0.received_av_wire_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_received_av(&self, wire_bytes: u64) {
+        self.0
+            .received_av_wire_bytes
+            .fetch_add(wire_bytes, Ordering::Relaxed);
     }
 
     fn data(&self) -> MutexGuard<'_, Data> {
@@ -202,6 +285,7 @@ impl Room {
             Role::Host(_) => {
                 data.snapshot.participants[0].media = actual;
                 data.local = actual;
+                data.update_roster();
                 self.publish(&data);
             }
             Role::Guest(guest) => {
@@ -219,6 +303,13 @@ impl Room {
     pub fn camera_budget(&self) -> Option<CamBudget> {
         let data = self.data();
         data.id().map(|id| data.cam_budget(id))
+    }
+
+    /// Whether the local camera can be sent at all. Capture can continue for self view.
+    pub fn camera_paused(&self) -> bool {
+        let data = self.data();
+        data.id()
+            .is_some_and(|id| data.camera_limits(id).upload == CamLimit::Paused)
     }
 
     /// Effective movie preference and ceiling for the local viewer.
@@ -312,6 +403,14 @@ impl Room {
                 voice_frames: Bucket::default(),
                 video: Bucket::default(),
                 frames: Bucket::default(),
+                movie: MovieBudget::default(),
+                cam: CamGovernor::default(),
+                upload: CamGovernor::default(),
+                uplink_probe: None,
+                downlink_probe: None,
+                upload_limit: CamLimit::Full,
+                camera_budget_supported: false,
+                last_probe: None,
             },
         );
         let mut roster = data.snapshot.participants.clone();
@@ -393,12 +492,132 @@ impl Room {
         self.0.changes.send_modify(|_| {});
     }
 
-    pub(crate) fn update_link(&self, id: ParticipantId, stats: LinkStats) {
+    pub(crate) fn update_link(&self, id: ParticipantId, mut stats: LinkStats) {
         let mut data = self.data();
-        if let Ok(host) = data.authority()
-            && let Some(peer) = host.peers.get_mut(&id)
-        {
+        if let Ok(peer) = data.peer_mut(id) {
+            stats.cam_limit = peer.participant.route_quality.cam_limit;
             peer.participant.route_quality = stats;
+            data.update_roster();
+            self.publish(&data);
+        }
+    }
+
+    pub(crate) fn set_peer_movie_bps(&self, id: ParticipantId, bps: Option<u64>) {
+        let mut data = self.data();
+        if let Ok(peer) = data.peer_mut(id) {
+            peer.movie.playing = Some(bps.map_or(MovieRate::Original, MovieRate::Transcoded));
+            data.update_roster();
+            self.publish(&data);
+        }
+    }
+
+    /// Reserve the assigned tier or Original range traffic before it competes with cameras.
+    pub(crate) fn reserve_movie(&self, id: ParticipantId, bps: Option<u64>) -> MovieReservation {
+        let mut data = self.data();
+        let rate = bps.map_or(MovieRate::Original, MovieRate::Transcoded);
+        if let Ok(peer) = data.peer_mut(id)
+            && peer.movie.reserve(rate)
+        {
+            data.update_roster();
+            self.publish(&data);
+        }
+        MovieReservation {
+            room: self.clone(),
+            id,
+            rate,
+        }
+    }
+
+    /// Voice and camera allowance for a guest considering a higher movie quality.
+    pub(crate) fn incoming_av_budget_bps(&self) -> u64 {
+        let data = self.data();
+        let Some(id) = data.id() else { return 0 };
+        let others = data
+            .snapshot
+            .participants
+            .iter()
+            .filter(|p| p.id != id && !p.legacy);
+        let voice = qos::voice_budget_bps(others.clone().count());
+        let cameras = others
+            .filter(|p| p.media.cam == CamState::On && data.accepts(id, p.id, MediaKind::Camera))
+            .count() as u64;
+        voice + cameras * u64::from(data.snapshot.state.cam_budget.tier.wire_kbps()) * 1_000
+    }
+
+    pub(crate) fn enable_camera_budget(&self, id: ParticipantId) {
+        if let Ok(peer) = self.data().peer_mut(id) {
+            peer.camera_budget_supported = true;
+        }
+    }
+
+    pub(crate) fn receive_camera_limits(&self, limits: Vec<CameraLimits>) {
+        let mut data = self.data();
+        data.camera_budget_supported = true;
+        for p in &mut data.snapshot.participants {
+            if let Some(limit) = limits.iter().find(|limit| limit.id == p.id) {
+                p.route_quality.cam_limit = limit.download;
+                p.route_quality.cam_send_limit = limit.upload;
+            }
+        }
+        self.publish(&data);
+    }
+
+    pub(crate) fn should_probe(&self, remote: Option<ParticipantId>) -> bool {
+        let data = self.data();
+        match (&data.role, remote) {
+            (Role::Guest(_), None) => {
+                data.camera_budget_supported && data.local.cam == CamState::On
+            }
+            (Role::Host(host), Some(id)) => host.peers.get(&id).is_some_and(|peer| {
+                peer.camera_budget_supported
+                    && (peer.mode == JoinMode::SyncOnly
+                        || peer.participant.route_quality.goodput_bps == 0
+                        || peer.movie_is_paced(data.movie_bps))
+                    && data.snapshot.participants.iter().any(|p| {
+                        p.media.cam == CamState::On && data.accepts(id, p.id, MediaKind::Camera)
+                    })
+            }),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn accept_probe(&self, remote: Option<ParticipantId>) -> bool {
+        let mut data = self.data();
+        let Some(id) = remote else {
+            return data.camera_budget_supported;
+        };
+        let Ok(peer) = data.peer_mut(id) else {
+            return false;
+        };
+        let now = Instant::now();
+        if !peer.camera_budget_supported
+            || peer
+                .last_probe
+                .is_some_and(|at| now.duration_since(at) < Duration::from_secs(2))
+        {
+            return false;
+        }
+        peer.last_probe = Some(now);
+        true
+    }
+
+    pub(crate) fn camera_probe(&self, remote: Option<ParticipantId>, bps: u64) {
+        let mut data = self.data();
+        if let Some(id) = remote {
+            if let Ok(peer) = data.peer_mut(id) {
+                peer.uplink_probe = Some((Instant::now(), bps));
+                data.update_roster();
+                self.publish(&data);
+            }
+        } else if let Role::Guest(guest) = &data.role {
+            let _ = guest_message(guest, Message::CameraProbeReport(bps));
+        }
+    }
+
+    pub(crate) fn downlink_probe(&self, id: ParticipantId, bps: u64) {
+        let mut data = self.data();
+        if let Ok(peer) = data.peer_mut(id) {
+            peer.downlink_probe = Some((Instant::now(), bps));
             data.update_roster();
             self.publish(&data);
         }
@@ -435,7 +654,9 @@ impl Room {
         let items = data.validate_subscriptions(items);
         if let Ok(peer) = data.peer_mut(id) {
             peer.subscriptions = items;
-            // Video already in flight is rechecked on this wake-up.
+            data.update_roster();
+            self.publish(&data);
+            // In-flight video also needs to recheck subscriptions when the caps stay the same.
             self.0.changes.send_modify(|_| {});
         }
     }
@@ -470,6 +691,9 @@ impl Room {
                 let Some(old) = roster.iter_mut().find(|old| old.id == p.id) else {
                     return false;
                 };
+                let mut p = p;
+                p.route_quality.cam_limit = old.route_quality.cam_limit;
+                p.route_quality.cam_send_limit = old.route_quality.cam_send_limit;
                 *old = p;
             }
             _ => return false,
@@ -534,6 +758,99 @@ impl Room {
         }
         self.0.keyframes.push(req);
         true
+    }
+}
+
+impl MovieBudget {
+    // Recompute camera limits on the first/last range only. Parallel reads belong to one movie.
+    fn reserve(&mut self, rate: MovieRate) -> bool {
+        match rate {
+            MovieRate::Original => {
+                self.original_ranges += 1;
+                self.original_ranges == 1
+            }
+            MovieRate::Transcoded(bps) => {
+                self.opening_tiers.push(bps);
+                true
+            }
+        }
+    }
+
+    fn release(&mut self, rate: MovieRate) -> bool {
+        match rate {
+            MovieRate::Original => {
+                self.original_ranges = self.original_ranges.saturating_sub(1);
+                self.original_ranges == 0
+            }
+            MovieRate::Transcoded(bps) => {
+                let Some(index) = self.opening_tiers.iter().position(|rate| *rate == bps) else {
+                    return false;
+                };
+                self.opening_tiers.swap_remove(index);
+                true
+            }
+        }
+    }
+
+    fn bps(&self, original_bps: u64) -> u64 {
+        let playing_tier = match self.playing {
+            Some(MovieRate::Transcoded(bps)) => Some(bps),
+            _ => None,
+        };
+        let transcoded = playing_tier
+            .into_iter()
+            .chain(self.opening_tiers.iter().copied())
+            .max();
+        match self.playing {
+            // During a down-switch the guest pauses Original reads, even if some range
+            // handlers are still winding down. Budget for the tier that is opening.
+            Some(MovieRate::Original) => transcoded.unwrap_or(original_bps),
+            _ if self.original_ranges > 0 => original_bps.saturating_add(transcoded.unwrap_or(0)),
+            _ => transcoded.unwrap_or(original_bps),
+        }
+    }
+}
+
+impl Peer {
+    fn movie_bps(&self, original_bps: u64) -> u64 {
+        if self.mode == JoinMode::SyncOnly {
+            return 0;
+        }
+        self.movie.bps(original_bps)
+    }
+
+    fn movie_is_paced(&self, original_bps: u64) -> bool {
+        let bps = self.movie_bps(original_bps);
+        bps > 0
+            && bps <= qos::SLOW_LINK_TIER_BPS
+            && self.participant.route_quality.goodput_bps >= bps * 2
+    }
+
+    fn update_camera_budget(
+        &mut self,
+        now: Instant,
+        original_bps: u64,
+        voice: usize,
+        cameras: usize,
+    ) {
+        let mut stats = self.participant.route_quality;
+        if let Some((at, bps)) = self.downlink_probe
+            && now.duration_since(at) <= Duration::from_secs(6)
+        {
+            if self.mode == JoinMode::SyncOnly || stats.goodput_bps == 0 {
+                stats.goodput_bps = bps;
+            } else if self.movie_is_paced(original_bps) {
+                // A paced movie alone can't show that a fast link has room for a larger camera.
+                stats.goodput_bps = stats.goodput_bps.max(bps);
+            }
+        }
+        let down = qos::video_tier(stats, self.movie_bps(original_bps), voice, cameras);
+        self.participant.route_quality.cam_limit = self.cam.update(now, down);
+        stats.goodput_bps = self
+            .uplink_probe
+            .filter(|(at, _)| now.duration_since(*at) <= Duration::from_secs(6))
+            .map_or(0, |(_, bps)| bps);
+        self.upload_limit = self.upload.update(now, qos::video_tier(stats, 0, 1, 1));
     }
 }
 
@@ -629,6 +946,58 @@ impl Data {
                 .filter(|p| p.active)
                 .map(|p| p.participant.clone()),
         );
+        let now = Instant::now();
+        for peer in host
+            .peers
+            .values_mut()
+            .filter(|p| p.active && !p.participant.legacy)
+        {
+            let others = self
+                .snapshot
+                .participants
+                .iter()
+                .filter(|p| p.id != peer.participant.id && !p.legacy);
+            let voice = others.clone().count();
+            let cameras = others
+                .filter(|p| {
+                    p.media.cam == CamState::On
+                        && wants(&peer.subscriptions, p.id, MediaKind::Camera)
+                })
+                .count();
+            peer.update_camera_budget(now, self.movie_bps, voice, cameras);
+        }
+        for participant in self.snapshot.participants.iter_mut().skip(1) {
+            participant.route_quality = host.peers[&participant.id].participant.route_quality;
+        }
+        // Each source encodes one stream. Use the lowest tier of the routes that still
+        // receive it, so forwarded guest cameras can step down as well as the host camera.
+        let limits: Vec<_> = self
+            .snapshot
+            .participants
+            .iter()
+            .map(|p| {
+                let Role::Host(host) = &self.role else {
+                    unreachable!()
+                };
+                let sender = host.peers.get(&p.id);
+                if sender.is_some_and(|peer| !peer.camera_budget_supported) {
+                    return CamLimit::Full;
+                }
+                let uplink = sender.map_or(CamLimit::Full, |peer| peer.upload_limit);
+                let receive_limit = host
+                    .peers
+                    .values()
+                    .filter(|peer| self.accepts(peer.participant.id, p.id, MediaKind::Camera))
+                    .map(|peer| peer.participant.route_quality.cam_limit)
+                    .filter(|limit| *limit != CamLimit::Paused)
+                    .min()
+                    .unwrap_or(CamLimit::Full);
+                uplink.min(receive_limit)
+            })
+            .collect();
+        for (p, limit) in self.snapshot.participants.iter_mut().zip(limits) {
+            p.route_quality.cam_send_limit = limit;
+        }
     }
 
     fn allowed_media(&self, id: ParticipantId, mut media: MediaState) -> MediaState {
@@ -652,20 +1021,37 @@ impl Data {
         }
     }
 
+    fn camera_limits(&self, id: ParticipantId) -> CameraLimits {
+        let stats = self
+            .participant(id)
+            .map_or(LinkStats::default(), |p| p.route_quality);
+        CameraLimits {
+            id,
+            download: stats.cam_limit,
+            upload: stats.cam_send_limit,
+        }
+    }
+
     fn cam_budget(&self, id: ParticipantId) -> CamBudget {
-        if id.is_host() {
-            return CamBudget {
+        let mut cap = if id.is_host() {
+            CamBudget {
                 tier: CamTier::High,
                 max_kbps: None,
-            };
-        }
-        let mut cap = self.snapshot.state.cam_budget;
-        if let Some(tier) = self
+            }
+        } else {
+            self.snapshot.state.cam_budget
+        };
+        let policy_tier = self
             .participant(id)
             .and_then(|p| p.policy)
-            .and_then(|p| p.cam_cap)
-            && tier < cap.tier
-        {
+            .and_then(|p| p.cam_cap);
+        let link_tier = match self.camera_limits(id).upload {
+            CamLimit::Full => CamTier::High,
+            CamLimit::Tier(tier) => tier,
+            CamLimit::Paused => CamTier::Low,
+        };
+        let tier = policy_tier.unwrap_or(CamTier::High).min(link_tier);
+        if tier < cap.tier {
             cap = CamBudget {
                 tier,
                 max_kbps: None,
@@ -705,6 +1091,7 @@ impl Data {
     fn valid_video(&self, h: &VideoFrameHeader) -> bool {
         self.can_publish(h.sender, MediaKind::Camera)
             && h.codec == VideoCodec::Vp8
+            && self.camera_limits(h.sender).upload.allows(h.tier)
             && h.tier <= self.cam_budget(h.sender).tier
             && h.width <= h.tier.width()
             && h.height <= h.tier.height()
@@ -727,11 +1114,7 @@ impl Data {
             }
             _ => &self.subscriptions,
         };
-        subscriptions
-            .iter()
-            .rev()
-            .find(|s| s.participant == sender && s.kind == kind)
-            .is_none_or(|s| s.wanted)
+        wants(subscriptions, sender, kind)
     }
 
     fn validate_subscriptions(&self, mut items: Vec<Subscription>) -> Vec<Subscription> {
@@ -884,6 +1267,14 @@ fn defaults() -> RoomSnapshot {
     }
 }
 
+fn wants(subscriptions: &[Subscription], sender: ParticipantId, kind: MediaKind) -> bool {
+    subscriptions
+        .iter()
+        .rev()
+        .find(|s| s.participant == sender && s.kind == kind)
+        .is_none_or(|s| s.wanted)
+}
+
 fn legacy() -> RtError {
     RtError::Unsupported("Host runs an older Kinora; voice and video are unavailable".into())
 }
@@ -902,6 +1293,45 @@ fn guest_message(guest: &GuestRoom, message: Message) -> RtResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_ranges_reserve_one_movie_alongside_the_playing_tier() {
+        let mut budget = MovieBudget {
+            playing: Some(MovieRate::Transcoded(900_000)),
+            ..MovieBudget::default()
+        };
+        let original_bps = 3_000_000;
+        assert!(budget.reserve(MovieRate::Transcoded(900_000)));
+        assert_eq!(budget.bps(original_bps), 900_000);
+        assert!(budget.reserve(MovieRate::Original));
+        assert!(!budget.reserve(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 3_900_000);
+        assert!(!budget.release(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 3_900_000);
+        assert!(budget.release(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 900_000);
+
+        budget.playing = Some(MovieRate::Original);
+        assert!(budget.release(MovieRate::Transcoded(900_000)));
+        assert_eq!(budget.bps(original_bps), original_bps);
+    }
+
+    #[test]
+    fn opening_a_tier_replaces_the_original_budget_until_it_ends() {
+        let mut budget = MovieBudget {
+            playing: Some(MovieRate::Original),
+            ..MovieBudget::default()
+        };
+        let original_bps = 3_000_000;
+        assert!(budget.reserve(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), original_bps);
+        assert!(budget.reserve(MovieRate::Transcoded(546_000)));
+        assert_eq!(budget.bps(original_bps), 546_000);
+        assert!(budget.release(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 546_000);
+        assert!(budget.release(MovieRate::Transcoded(546_000)));
+        assert_eq!(budget.bps(original_bps), original_bps);
+    }
 
     #[test]
     fn lock_reconnect_window_and_ban_are_checked_before_admission() {

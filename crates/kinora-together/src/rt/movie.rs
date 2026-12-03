@@ -21,16 +21,26 @@ use kinora_core::Micros;
 use kinora_core::rt::Tier;
 use kinora_core::rt::movie::MovieTier;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 use crate::protocol::ProtocolError;
 
 pub(crate) const MOVIE_FEATURE: u64 = 1;
+/// Size of the range read that measures the link before the movie opens.
+pub(crate) const PROBE_BYTES: u64 = 64 * 1024;
 pub(crate) const MOVIE_CHUNK_TAG: u8 = 3;
 /// A fragment's sequence number rides in the stream token above this bit.
 pub(crate) const SEQ_SHIFT: u32 = 48;
 const PREFETCH_US: Micros = 8_000_000;
 const MAX_MOVIE_INIT: usize = 128 * 1024;
 const MAX_TIME: Micros = 366 * 24 * 60 * 60 * 1_000_000;
+
+/// Range data to have in hand at an Original handover, in addition to decoded output.
+pub const ORIGINAL_PREROLL_BUFFER: Duration = Duration::from_secs(3);
+/// Maximum time an Original upgrade can spend opening and warming up.
+pub const ORIGINAL_PREROLL_TIMEOUT: Duration = Duration::from_secs(8);
+/// Keep enough lead for the audio already queued in the playback device.
+pub const ORIGINAL_CUT_MARGIN_US: Micros = 400_000;
 
 /// Host-probed movie options and the position at which the current epoch began.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -29,6 +29,10 @@ impl BlockCache {
         self.blocks.contains_key(&index)
     }
 
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     pub(crate) fn get(&mut self, index: u64) -> Option<Bytes> {
         let (block, tick) = self.blocks.get_mut(&index)?;
         self.order.remove(&(*tick, index));

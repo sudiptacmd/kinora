@@ -20,8 +20,8 @@ use tokio::time::MissedTickBehavior;
 
 use crate::cache::{BLOCK_SIZE, BlockCache, DEFAULT_CACHE_CAP};
 use crate::protocol::{
-    self, AuthoredSocial, ClosedReason, Dialect, FileIdentity, FileMeta, JoinMode, JoinRequestV2,
-    Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
+    self, AuthoredSocial, CAMERA_BUDGET_FEATURE, ClosedReason, Dialect, FileIdentity, FileMeta,
+    JoinMode, JoinRequestV2, Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
 };
 use crate::rt::movie::{GuestMovie, MOVIE_FEATURE};
 use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
@@ -237,7 +237,7 @@ impl GuestSession {
             };
             let result = tokio::select! {
                 result = read_host_control(recv, dialect, &task_room, incoming) => result,
-                result = write_host_control(send, messages, &connection.0, options.clock_refresh, stats.as_deref()) => result,
+                result = write_host_control(send, messages, &connection.0, options.clock_refresh, stats.as_deref(), &task_room) => result,
                 _ = run_media(&connection.0, task_room.clone(), None, io.media, task_movie.as_ref()), if dialect == Dialect::V2 => Ok(()),
             };
             task_room.close();
@@ -481,7 +481,7 @@ async fn join_host(
             local_file,
             profile,
             client_version: env!("CARGO_PKG_VERSION").into(),
-            features: MOVIE_FEATURE,
+            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE,
         }),
     };
     write_control(dialect, &mut send, &request).await?;
@@ -613,6 +613,7 @@ async fn read_host_control(
                     .receive_subtitle(cue);
             }
             Message::RoomState(state) => room.receive_room(state),
+            Message::CameraLimits(limits) => room.receive_camera_limits(limits),
             Message::RosterDelta(delta) => {
                 if !room.receive_roster(delta) {
                     return Err(ProtocolError::Invalid("roster delta").into());
@@ -636,6 +637,7 @@ async fn write_host_control(
     connection: &Connection,
     clock_refresh: Duration,
     stats: Option<&RemoteStats>,
+    room: &Room,
 ) -> Result<()> {
     let dialect = Dialect::from_alpn(connection.alpn());
     let clock_refresh = clock_refresh.max(Duration::from_millis(50));
@@ -644,6 +646,7 @@ async fn write_host_control(
     refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut health = tokio::time::interval(Duration::from_secs(1));
     health.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut av_sample = (Instant::now(), room.received_av_wire_bytes());
     loop {
         let message = tokio::select! {
             message = outgoing.recv() => match message {
@@ -652,9 +655,22 @@ async fn write_host_control(
             },
             _ = refresh.tick() => Message::Ping { guest_send_us: local_time_us() },
             _ = health.tick(), if dialect == Dialect::V2 && stats.is_some() => {
-                Message::LinkReport(stats.map_or(0, |stats| stats.snapshot().1))
+                let movie_bps = stats.map_or(0, |stats| {
+                    let bps = stats.snapshot().1;
+                    let active = stats.active_bps.load(Ordering::Relaxed);
+                    // A fragment in flight can reveal a collapse before the smoothed rate moves.
+                    if bps > 0 && active > 0 { bps.min(active) } else { bps.max(active) }
+                });
+                let now = (Instant::now(), room.received_av_wire_bytes());
+                let (at, bytes) = std::mem::replace(&mut av_sample, now);
+                let av_bps = (now.1.saturating_sub(bytes) as f64 * 8.0
+                    / now.0.duration_since(at).as_secs_f64().max(0.001)) as u64;
+                // The camera budget starts with total goodput. The ABR still sees the
+                // movie-only measurement, which already reflects competition on the link.
+                let link_bps = if movie_bps == 0 { 0 }
+                    else { qos::stream_wire_bytes(movie_bps).saturating_add(av_bps) };
+                Message::LinkReport(link_bps)
             }
-
         };
         write_control(dialect, &mut send, &message).await?;
         if message == Message::Bye {
@@ -702,8 +718,8 @@ pub(crate) struct RemoteStats {
     /// Rate of the movie fragment being received right now, bits per second (0 between
     /// fragments or while it is too early to tell).
     pub(crate) active_bps: AtomicU64,
-    /// A replacement tier is being fetched: the original file stops reading ahead.
-    pub(crate) hold_readahead: AtomicBool,
+    /// Pause Original transfers while a replacement tier takes over.
+    pub(crate) hold_original: watch::Sender<bool>,
     in_flight: AtomicUsize,
     rate: Mutex<f64>,
 }
@@ -820,25 +836,78 @@ impl RemoteFile {
         ReadCanceller(Arc::clone(&self.cancelled))
     }
 
+    /// Warm the cache at the decoder's current byte position without advancing it. The file's
+    /// average bitrate converts the requested playback time to a contiguous byte count.
+    /// Call this on a blocking thread after seeking and decoding the landing frame.
+    pub fn buffer_ahead(&mut self, time: Duration, deadline: Instant) -> io::Result<()> {
+        if self.movie_bps == 0 {
+            return Err(io::Error::other("Original bitrate is unknown"));
+        }
+        let bytes = u128::from(self.movie_bps).saturating_mul(time.as_micros()) / 8_000_000;
+        let end = self.pos + bytes.min(u128::from(self.size.saturating_sub(self.pos))) as u64;
+        if end <= self.pos {
+            return Ok(());
+        }
+        let block = BLOCK_SIZE as u64;
+        let first = self.pos / block;
+        let last = (end - 1) / block;
+        let cache_bytes = (last + 1).saturating_mul(block).min(self.size) - first * block;
+        if cache_bytes > self.cache.capacity() as u64 {
+            return Err(io::Error::other("Original warm-up exceeds the range cache"));
+        }
+        for index in first..=last {
+            self.collect_prefetch();
+            if self.cache.get(index).is_some() {
+                continue;
+            }
+            let rx = self
+                .pending
+                .remove(&index)
+                .unwrap_or_else(|| self.fetch(index, false));
+            self.prefetch_until(index, last, false);
+            let bytes = self.wait_until(&rx, deadline)?;
+            self.cache.insert(index, bytes);
+        }
+        self.update_health();
+        if (first..=last).any(|index| !self.cache.contains(index)) {
+            return Err(io::Error::other(
+                "Original warm-up was evicted from the range cache",
+            ));
+        }
+        Ok(())
+    }
+
     fn fetch(&self, index: u64, urgent: bool) -> Fetch {
         let offset = index * BLOCK_SIZE as u64;
         let len = (self.size - offset).min(BLOCK_SIZE as u64) as u32;
         let (tx, rx) = blocking::sync_channel(1);
         let connection = self.connection.clone();
         let stats = Arc::clone(&self.stats);
-        let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-        let in_flight = InFlight(Arc::clone(&stats));
         let task = self.runtime.spawn(async move {
-            let started = Instant::now();
-            let result = within(
-                RANGE_TIMEOUT,
-                "fetch range",
-                fetch_range(&connection, Range { offset, len }, urgent, Some(&stats)),
-            )
-            .await;
-            drop(in_flight);
+            let mut hold = stats.hold_original.subscribe();
+            let (result, elapsed, concurrent) = loop {
+                let _ = hold.wait_for(|held| !held).await;
+                let started = Instant::now();
+                let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+                let in_flight = InFlight(Arc::clone(&stats));
+                let result = within(RANGE_TIMEOUT, "fetch range", async {
+                    // Send the complete request before allowing cancellation. Dropping the
+                    // response stream tells the host to stop serving this range.
+                    let recv = request_range(&connection, Range { offset, len }, urgent).await?;
+                    tokio::select! {
+                        biased;
+                        _ = hold.wait_for(|held| *held) => Ok(None),
+                        result = receive_range(recv, len, Some(&stats)) => result.map(Some),
+                    }
+                })
+                .await;
+                drop(in_flight);
+                if let Some(result) = result.transpose() {
+                    break (result, started.elapsed(), concurrent);
+                }
+            };
             match &result {
-                Ok(block) => stats.record(block.len(), started.elapsed(), concurrent),
+                Ok(block) => stats.record(block.len(), elapsed, concurrent),
                 Err(_) => {
                     stats.errors.fetch_add(1, Ordering::Relaxed);
                 }
@@ -886,19 +955,21 @@ impl RemoteFile {
     }
 
     fn prefetch(&mut self, index: u64) {
-        if self.stats.hold_readahead.load(Ordering::Relaxed) {
+        if *self.stats.hold_original.borrow() {
             return;
         }
         let last = (self.size - 1) / BLOCK_SIZE as u64;
+        self.prefetch_until(index, last, self.movie_urgent());
+    }
+
+    fn prefetch_until(&mut self, index: u64, last: u64, urgent: bool) {
         for next in index + 1..=(index + self.readahead as u64).min(last) {
             if self.pending.len() >= self.readahead {
                 break;
             }
             if !self.pending.contains_key(&next) && !self.cache.contains(next) {
-                self.pending.insert(
-                    next,
-                    self.fetch(next, next == index + 1 && self.movie_urgent()),
-                );
+                self.pending
+                    .insert(next, self.fetch(next, next == index + 1 && urgent));
             }
         }
     }
@@ -909,12 +980,16 @@ impl RemoteFile {
 
     /// Wait for a block, polling so cancellation takes effect promptly.
     fn wait(&self, rx: &Fetch) -> io::Result<Bytes> {
-        let deadline = Instant::now() + self.read_timeout;
+        self.wait_until(rx, Instant::now() + self.read_timeout)
+    }
+
+    fn wait_until(&self, rx: &Fetch, deadline: Instant) -> io::Result<Bytes> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 return Err(Self::aborted());
             }
-            match rx.recv_timeout(CANCEL_POLL) {
+            let poll = CANCEL_POLL.min(deadline.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(poll) {
                 Ok(result) => return result,
                 Err(blocking::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
                 Err(blocking::RecvTimeoutError::Timeout) => {
@@ -940,7 +1015,7 @@ impl RemoteFile {
         while index < first + HEALTH_SCAN_BLOCKS && self.cache.contains(index) {
             index += 1;
         }
-        let end = (index * BLOCK_SIZE as u64).min(self.size);
+        let end = index.saturating_mul(BLOCK_SIZE as u64).min(self.size);
         self.stats
             .buffered_ahead
             .store(end.saturating_sub(self.pos), Ordering::Relaxed);
@@ -992,7 +1067,12 @@ pub(crate) async fn fetch_range(
     urgent: bool,
     stats: Option<&RemoteStats>,
 ) -> Result<Bytes> {
-    let (mut send, mut recv) = connection.open_bi().await.map_err(Error::transport)?;
+    let recv = request_range(connection, range, urgent).await?;
+    receive_range(recv, range.len, stats).await
+}
+
+async fn request_range(connection: &Connection, range: Range, urgent: bool) -> Result<RecvStream> {
+    let (mut send, recv) = connection.open_bi().await.map_err(Error::transport)?;
     let dialect = Dialect::from_alpn(connection.alpn());
     let _ = send.set_priority(qos::range_priority(urgent && dialect == Dialect::V2).value());
     let message = match dialect {
@@ -1001,7 +1081,15 @@ pub(crate) async fn fetch_range(
     };
     dialect.write(&mut send, &message).await?;
     send.finish().map_err(Error::transport)?;
-    let mut data = vec![0; range.len as usize];
+    Ok(recv)
+}
+
+async fn receive_range(
+    mut recv: RecvStream,
+    len: u32,
+    stats: Option<&RemoteStats>,
+) -> Result<Bytes> {
+    let mut data = vec![0; len as usize];
     if let Err(error) = read_counted(&mut recv, &mut data, stats, true).await {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             return Err(ProtocolError::Invalid("truncated range response").into());
