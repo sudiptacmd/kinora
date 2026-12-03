@@ -1,0 +1,71 @@
+# Watch Together v2 — wave briefs (W1–W4, run in parallel)
+
+Read first, every wave: `docs/TOGETHER_V2.md` (approved design; the status banner and the owner revisions §8.2
+"per-viewer quality ladder" and §8.3 "mic and output device selection" are MUSTs for 0.2.0-beta), its §12 table row
+for your wave (scope, files, deps, acceptance tests, risks) and the "Contract (W0)" note, `kinora_core::rt`
+(`crates/kinora-core/src/rt/`), `docs/HANDOFF.md` §3 (locked decisions), `docs/ARCHITECTURE.md`, `CLAUDE.md`.
+
+## Rules for all waves
+- Work only in your wave's git worktree (`.claude/worktrees/tv2-<wave>`, branch `tv2-<wave>`). Do not touch files
+  owned by another wave (§12 "Parallelism"); if you truly need a change in another wave's files or in
+  `kinora_core::rt`, keep it minimal, additive, and list it explicitly in your final report.
+- Build env: `export RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu PATH=$HOME/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib
+  CARGO_BUILD_JOBS=4 TMPDIR=$PWD/target/tmp` (mkdir it). Never write to /tmp (small, nearly full tmpfs). Several
+  agents build at once: run long builds in the background without short timeouts.
+- Must pass before you finish: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace --no-fail-fast` (plus your crate's feature-gated tests), and `cargo deny check licenses bans
+  advisories sources` if you add dependencies (only MPL-2.0-compatible licences; no GPL; record each new crate and its
+  licence in `THIRD_PARTY_NOTICES.md`).
+- `unsafe` only in `kinora-media` / `kinora-render`, each block with a `// SAFETY:` comment. No telemetry, no network
+  calls except the Together transport. Nothing captured from a mic or camera until the user turns it on.
+- Tests must run in CI without hardware: use the fake mic / fake camera / `SimLink` / fake services.
+- Commit on your branch in logical commits with plain messages. NEVER add AI attribution (no Co-Authored-By, no
+  "Generated with"). Do not push. Do not edit `docs/HANDOFF.md` (the manager does).
+- Final report: what was built (files, public API), tests and results, measured numbers vs §10 budgets where relevant,
+  deviations from the design and why, open risks, and any cross-wave changes you needed.
+
+## W1 — protocol, relay, policy, room lock (`tv2-protocol`)
+§4 Protocol 2 (ALPN `kinora/together/2`, host also accepts `/1` and serves v0.1 guests in legacy mode), §3 host-as-relay
+topology and QoS (datagrams for voice, uni streams per video frame with stale reset, movie paced), §7 policy enforced
+on the host, §8 host controls (lock room, disable mic/cam for guests, kick, per-viewer quality cap + each viewer's own
+choice carried in the protocol), implement `MediaTransport` and `RoomControl` from `kinora_core::rt` in
+`crates/kinora-together`. Acceptance: §11 protocol items; two-process (or two-endpoint in-process) loopback tests for
+lock, policy, kick, v1<->v2 legacy, and a priority test proving voice keeps < 40 ms p95 jitter and the movie never
+stalls while A/V saturates a `SimLink`-limited link. Record the BBR3-vs-Cubic finding if you can test it; don't block on it.
+
+## W2 — voice (`tv2-voice`)
+New `crates/kinora-voice/` (capture via cpal, APM: echo cancellation using the final playback mix as reference,
+noise suppression, AGC; VAD for speaking rings; Opus encode/decode via the pure-Rust crates chosen in §5.2; jitter
+buffer with PLC; mixer with per-participant gain and deafen; fake mic source; device enumeration) and the
+`kinora-audio` changes (aux voice input into the output callback, render tap for AEC reference, **output device
+selection and input device enumeration — §8.3**). Implement `VoiceEngine`. Mic modes: open mic, voice activation,
+push-to-talk. Acceptance: §11 audio items; loopback sine test through encode → SimLink (loss/jitter) → decode → mix;
+AEC fixture (echo attenuation measured); CPU benchmark vs §10; binary-size delta recorded; 0% CPU when muted.
+
+## W3 — video capture / encode / decode (`tv2-video`)
+New `crates/kinora-capture/` (nokhwa per §6.1, MJPEG → zune-jpeg, NV12/YUYV paths, fake camera test pattern,
+camera device enumeration and selection), `crates/kinora-media/src/rt/` (VP8 encoder via FFmpeg libvpx with camera
+tiers Low/Standard/High, keyframe on request with rate limit, decoder client; check which encoders the BtbN LGPL builds
+and the system FFmpeg expose and fall back gracefully), the macOS release step adding `--enable-libvpx` (build libvpx
+from source in `release.yml`, cached; BSD licence) and `NSCameraUsageDescription` / `NSMicrophoneUsageDescription` in
+`packaging/macos/Info.plist`. Implement `CameraEngine`. Leave the sandboxed RT decode worker for W3b, but shape the
+decoder API so it can move there. Acceptance: fake camera → encode → decode round-trip PSNR above a threshold per tier;
+keyframe request flow; encoder CPU measured vs §10; permission-denied handled.
+
+## W4 — UI (`tv2-ui`)
+§9 in full, built against FAKE services (implement `FakeRoom` / fake `VoiceEngine` / fake `CameraEngine` in
+`apps/kinora` using `kinora_core::rt` traits, with synthetic participants, animated test-pattern tiles and simulated
+speaking) so it does not wait for W1–W3: controls-bar mic/cam/PTT buttons (mic caret opens device pickers for mic,
+camera and speaker — §8.3), roster panel with per-participant volume slider, hide-camera, speaking ring, mute/cam-off
+badges, host room-settings sheet (lock room, allow mic, allow cam, max guest quality, guest cam cap, kick), viewer
+quality chip (Auto / Original / 1080 / 720 / 480 / 360, "Auto · 480p" label, step-down toast — §8.2), **floating camera
+tiles** over the whole app area in windowed and fullscreen, in Cinema/Classic/Mini: drag, resize from edges/corners,
+snapping to edges and each other, z-order on focus, min/max size, auto-arrange (Shift+H), hide all (H), collapse to
+avatars, self-view mirrored, positions remembered per room, smooth at 60 fps with 8 tiles. `kinora-render` multi-surface
+support for N video tiles. New Kinora Line icons (mic, mic-off, cam, cam-off, lock, unlock, ptt, speaker, device,
+arrange, quality) in `docs/design/icons/` + app assets. Wire the seven `together.*` keymap actions (flip
+`TOGETHER_V2_READY`, check for conflicts, Settings → Shortcuts lists them). Settings → Audio: output device and
+microphone pickers with level meter and "Test mic" (§8.3) against the fake engine. First-run headphones/speakers prompt
+(D12). Acceptance: screenshots of every new state (use debug env actions like the existing `KINORA_DEBUG_ACTIONS`;
+add `KINORA_FAKE_ROOM=<n>` to spawn n fake participants), keyboard-only operation, unit tests for tile layout math
+(snap, clamp, arrange for 2–8 tiles, resize hit-testing), drag frame time measured.
