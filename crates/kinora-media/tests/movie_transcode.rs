@@ -14,7 +14,7 @@ use kinora_core::rt::movie::{
     MOVIE_GOP_US, MovieAudio, MovieChunk, MovieEncode, MovieEncoder, MovieTracks,
 };
 use kinora_media::remote::{self, SandboxedSource};
-use kinora_media::transcode::Transcoder;
+use kinora_media::transcode::{NO_HW_ENV, Transcoder};
 use kinora_media::{AudioTarget, InterruptHandle, MediaSource, Pipeline};
 
 fn main() {
@@ -75,7 +75,8 @@ fn main() {
         .status()
         .unwrap();
     assert!(generated.success());
-    let encoder = Transcoder::probe(&path).unwrap();
+    let mut encoder = Transcoder::probe(&path).unwrap();
+    let no_hw = std::env::var_os(NO_HW_ENV).is_some_and(|v| !v.is_empty() && v != "0");
     let Some(name) = encoder.encoder_name(Tier::P360) else {
         eprintln!("FFmpeg has no usable movie encoder; skipping round-trip");
         return;
@@ -84,6 +85,10 @@ fn main() {
     if name == "libvpx-vp9" {
         assert_eq!(encoder.encoder_name(Tier::P480), Some("libvpx-vp9"));
         eprintln!("No usable hardware encoder; hardware test skipped");
+    }
+    if no_hw {
+        assert_eq!(encoder.candidates(Tier::P360), [name], "software only");
+        assert_eq!(name, "libvpx-vp9");
     }
     assert_eq!(encoder.encoder_name(Tier::P720), None, "never upscale");
     let (init, fragments) = encode(
@@ -118,6 +123,34 @@ fn main() {
     );
     assert_eq!(fragments.len(), 2);
     play_fragment(&init, &fragments[0], 3_100_000, 440);
+    // A candidate that cannot open must fall back to the next one without surfacing an error.
+    encoder.prefer_unprobed(Tier::P360, "h264_does_not_exist");
+    assert_eq!(
+        encoder.encoder_name(Tier::P360),
+        Some("h264_does_not_exist")
+    );
+    let (init, fragments) = encode(
+        &encoder,
+        &path,
+        MovieEncode {
+            tier: Tier::P360,
+            start_us: 0,
+            tracks: MovieTracks {
+                video: None,
+                audio: MovieAudio::Track(2),
+            },
+        },
+    );
+    assert_eq!(fragments.len(), 3, "fallback encoder produced the session");
+    play_fragment(&init, &fragments[1], MOVIE_GOP_US, 880);
+    if !no_hw {
+        // CI without GPUs covers the software path through a child run with hardware disabled.
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env(NO_HW_ENV, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "software-only run failed");
+    }
 }
 
 struct Fixture(PathBuf);
