@@ -265,6 +265,15 @@ impl App {
         .then_some(path)
     }
 
+    /// The live room's handle and whether I host it (for the real-time engines).
+    pub(super) fn room_handle(&self) -> Option<(kinora_together::rt::Room, bool)> {
+        if let Some(host) = &self.tg.host {
+            Some((host.room(), true))
+        } else {
+            self.tg.guest.as_ref().map(|g| (g.room(), false))
+        }
+    }
+
     // ---- gates and hooks called from app.rs ----------------------------------------------------
 
     /// Guests follow the host, so their transport controls do nothing. True when `msg` was swallowed.

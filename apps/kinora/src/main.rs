@@ -24,6 +24,7 @@ mod thumbs;
 mod tiles;
 mod ui;
 mod urls;
+mod voicehub;
 
 use app::{App, window_settings};
 use config::Config;

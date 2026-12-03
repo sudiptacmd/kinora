@@ -117,7 +117,7 @@ impl App {
         if matches!(room.phase, Phase::Hosting | Phase::Guest) {
             body = body
                 .push(space().height(24))
-                .push(if self.rt.fake {
+                .push(if self.rt.fake || self.rt.live.is_some() {
                     self.rt_roster(t)
                 } else {
                     self.people_list(t)

@@ -679,6 +679,28 @@ impl Worker {
     }
 }
 
+/// Open the player's output on the device the user chose (Watch Together output picker), falling
+/// back to the system default when that device is gone.
+fn open_output(
+    params: Arc<SharedAudioParams>,
+    clock: Arc<MasterClock>,
+) -> kinora_audio::Result<(AudioOutput, AudioProducer)> {
+    if let Some(device) = crate::voicehub::desired_device() {
+        let options = kinora_audio::OutputOptions {
+            device: Some(device),
+            ..Default::default()
+        };
+        match AudioOutput::open_paused_with(Arc::clone(&params), Arc::clone(&clock), options) {
+            Ok(opened) => return Ok(opened),
+            Err(error) => {
+                tracing::warn!(%error, "chosen output device unavailable, using the default");
+                crate::voicehub::set_desired_device(None);
+            }
+        }
+    }
+    AudioOutput::open_paused(params, clock)
+}
+
 struct Session {
     pipeline: Pipeline,
     audio: Option<AudioFeed>,
@@ -769,7 +791,7 @@ impl Session {
             }
             open_source(&uri, target)
         };
-        let open_audio = || AudioOutput::open_paused(Arc::clone(params), Arc::clone(clock));
+        let open_audio = || open_output(Arc::clone(params), Arc::clone(clock));
         let audio_open = if isolated && !crate::urls::is_url(path) {
             // Probe on this long-lived player thread while opening the device. If the
             // file has no audio or fails to open, the background result drops on its own.
@@ -777,7 +799,7 @@ impl Session {
             let clock = Arc::clone(clock);
             std::thread::Builder::new()
                 .name("kinora-audio-open".into())
-                .spawn(move || AudioOutput::open_paused(params, clock))
+                .spawn(move || open_output(params, clock))
                 .ok()
         } else {
             None
@@ -795,6 +817,7 @@ impl Session {
                 .unwrap_or_else(open_audio)
             {
                 Ok((output, producer)) => {
+                    crate::voicehub::publish(&output);
                     target = AudioTarget {
                         sample_rate: output.sample_rate(),
                         channels: output.channels(),

@@ -7,8 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["ffmpeg"]
+default = ["ffmpeg", "native-camera"]
 ffmpeg = ["kinora-media/ffmpeg"]
+# Real webcams (nokhwa: Media Foundation, AVFoundation, V4L2). KINORA_FAKE_CAMERA always works.
+native-camera = ["kinora-media/native-camera", "kinora-capture/native"]
 
 [dependencies]
 kinora-core.workspace = true
@@ -19,6 +21,9 @@ kinora-theme.workspace = true
 kinora-render.workspace = true
 kinora-subtitle.workspace = true
 kinora-together.workspace = true
+kinora-voice.workspace = true
+kinora-capture.workspace = true
+tokio.workspace = true
 # The app supplies its own image codecs and theme. Preserve iced's default colour blending.
 iced = { workspace = true, features = ["svg", "advanced", "image-without-codecs", "tiny-skia", "crisp", "web-colors"] }
 image = { workspace = true, features = ["png"] }

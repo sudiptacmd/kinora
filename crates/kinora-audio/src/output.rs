@@ -135,6 +135,15 @@ impl AudioOutput {
         Self::open_stream(params, clock, OutputOptions::default(), true)
     }
 
+    /// [`Self::open_paused`] on a chosen device (`options.device`).
+    pub fn open_paused_with(
+        params: Arc<SharedAudioParams>,
+        clock: Arc<MasterClock>,
+        options: OutputOptions,
+    ) -> Result<(Self, AudioProducer)> {
+        Self::open_stream(params, clock, options, true)
+    }
+
     /// Open the default output device. Returns the output handle and the producer to feed.
     ///
     /// f32 is preferred; i16/u16/i32 devices are converted in the callback. Playback starts
