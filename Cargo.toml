@@ -17,6 +17,7 @@ kinora-theme = { path = "crates/kinora-theme" }
 kinora-subtitle = { path = "crates/kinora-subtitle" }
 kinora-together = { path = "crates/kinora-together" }
 kinora-capture = { path = "crates/kinora-capture", default-features = false }
+kinora-voice = { path = "crates/kinora-voice" }
 
 thiserror = "2"
 tracing = "0.1"

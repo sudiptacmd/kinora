@@ -24,6 +24,8 @@ workspace = true
 [dev-dependencies]
 kinora-core = { workspace = true, features = ["sim"] }
 kinora-media.workspace = true
+kinora-voice.workspace = true
+kinora-capture.workspace = true
 
 [features]
 default = []

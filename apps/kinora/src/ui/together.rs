@@ -117,7 +117,7 @@ impl App {
         if matches!(room.phase, Phase::Hosting | Phase::Guest) {
             body = body
                 .push(space().height(24))
-                .push(if self.rt.fake {
+                .push(if self.rt.fake || self.rt.live.is_some() {
                     self.rt_roster(t)
                 } else {
                     self.people_list(t)
@@ -743,11 +743,17 @@ impl App {
         ]
         .spacing(18);
         container(
-            scrollable(container(body).padding(Padding {
-                right: 14.0,
-                ..Padding::ZERO
-            }))
-            .height(Length::Fill),
+            // The bar sits in its own lane beside the content (`spacing`), so toggles at the right
+            // edge are never covered by it.
+            scrollable(container(body).width(Length::Fill))
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(6)
+                        .scroller_width(6)
+                        .spacing(10),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill),
         )
         .width(PANEL_W)
         .height(Length::Fill)

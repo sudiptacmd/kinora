@@ -56,6 +56,31 @@ impl App {
         .into()
     }
 
+    /// The quick menu (speed, subtitles, audio...) as its own layer above the camera tiles.
+    pub(super) fn popup_above_tiles(&self, t: Tokens) -> Option<El<'_>> {
+        if !self.rt_tiles_visible() {
+            return None;
+        }
+        let visible = self.chrome_alpha() > 0.0;
+        let overlay = self.overlay_controls();
+        if overlay && !visible {
+            return None;
+        }
+        let playlist = self.sidebar_open && !self.fullscreen && !self.together_open;
+        let side_width = if self.together_open {
+            PANEL_W
+        } else if playlist {
+            self.layout().sidebar.width as f32
+        } else {
+            0.0
+        };
+        let docked = side_width > 0.0
+            && self.win_size.width - side_width >= 480.0
+            && (self.together_open || self.layout().sidebar.enabled);
+        let width = self.win_size.width - if docked { side_width } else { 0.0 };
+        self.popup(t, width, if overlay { 88.0 } else { 8.0 })
+    }
+
     pub(super) fn player_view(&self, t: Tokens) -> El<'_> {
         let fade = self.chrome_alpha();
         let visible = fade > 0.0;
@@ -140,7 +165,10 @@ impl App {
             {
                 layers = layers.push(tip);
             }
-            if let Some(menu) = self.popup(t, width, if overlay { 88.0 } else { 8.0 }) {
+            // With camera tiles on screen the menu is drawn above them by `App::view`.
+            if !self.rt_tiles_visible()
+                && let Some(menu) = self.popup(t, width, if overlay { 88.0 } else { 8.0 })
+            {
                 layers = layers.push(menu);
             }
         }

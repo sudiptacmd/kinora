@@ -1,10 +1,11 @@
 //! Watch Together v2 UI state: microphone, camera, devices, roster media, floating tiles,
 //! room policy and the viewer's movie quality (`docs/TOGETHER_V2.md` section 9).
 //!
-//! Everything talks to `kinora_core::rt` traits. This wave runs on the fakes in `fakert.rs`;
-//! integration swaps [`Services::fake`] for the real engines. The state is plain data and
-//! methods (no iced), so it is unit tested; the `impl App` glue at the bottom connects it to
-//! messages, keys, subscriptions and debug actions.
+//! Everything talks to `kinora_core::rt` traits. In a real room the engines come from
+//! `live.rs` (the room transport, voice over the player's audio device, the webcam encoder and the
+//! sandboxed camera decoder); the fakes in `fakert.rs` only back the unit tests and the debug-only
+//! `KINORA_FAKE_ROOM`. The state is plain data and methods (no iced), so it is unit tested; the
+//! `impl App` glue at the bottom connects it to messages, keys, subscriptions and debug actions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,7 +19,11 @@ use kinora_core::rt::{
     MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy, RtError, Tier, VoiceEngine,
     VoiceEvent,
 };
+use kinora_media::rt::CameraEngineImpl;
+use kinora_together::rt::{Room, RoomSnapshot};
+use kinora_voice::{CpalOutputBackend, MicTest};
 
+use super::live::{self, Live};
 use super::{App, Menu, Message, View};
 use crate::config::RtConfig;
 use crate::fakert::{self, FakeCamera, FakeRoom, FakeVoice};
@@ -101,12 +106,15 @@ impl Participant {
     }
 }
 
-/// The three engines the UI drives. Replace [`Services::fake`] with the real ones at integration.
+/// The three engines the UI drives. Fakes in tests and `KINORA_FAKE_ROOM`; otherwise idle
+/// stand-ins until a room exists, then the real engines (`State::attach`).
 pub struct Services {
     pub voice: Arc<dyn VoiceEngine>,
     pub camera: Arc<dyn CameraEngine>,
     pub room: Arc<dyn RoomControl>,
     sim: Option<Sim>,
+    /// The real webcam engine (self view, budget); `None` with fakes.
+    cam_engine: Option<Arc<CameraEngineImpl>>,
 }
 
 struct Sim {
@@ -123,6 +131,22 @@ impl Services {
             camera: camera.clone(),
             room: Arc::new(FakeRoom::new(host)),
             sim: Some(Sim { voice, camera }),
+            cam_engine: None,
+        }
+    }
+
+    /// No room yet: device lists and the saved choices work, nothing is captured.
+    pub fn idle(rt: &RtConfig) -> Self {
+        let cam = Arc::new(CameraEngineImpl::new(kinora_capture::default_source()));
+        Self {
+            voice: Arc::new(live::IdleVoice::new(
+                rt.mic_device.clone(),
+                rt.speaker_device.clone(),
+            )),
+            camera: cam.clone(),
+            room: Arc::new(live::IdleRoom),
+            sim: None,
+            cam_engine: Some(cam),
         }
     }
 }
@@ -223,6 +247,9 @@ pub struct State {
     /// The viewer's own movie quality choice and what Auto resolved to.
     pub quality: Tier,
     pub quality_active: Tier,
+    /// Menu items from the guest ABR (tier, why it cannot be picked); empty until the host has
+    /// advertised its capabilities.
+    pub quality_options: Vec<(Tier, Option<String>)>,
     pub policy: RoomPolicy,
     pub settings_open: bool,
     pub test_mic: Option<Instant>,
@@ -236,6 +263,11 @@ pub struct State {
     pub reserved_right: f32,
     frames: HashMap<u8, (Arc<VideoFrame>, u64)>,
     frame_serial: u64,
+    /// The real room (transport, voice, camera, decoder); `None` before joining and with fakes.
+    pub live: Option<Live>,
+    mic_test: Option<MicTest>,
+    /// Hide-camera set last sent to the room.
+    hidden_sent: Vec<ParticipantId>,
     last_frame: Option<Instant>,
     last_pump: Option<Instant>,
     t0: Instant,
@@ -315,7 +347,18 @@ pub fn projected_upload_kbps(people: usize, cams: &[bool], cap: Option<CamTier>)
 
 impl State {
     pub fn new(rt: &RtConfig) -> Self {
+        Self::build(rt, false)
+    }
+
+    /// State on the fake services (unit tests).
+    #[cfg(test)]
+    pub fn new_fake(rt: &RtConfig) -> Self {
+        Self::build(rt, true)
+    }
+
+    fn build(rt: &RtConfig, fake_services: bool) -> Self {
         let fake_n = Self::fake_count();
+        let fake_services = fake_services || fake_n.is_some();
         let fake = fake_n.is_some();
         let fake_host = !std::env::var("KINORA_FAKE_ROLE").is_ok_and(|v| v == "guest");
         let me = if fake && !fake_host {
@@ -323,7 +366,12 @@ impl State {
         } else {
             ParticipantId::HOST
         };
-        let svc = Services::fake(me, fake_host);
+        let svc = if fake_services {
+            Services::fake(me, fake_host)
+        } else {
+            crate::voicehub::set_desired_device(rt.speaker_device.clone());
+            Services::idle(rt)
+        };
         let preset = Preset::from_id(&rt.tile_preset).unwrap_or_default();
         let mic_mode = mode_of(&rt.mic_mode);
         let mut state = Self {
@@ -351,6 +399,7 @@ impl State {
             camera_device: rt.camera_device.clone(),
             quality: Tier::Auto,
             quality_active: Tier::P480,
+            quality_options: Vec::new(),
             policy: RoomPolicy::default(),
             settings_open: false,
             test_mic: None,
@@ -361,6 +410,9 @@ impl State {
             reserved_right: 0.0,
             frames: HashMap::new(),
             frame_serial: 0,
+            live: None,
+            mic_test: None,
+            hidden_sent: Vec::new(),
             last_frame: None,
             last_pump: None,
             t0: Instant::now(),
@@ -441,7 +493,7 @@ impl State {
         self.parts.iter().find(|p| p.you).unwrap_or(&self.parts[0])
     }
 
-    fn me_mut(&mut self) -> &mut Participant {
+    pub(super) fn me_mut(&mut self) -> &mut Participant {
         let i = self.parts.iter().position(|p| p.you).unwrap_or(0);
         &mut self.parts[i]
     }
@@ -512,11 +564,14 @@ impl State {
     }
 
     /// Anything on screen moves without input (simulated speakers, meters, camera frames).
-    pub fn animating(&self) -> bool {
+    /// Needs the 30 Hz pump: tiles, rings or meters are moving.
+    pub fn animating_fast(&self) -> bool {
         self.fake
             || self.test_mic.is_some()
             || self.cam() == CamState::On
             || self.mic() != MicState::Off
+            || self.parts.iter().any(|p| p.media.speaking || p.ring > 0.0)
+            || (self.live.is_some() && self.parts.iter().any(|p| p.media.cam == CamState::On))
     }
 
     // ---- microphone ----------------------------------------------------------------------
@@ -648,7 +703,11 @@ impl State {
         }
         match kind {
             DeviceKind::Input => self.mic_device = id,
-            DeviceKind::Output => self.speaker_device = id,
+            DeviceKind::Output => {
+                // The player opens its next output on it; voice follows the player's output.
+                crate::voicehub::set_desired_device(id.clone());
+                self.speaker_device = id;
+            }
             DeviceKind::Camera => self.camera_device = id,
         }
         Ok(())
@@ -664,8 +723,30 @@ impl State {
 
     // ---- quality -------------------------------------------------------------------------
 
+    /// Mirror the guest's ABR state into the chip. Returns the toast when Auto stepped down.
+    pub fn apply_movie_state(
+        &mut self,
+        st: &kinora_together::rt::movie::QualityState,
+    ) -> Option<String> {
+        let before = self.quality_active;
+        self.quality = st.choice;
+        self.quality_active = st.current;
+        self.quality_options = st
+            .options
+            .iter()
+            .map(|o| (o.tier, o.disabled_reason.clone()))
+            .collect();
+        (st.choice == Tier::Auto && st.current < before && st.reason.is_some())
+            .then(|| st.reason.unwrap_or_default().to_owned())
+    }
+
     /// Choices in the quality chip: tiers not above the source and not above the host's cap.
     pub fn quality_choices(&self, source_height: u32) -> Vec<Tier> {
+        if !self.quality_options.is_empty() {
+            let mut out = vec![Tier::Auto];
+            out.extend(self.quality_options.iter().map(|(t, _)| *t));
+            return out;
+        }
         let mut out = vec![Tier::Auto];
         out.extend(Tier::available(
             source_height,
@@ -1016,7 +1097,23 @@ impl State {
             }
         }
         // Frames drain: nothing sends them in the fake.
-        while self.svc.camera.frames().try_recv().is_ok() {}
+        if self.fake {
+            while self.svc.camera.frames().try_recv().is_ok() {}
+        }
+        if self.live.is_some() {
+            toasts.extend(self.pump_live());
+        }
+        if let Some(test) = &self.mic_test {
+            for event in test.events().try_iter() {
+                if let VoiceEvent::InputLevel(level) = event {
+                    self.level = if level > self.level {
+                        level
+                    } else {
+                        self.level * 0.85 + level * 0.15
+                    };
+                }
+            }
+        }
 
         if self.fake {
             let mut k = 0;
@@ -1039,6 +1136,7 @@ impl State {
 
         if self.test_mic.is_some_and(|until| now >= until) {
             self.test_mic = None;
+            self.mic_test = None;
             if self.mic() == MicState::Off {
                 self.svc.voice.stop_capture();
             }
@@ -1049,7 +1147,7 @@ impl State {
         let due = self
             .last_frame
             .is_none_or(|l| now.saturating_duration_since(l) >= FRAME_EVERY);
-        if due && !self.tiles_hidden {
+        if due && !self.tiles_hidden && self.fake {
             self.last_frame = Some(now);
             self.frame_serial += 1;
             let serial = self.frame_serial;
@@ -1066,13 +1164,33 @@ impl State {
     pub fn start_test_mic(&mut self, now: Instant) -> Result<(), String> {
         if self.test_mic.is_some() {
             self.test_mic = None;
+            self.mic_test = None;
             if self.mic() == MicState::Off {
                 self.svc.voice.stop_capture();
                 self.level = 0.0;
             }
             return Ok(());
         }
-        if self.mic() == MicState::Off {
+        if self.svc.sim.is_none() {
+            // The real thing: hear yourself on the chosen devices (no echo cancellation), with a
+            // meter. It has its own streams, so it works outside a room and never touches the room.
+            let test = MicTest::start(
+                live::mic_backend(),
+                self.mic_device.clone(),
+                Arc::new(CpalOutputBackend),
+                self.speaker_device.clone(),
+                TEST_MIC,
+            )
+            .map_err(|e| match e {
+                RtError::PermissionDenied => {
+                    "Microphone access was denied. Allow Kinora in your system privacy settings."
+                        .to_owned()
+                }
+                RtError::NoDevice(_) => "No microphone found.".to_owned(),
+                other => format!("Could not start the microphone: {other}"),
+            })?;
+            self.mic_test = Some(test);
+        } else if self.mic() == MicState::Off {
             self.svc
                 .voice
                 .start_capture()
@@ -1082,6 +1200,234 @@ impl State {
         }
         self.test_mic = Some(now + TEST_MIC);
         Ok(())
+    }
+
+    // ---- the real room -------------------------------------------------------------------
+
+    /// A room is up: start the engines on it. False when this is not a v2 room (older host) or
+    /// the build has no real engines.
+    pub fn attach(&mut self, room: Room, host: bool) -> bool {
+        let Some(me) = room
+            .participant_id()
+            .or(host.then_some(ParticipantId::HOST))
+        else {
+            return false;
+        };
+        let Some(camera) = self.svc.cam_engine.clone() else {
+            return false;
+        };
+        let live = Live::new(room.clone(), me, host, camera);
+        self.svc.room = Arc::new(room);
+        let snapshot = live.current();
+        self.live = Some(live);
+        self.parts = vec![Participant::new(me, "You", true)];
+        self.parts[0].host = me.is_host();
+        self.sync_roster(&snapshot);
+        true
+    }
+
+    /// The room ended: stop everything and go back to the idle services.
+    pub fn detach(&mut self, rt: &RtConfig) {
+        if self.live.take().is_none() {
+            return;
+        }
+        self.svc.camera.stop();
+        self.svc.voice = Arc::new(live::IdleVoice::new(
+            self.mic_device.clone().or(rt.mic_device.clone()),
+            self.speaker_device.clone(),
+        ));
+        self.svc.room = Arc::new(live::IdleRoom);
+        self.parts = vec![Participant::new(ParticipantId::HOST, "You", true)];
+        self.frames.clear();
+        self.hidden_sent.clear();
+        self.level = 0.0;
+        self.sel = None;
+        self.tile_menu = None;
+        self.policy = RoomPolicy::default();
+    }
+
+    /// Rebuild the roster from the room's snapshot, keeping my local choices per person.
+    pub fn sync_roster(&mut self, snap: &RoomSnapshot) -> Vec<String> {
+        let Some(me) = self.live.as_ref().map(|l| l.me) else {
+            return Vec::new();
+        };
+        let old = std::mem::take(&mut self.parts);
+        let mut parts = Vec::with_capacity(snap.participants.len());
+        for p in &snap.participants {
+            let prev = old.iter().find(|o| o.id == p.id);
+            let you = p.id == me;
+            let name = if you {
+                "You"
+            } else if p.profile.name.is_empty() {
+                "Guest"
+            } else {
+                p.profile.name.as_str()
+            };
+            let mut part = Participant::new(p.id, name, you);
+            part.host = p.id.is_host();
+            part.signal = live::quality_of_route(p.route_quality.rtt_ms, p.route_quality.loss);
+            part.rtt_ms = p.route_quality.rtt_ms;
+            part.tier = p.quality.choice;
+            part.mic_allowed = p.policy.is_none_or(|x| x.allow_mic);
+            part.cam_allowed = p.policy.is_none_or(|x| x.allow_cam);
+            part.cam_cap = p.policy.and_then(|x| x.cam_cap);
+            part.media = p.media;
+            if let Some(prev) = prev {
+                part.gain = prev.gain;
+                part.muted_local = prev.muted_local;
+                part.hide_cam = prev.hide_cam;
+                part.ring = prev.ring;
+                part.media.speaking = prev.media.speaking;
+                if you {
+                    // My own devices are authoritative for my state.
+                    part.media = prev.media;
+                }
+            } else if you {
+                part.media = MediaState::default();
+            }
+            parts.push(part);
+        }
+        if !parts.iter().any(|p| p.you) {
+            // Not in the roster yet (just joined): keep a placeholder for myself.
+            let mut mine = Participant::new(me, "You", true);
+            mine.host = me.is_host();
+            if let Some(prev) = old.iter().find(|o| o.you) {
+                mine.media = prev.media;
+            }
+            parts.push(mine);
+        }
+        parts.sort_by_key(|p| p.id);
+        for gone in old.iter().filter(|o| !parts.iter().any(|p| p.id == o.id)) {
+            self.frames.remove(&gone.id.0);
+            if let Some(live) = &self.live {
+                live.forget_peer(gone.id);
+            }
+            if self.sel == Some(gone.id.0) {
+                self.sel = None;
+            }
+            if self.tile_menu == Some(gone.id.0) {
+                self.tile_menu = None;
+            }
+        }
+        self.parts = parts;
+        self.policy = snap.state.policy;
+        self.enforce_local_policy()
+    }
+
+    /// What the host's policy means for my own mic and camera: they stop at once.
+    fn enforce_local_policy(&mut self) -> Vec<String> {
+        let mut toasts = Vec::new();
+        if self.you_host() {
+            return toasts;
+        }
+        let (mic_ok, cam_ok) = (
+            self.policy.allow_mic && self.me().mic_allowed,
+            self.policy.allow_cam && self.me().cam_allowed,
+        );
+        if !mic_ok && self.mic() == MicState::Live {
+            self.svc.voice.set_mic_state(MicState::Muted);
+            let me = self.me_mut();
+            me.media.mic = MicState::Muted;
+            me.media.speaking = false;
+            toasts.push("The host turned your microphone off.".to_owned());
+        }
+        if !cam_ok && self.cam() == CamState::On {
+            self.svc.camera.stop();
+            self.me_mut().media.cam = CamState::Off;
+            let id = self.me().id.0;
+            self.frames.remove(&id);
+            toasts.push("The host turned your camera off.".to_owned());
+        }
+        toasts
+    }
+
+    /// One tick of the real room: roster, decoded frames, self view, voice install, my media.
+    fn pump_live(&mut self) -> Vec<String> {
+        let mut toasts = Vec::new();
+        let Some(live) = self.live.as_mut() else {
+            return toasts;
+        };
+        let snapshot = live.changed();
+        let frames = live.drain_frames();
+        let due = live.voice_due();
+        let _ = due;
+        if let Some(snap) = snapshot {
+            toasts.extend(self.sync_roster(&snap));
+        }
+        let visible = self.tile_ids();
+        for f in frames {
+            // Frames of people whose tile is not on screen are dropped (hidden, off, left).
+            if visible.contains(&f.sender.0) {
+                self.frame_serial += 1;
+                self.frames.insert(f.sender.0, (f.frame, self.frame_serial));
+            }
+        }
+        if self.cam() == CamState::On
+            && let Some(engine) = self.svc.cam_engine.clone()
+            && let Some(frame) = engine.preview().try_iter().last()
+        {
+            self.frame_serial += 1;
+            let id = self.me().id.0;
+            let t = self.clock(Instant::now());
+            self.frames.insert(
+                id,
+                (
+                    Arc::new(live::i420_to_frame(&frame, (t * 1_000_000.0) as i64)),
+                    self.frame_serial,
+                ),
+            );
+        }
+        let ids = self.tile_ids();
+        self.frames.retain(|id, _| ids.contains(id));
+        // Cameras I hid are unsubscribed (their video is not even sent to me).
+        let hidden: Vec<ParticipantId> = self
+            .parts
+            .iter()
+            .filter(|p| !p.you && p.hide_cam)
+            .map(|p| p.id)
+            .collect();
+        let media = MediaState {
+            mic: self.mic(),
+            cam: self.cam(),
+            speaking: false,
+        };
+        let (input, output) = (self.mic_device.clone(), self.speaker_device.clone());
+        let mut install = None;
+        if let Some(live) = self.live.as_mut() {
+            live.subscribe_cameras(&hidden);
+            if let Some(err) = live.advertise(media) {
+                tracing::debug!(%err, "room refused my media state");
+            }
+            if live.voice_due() {
+                install = Some(live.install_voice(input, output));
+            }
+        }
+        match install {
+            Some(Ok(voice)) => {
+                tracing::info!("voice engine installed on the player output");
+                if self.svc.voice.events().same_channel(&voice.events()) {
+                    // Already installed: the output moved to the player's new device.
+                } else {
+                    let voice: Arc<dyn VoiceEngine> = voice;
+                    voice.set_mic_mode(self.mic_mode);
+                    voice.set_deafened(self.deafened);
+                    for p in self.parts.iter().filter(|p| !p.you) {
+                        let eff = if p.muted_local { 0.0 } else { p.gain };
+                        if (eff - 1.0).abs() > f32::EPSILON {
+                            voice.set_participant_gain(p.id, eff);
+                        }
+                    }
+                    self.svc.voice = voice;
+                }
+            }
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "voice engine failed to start");
+                toasts.push(format!("Voice is unavailable. {e}"));
+            }
+            None => {}
+        }
+        let _ = &self.hidden_sent;
+        toasts
     }
 }
 
@@ -1241,6 +1587,9 @@ impl App {
             }
             Msg::SetQuality(tier) => {
                 self.rt.set_quality(tier);
+                if let Some(movie) = self.guest_movie() {
+                    let _ = movie.set_choice(tier);
+                }
                 self.menu = Menu::None;
             }
             Msg::Tile(TileEvent::Spotlight(id)) => {
@@ -1381,6 +1730,10 @@ impl App {
             self.rt.refresh_devices();
         }
         if !self.rt_live() {
+            if self.rt.live.is_some() {
+                let cfg = self.cfg.rt.clone();
+                self.rt.detach(&cfg);
+            }
             if self.rt.mic() != MicState::Off && !self.rt.fake {
                 self.rt.svc.voice.stop_capture();
                 self.rt.parts[0].media.mic = MicState::Off;
@@ -1395,6 +1748,36 @@ impl App {
                 self.menu = Menu::None;
             }
             return;
+        }
+        if !self.rt.fake
+            && self.rt.live.is_none()
+            && let Some((room, host)) = self.room_handle()
+            && !self.rt.attach(room, host)
+        {
+            tracing::info!("this room has no real-time audio or video (older host)");
+        }
+        #[cfg(debug_assertions)]
+        tracing::debug!(
+            voice = self.rt.live.as_ref().map(|l| l.voice.is_some()),
+            auto = ?std::env::var("KINORA_DEBUG_RT_AUTO"),
+            "rt auto check"
+        );
+        #[cfg(debug_assertions)]
+        if self.rt.live.as_ref().is_some_and(|l| l.voice.is_some())
+            && let Ok(auto) = std::env::var("KINORA_DEBUG_RT_AUTO")
+            && !AUTO_DONE.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            // Scripted two-instance runs: turn the mic and camera on once the room has its engines.
+            // Headphones answer is preset so the first-run card does not cover the screenshot.
+            if auto.contains("mic") {
+                tracing::info!(result = ?self.rt.toggle_mic(), "debug auto mic");
+            }
+            if auto.contains("cam") {
+                tracing::info!(result = ?self.rt.toggle_cam(), "debug auto cam");
+            }
+            if self.rt.headphones.is_none() {
+                self.rt.headphones = Some(true);
+            }
         }
         if self.rt.ptt_held && !self.window_focused {
             let _ = self.rt.ptt(false);
@@ -1417,11 +1800,19 @@ impl App {
     pub(super) fn rt_subscription(&self) -> Option<Subscription<Message>> {
         let live = self.rt_live() || self.menu == Menu::Devices;
         let on_screen = self.view == View::Player && !self.settings_open;
-        let needed = (live && on_screen && self.rt.animating())
+        let fast = (live && on_screen && self.rt.animating_fast())
             || (self.settings_open && self.tab == super::Tab::Audio && self.rt.test_mic.is_some());
-        needed.then(|| {
-            iced::time::every(Duration::from_millis(33)).map(|at| Message::Rt(Msg::Pump(at)))
-        })
+        // A quiet room (nobody has a camera or mic on) only needs the roster, voice events and the
+        // device wait looked at a few times a second.
+        let slow = self.rt.live.is_some() || (self.rt_live() && !self.rt.fake);
+        let every = if fast {
+            Duration::from_millis(33)
+        } else if slow {
+            Duration::from_millis(250)
+        } else {
+            return None;
+        };
+        Some(iced::time::every(every).map(|at| Message::Rt(Msg::Pump(at))))
     }
 
     /// Keyboard handling for tiles: with a tile selected, Alt+arrows move it (Shift for big
@@ -1662,13 +2053,17 @@ impl App {
     }
 }
 
+/// `KINORA_DEBUG_RT_AUTO` fires once.
+#[cfg(debug_assertions)]
+static AUTO_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kinora_core::rt::{CamBudget, Tier};
 
     fn state() -> State {
-        State::new(&RtConfig::default())
+        State::new_fake(&RtConfig::default())
     }
 
     fn with_guests(n: usize, host: bool) -> State {

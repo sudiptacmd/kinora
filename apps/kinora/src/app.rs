@@ -18,6 +18,7 @@ use crate::style::Tokens;
 
 mod appearance;
 mod extra;
+mod live;
 mod rt;
 mod together;
 pub use appearance::Msg as AppearanceMsg;

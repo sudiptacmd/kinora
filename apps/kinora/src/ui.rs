@@ -225,6 +225,9 @@ impl App {
             layers = layers.push(strip);
         }
         if self.view == View::Player && !self.settings_open {
+            if let Some(menu) = self.popup_above_tiles(t) {
+                layers = layers.push(menu);
+            }
             if let Some(menu) = self.tile_menu_layer(t) {
                 layers = layers.push(menu);
             }

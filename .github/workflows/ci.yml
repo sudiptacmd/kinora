@@ -99,6 +99,33 @@ jobs:
       # Release packaging (fat LTO) is built by release.yml only; it would triple CI time here.
       - run: cargo test --workspace
 
+  # Watch Together v2 end to end: host + guests over real iroh loopback endpoints with the fake
+  # microphone, fake camera and a simulated sound card. Headless: no audio, video or GPU needed.
+  together-e2e:
+    runs-on: ubuntu-24.04
+    env:
+      KINORA_TRANSCODE_NO_HW: "1"
+      KINORA_FAKE_MIC: "sine:440"
+      KINORA_FAKE_CAMERA: "motion:640x360@30"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Linux deps + FFmpeg 9.1 (BtbN LGPL shared)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libvulkan-dev
+          curl -fsSL -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-lgpl-shared-9.1.tar.xz
+          mkdir -p third_party/ffmpeg && tar -xf ff.tar.xz --strip-components=1 -C third_party/ffmpeg
+          echo "FFMPEG_DIR=$PWD/third_party/ffmpeg" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PWD/third_party/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/third_party/ffmpeg/lib" >> "$GITHUB_ENV"
+          echo "$PWD/third_party/ffmpeg/bin" >> "$GITHUB_PATH"
+      - run: cargo test -p kinora-together --features ffmpeg-tests --test rt_e2e -- --nocapture
+
   supply-chain:
     runs-on: ubuntu-24.04
     steps:

@@ -145,3 +145,11 @@ memory is wgpu/iced/Vulkan driver state; app-owned assets (fonts, SVGs, logo, th
 under 1 MB and the engine, audio and decoder state are already lazy. RssFile (45 MB: binary 9 MB,
 Vulkan driver, FFmpeg and system libraries) is unchanged. The `kinora-image` timing tests run under
 the system allocator already, so they are unaffected.
+
+## Watch Together v2 integration (W6)
+
+Not yet measured on a release build: CPU/RAM for host plus 7 guests at 360p15 with voice and a 1080p movie,
+voice mouth-to-ear, and the app binary size delta (budget +2.5 MiB). Measured so far (debug build, one host and
+one guest, fake mic and camera): the end-to-end test suite `cargo test -p kinora-together --features
+ffmpeg-tests --test rt_e2e` runs both scenarios (voice, mute, push to talk, policy, lock, kick, viewer quality;
+camera frames in order) in about 5 s.
