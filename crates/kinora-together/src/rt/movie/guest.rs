@@ -182,7 +182,7 @@ impl GuestMovie {
             .as_ref()
             .is_none_or(|p| p.epoch != catalog.epoch || p.failed != catalog.failed)
         {
-            playback.request = None;
+            self.set_request(&mut playback, None);
             playback.abr.reject();
             if !catalog.failed && playback.epoch != catalog.epoch {
                 playback.abr.restart();
@@ -219,7 +219,7 @@ impl GuestMovie {
             .try_send(Message::ViewerChoice(choice))
             .map_err(queue_error)?;
         if playback.choice != Some(choice) {
-            playback.request = None;
+            self.set_request(&mut playback, None);
             playback.abr.reject();
             playback.choice = Some(choice);
         }
@@ -279,7 +279,7 @@ impl GuestMovie {
             sample,
         );
         if playback.abr.pending().is_none() {
-            playback.request = None;
+            self.set_request(&mut playback, None);
         }
         let target = target?;
         let original_upgrade = target == Tier::Original
@@ -330,14 +330,21 @@ impl GuestMovie {
             original_upgrade,
             token: self.0.token.fetch_add(1, Ordering::Relaxed),
         };
-        playback.request = Some(request);
+        self.set_request(&mut playback, Some(request));
         Some(request)
     }
 
-    /// While a replacement tier is being fetched the original file stops reading ahead, so its
-    /// backlog does not share a slow link with the replacement.
-    pub fn hold_original(&self, hold: bool) {
-        self.0.stats.hold_readahead.store(hold, Ordering::Relaxed);
+    fn set_request(&self, playback: &mut Playback, request: Option<MovieSwitch>) {
+        let hold = playback
+            .abr
+            .current()
+            .is_none_or(|tier| tier == Tier::Original)
+            && request.is_some_and(|request| request.tier.is_transcoded());
+        playback.request = request;
+        self.0
+            .stats
+            .hold_original
+            .send_if_modified(|held| std::mem::replace(held, hold) != hold);
     }
 
     /// The keyframe boundary for a switch proposed while the player is at `playhead_us`.
@@ -364,7 +371,7 @@ impl GuestMovie {
     }
 
     /// Download the first keyframe fragment on the movie QoS class. The current
-    /// reader remains usable during this asynchronous operation.
+    /// decoder can keep playing buffered data during this asynchronous operation.
     pub async fn prepare(&self, request: MovieSwitch, urgent: bool) -> Result<PendingMovie> {
         let mut preparation = SwitchPreparation {
             movie: self,
@@ -411,7 +418,7 @@ impl GuestMovie {
             tier: request.tier,
             start_us: request.start_us,
             stream: request.token,
-            urgent,
+            urgent: urgent || *self.0.stats.hold_original.borrow(),
         };
         let (mut send, mut recv) = within(IO_TIMEOUT, "open movie stream", async {
             self.0.connection.open_bi().await.map_err(Error::transport)
@@ -447,6 +454,7 @@ impl GuestMovie {
         }
         let (demand, mut read) = mpsc::channel::<blocking::SyncSender<FragmentReply>>(READ_AHEAD);
         let progress = LiveProgress(Arc::new(ProgressInner {
+            start_us: start.start_us,
             received: AtomicI64::new(start.start_us.saturating_add(MOVIE_GOP_US)),
             hold: AtomicBool::new(false),
         }));
@@ -469,8 +477,9 @@ impl GuestMovie {
                     };
                     let Some(reply) = reply else { break };
                     let playback = stats.playback_buffer.load(Ordering::Relaxed);
-                    let urgent =
-                        playback == 0 || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+                    let urgent = *stats.hold_original.borrow()
+                        || playback == 0
+                        || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
                     let next = Message::MovieNext(urgent);
                     let sent = tokio::select! {
                         biased;
@@ -643,7 +652,7 @@ impl GuestMovie {
                 original_upgrade: false,
                 token: self.0.token.fetch_add(1, Ordering::Relaxed),
             };
-            playback.request = Some(request);
+            self.set_request(&mut playback, Some(request));
             request
         };
         let pending = self.prepare_inner(request, true).await;
@@ -704,7 +713,7 @@ impl GuestMovie {
             .map_err(queue_error)?;
         playback.abr.commit(pending.start.tier);
         playback.epoch = pending.start.epoch;
-        playback.request = None;
+        self.set_request(&mut playback, None);
         Ok(true)
     }
 
@@ -712,7 +721,7 @@ impl GuestMovie {
     /// The next update will propose a fresh keyframe on the same host timeline.
     pub fn recover(&self) {
         let mut playback = self.0.playback.lock().expect("movie playback");
-        playback.request = None;
+        self.set_request(&mut playback, None);
         playback.abr.restart();
     }
 
@@ -720,7 +729,7 @@ impl GuestMovie {
     pub fn reject(&self, request: MovieSwitch) {
         let mut playback = self.0.playback.lock().expect("movie playback");
         if playback.request == Some(request) {
-            playback.request = None;
+            self.set_request(&mut playback, None);
             playback.abr.reject();
         }
     }
@@ -790,12 +799,18 @@ pub struct LiveProgress(Arc<ProgressInner>);
 
 #[derive(Debug)]
 struct ProgressInner {
+    start_us: Micros,
     received: AtomicI64,
     /// A replacement is being fetched: the reader keeps only the fragments it needs.
     hold: AtomicBool,
 }
 
 impl LiveProgress {
+    /// Whether the contiguous received fragments contain this point on the movie timeline.
+    pub fn covers(&self, position_us: Micros) -> bool {
+        self.0.start_us <= position_us && position_us < self.received_until_us()
+    }
+
     /// End of the last fragment received from the host, in movie microseconds.
     pub fn received_until_us(&self) -> Micros {
         self.0.received.load(Ordering::Relaxed)

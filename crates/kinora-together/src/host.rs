@@ -897,9 +897,9 @@ async fn serve_stream(
         *requests = (*requests).max(burst_start) + RANGE_REQUEST_INTERVAL;
         *requests
     };
-    sleep_until(ready).await;
-
-    let result = within(RANGE_TIMEOUT, "range response", async {
+    let stopped = send.stopped();
+    let response = within(RANGE_TIMEOUT, "range response", async {
+        sleep_until(ready).await;
         let mut offset = range.offset;
         let mut remaining = range.len as usize;
         while remaining > 0 {
@@ -928,8 +928,12 @@ async fn serve_stream(
         }
         send.finish().map_err(Error::transport)?;
         Ok(())
-    })
-    .await;
+    });
+    let result = tokio::select! {
+        biased;
+        _ = stopped => return Ok(()),
+        result = response => result,
+    };
     if result.is_err() {
         let _ = send.reset(1u8.into());
     }

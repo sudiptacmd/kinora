@@ -83,11 +83,7 @@ fn fixture(name: &str, secs: u32) -> Option<Fixture> {
 
 /// What the player plays: a tier stream, or the original file read at the playhead's pace.
 enum Kind {
-    Tier {
-        progress: LiveProgress,
-        /// First movie time the stream has.
-        start_us: Micros,
-    },
+    Tier(LiveProgress),
     Original {
         /// Bytes the player has read.
         pos: Arc<AtomicU64>,
@@ -115,7 +111,7 @@ impl File {
 }
 
 /// Drain a tier reader the way the decoder's demuxer does: as fast as bytes arrive.
-fn drain(mut reader: super::LiveMovieReader, start_us: Micros) -> Source {
+fn drain(mut reader: super::LiveMovieReader) -> Source {
     let stop = Arc::new(AtomicBool::new(false));
     let progress = reader.progress();
     let flag = Arc::clone(&stop);
@@ -130,7 +126,7 @@ fn drain(mut reader: super::LiveMovieReader, start_us: Micros) -> Source {
     });
     Source {
         tier: Tier::Auto,
-        kind: Kind::Tier { progress, start_us },
+        kind: Kind::Tier(progress),
         stop,
     }
 }
@@ -265,9 +261,7 @@ impl Run {
     fn covered(&self, source: &Source) -> bool {
         let head = self.head();
         match &source.kind {
-            Kind::Tier { progress, start_us } => {
-                head >= *start_us as f64 && head < progress.received_until_us() as f64
-            }
+            Kind::Tier(progress) => progress.covers(head as Micros),
             Kind::Original { pos, .. } => pos.load(Ordering::Relaxed) >= self.file.bytes_at(head),
         }
     }
@@ -327,6 +321,16 @@ impl Run {
                 return;
             }
         }
+        // A dry Original can freeze before the replacement's first frame is due.
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|old| old.tier == Tier::Original)
+            && let Some(reader) = &pending.reader
+            && !reader.progress().covers(head as Micros)
+        {
+            return;
+        }
         let old_dry = self.source.as_ref().is_none_or(|old| !self.covered(old));
         if head + 50_000.0 < start && (original_upgrade || !old_dry) {
             return;
@@ -339,7 +343,7 @@ impl Run {
         if self.movie.commit(&pending).unwrap_or(false) {
             let tier = pending.start.tier;
             let mut next = match (pending.reader.take(), original) {
-                (Some(reader), _) => drain(reader, pending.start.start_us),
+                (Some(reader), _) => drain(reader),
                 (None, Some(original)) => original,
                 (None, None) => match self.guest.fresh_original() {
                     Some(file) => play_original(file, self.file, Arc::clone(&self.playhead), None),
@@ -363,7 +367,7 @@ impl Run {
             started: self.started.is_some(),
             current,
             live_received_until_us: match &source.kind {
-                Kind::Tier { progress, .. } => Some(progress.received_until_us()),
+                Kind::Tier(progress) => Some(progress.received_until_us()),
                 Kind::Original { .. } => None,
             },
             file: (self.file.size, self.file.duration_us),
@@ -386,12 +390,10 @@ impl Run {
             );
         }
         let switching = self.switching.is_some() || self.staged.is_some();
-        if let Kind::Tier { progress, .. } = &source.kind {
+        if let Kind::Tier(progress) = &source.kind {
             let warming_original = state.as_ref().and_then(|s| s.pending) == Some(Tier::Original);
             progress.set_hold(switching && !warming_original);
         }
-        self.movie
-            .hold_original(switching && matches!(source.kind, Kind::Original { .. }));
         if let Some(task) = &self.switching
             && task.is_finished()
         {
@@ -594,7 +596,7 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
             );
             let reader = pending.reader.take().expect("live reader");
             let start = pending.start.start_us;
-            let mut source = drain(reader, start);
+            let mut source = drain(reader);
             source.tier = pending.start.tier;
             assert!(movie.commit(&pending).unwrap());
             (source, start)

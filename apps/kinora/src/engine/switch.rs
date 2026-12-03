@@ -7,9 +7,8 @@
 //! playing up to the boundary, then the new one continues with the clock untouched.
 //! A switch caused by a host seek or track change (`jump`) moves the clock instead.
 
-use std::io::Read;
 #[cfg(feature = "ffmpeg")]
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 #[cfg(feature = "ffmpeg")]
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,7 +17,9 @@ use kinora_core::{Event, Micros, PlaybackState};
 use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineConfig};
 #[cfg(feature = "ffmpeg")]
 use kinora_together::rt::movie::ORIGINAL_PREROLL_BUFFER;
-use kinora_together::rt::movie::{ORIGINAL_CUT_MARGIN_US, ORIGINAL_PREROLL_TIMEOUT};
+use kinora_together::rt::movie::{
+    LiveMovieReader, LiveProgress, ORIGINAL_CUT_MARGIN_US, ORIGINAL_PREROLL_TIMEOUT,
+};
 use kinora_together::{ReadCanceller, RemoteFile};
 
 use super::{AudioFeed, Worker};
@@ -31,7 +32,7 @@ const AUDIO_AHEAD: Micros = 400_000;
 /// Where the replacement stream's bytes come from.
 pub enum SwitchSource {
     /// A transcoded tier: sequential fragmented MP4 starting at the switch boundary.
-    Live(Box<dyn Read + Send>),
+    Live(Box<LiveMovieReader>),
     /// The original file again: a fresh seekable reader, positioned by the engine.
     Original {
         file: Box<RemoteFile>,
@@ -82,7 +83,7 @@ pub(super) struct PendingSwitch {
     pub id: u64,
     pub start_us: Micros,
     pub jump: bool,
-    pub live: bool,
+    live: Option<LiveProgress>,
     upgrade: Option<OriginalUpgrade>,
     pub interrupt: InterruptHandle,
     pub ready: Option<Pipeline>,
@@ -251,7 +252,10 @@ impl Worker {
                 sample_rate: audio.output.sample_rate(),
                 channels: audio.output.channels(),
             });
-        let live = matches!(source, SwitchSource::Live(_));
+        let live = match &source {
+            SwitchSource::Live(reader) => Some(reader.progress()),
+            SwitchSource::Original { .. } => None,
+        };
         let upgrade = match &source {
             SwitchSource::Original {
                 file,
@@ -353,6 +357,12 @@ impl Worker {
             // A late switch skips the content the clock has already passed.
             sw.start_us.max(now.saturating_add(AUDIO_AHEAD))
         });
+        let from_original = sw.live.as_ref().filter(|_| !s.live);
+        // A dry Original may run out before the keyframe, or the decoder may be ready
+        // after the clock has passed the first fragment. Cover the actual cut in both cases.
+        if !sw.jump && from_original.is_some_and(|live| !live.covers(now.max(cut))) {
+            return;
+        }
         if !sw.jump
             && let Some(audio) = &mut s.audio
         {
@@ -362,6 +372,7 @@ impl Worker {
             || now.saturating_add(s.frame_period) >= cut
             // The old decoder has nothing more to show: do not wait for a clock that is not coming.
             || (sw.upgrade.is_none()
+                && from_original.is_none()
                 && s.video_eof
                 && s.early_frame.is_none()
                 && s.pipeline.video_rx().is_empty());
@@ -404,13 +415,13 @@ impl Worker {
         s.audio_deadline = None;
         s.stepped = false;
         s.snap_clock = false;
-        s.live = sw.live;
+        s.live = sw.live.is_some();
         // The old decoder (and its sandbox) is torn down here.
         s.pipeline = new;
         tracing::info!(
             start_us = start,
             jump = sw.jump,
-            live = sw.live,
+            live = s.live,
             "quality switch took over"
         );
         self.emit(Event::Position(self.clock.now().max(0)));

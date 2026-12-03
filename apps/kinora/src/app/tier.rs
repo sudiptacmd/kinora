@@ -307,7 +307,6 @@ impl App {
             // Original fills in the background. The current tier remains fully fed until cutover.
             live.set_hold(switching && !upgrade);
         }
-        movie.hold_original(switching && tier.live.is_none());
         if reading.quiet
             || switching
             || tier.retry_at.is_some_and(|at| now < at)

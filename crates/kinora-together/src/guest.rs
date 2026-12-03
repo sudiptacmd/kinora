@@ -718,8 +718,8 @@ pub(crate) struct RemoteStats {
     /// Rate of the movie fragment being received right now, bits per second (0 between
     /// fragments or while it is too early to tell).
     pub(crate) active_bps: AtomicU64,
-    /// A replacement tier is being fetched: the original file stops reading ahead.
-    pub(crate) hold_readahead: AtomicBool,
+    /// Pause Original transfers while a replacement tier takes over.
+    pub(crate) hold_original: watch::Sender<bool>,
     in_flight: AtomicUsize,
     rate: Mutex<f64>,
 }
@@ -883,19 +883,31 @@ impl RemoteFile {
         let (tx, rx) = blocking::sync_channel(1);
         let connection = self.connection.clone();
         let stats = Arc::clone(&self.stats);
-        let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-        let in_flight = InFlight(Arc::clone(&stats));
         let task = self.runtime.spawn(async move {
-            let started = Instant::now();
-            let result = within(
-                RANGE_TIMEOUT,
-                "fetch range",
-                fetch_range(&connection, Range { offset, len }, urgent, Some(&stats)),
-            )
-            .await;
-            drop(in_flight);
+            let mut hold = stats.hold_original.subscribe();
+            let (result, elapsed, concurrent) = loop {
+                let _ = hold.wait_for(|held| !held).await;
+                let started = Instant::now();
+                let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+                let in_flight = InFlight(Arc::clone(&stats));
+                let result = within(RANGE_TIMEOUT, "fetch range", async {
+                    // Send the complete request before allowing cancellation. Dropping the
+                    // response stream tells the host to stop serving this range.
+                    let recv = request_range(&connection, Range { offset, len }, urgent).await?;
+                    tokio::select! {
+                        biased;
+                        _ = hold.wait_for(|held| *held) => Ok(None),
+                        result = receive_range(recv, len, Some(&stats)) => result.map(Some),
+                    }
+                })
+                .await;
+                drop(in_flight);
+                if let Some(result) = result.transpose() {
+                    break (result, started.elapsed(), concurrent);
+                }
+            };
             match &result {
-                Ok(block) => stats.record(block.len(), started.elapsed(), concurrent),
+                Ok(block) => stats.record(block.len(), elapsed, concurrent),
                 Err(_) => {
                     stats.errors.fetch_add(1, Ordering::Relaxed);
                 }
@@ -943,7 +955,7 @@ impl RemoteFile {
     }
 
     fn prefetch(&mut self, index: u64) {
-        if self.stats.hold_readahead.load(Ordering::Relaxed) {
+        if *self.stats.hold_original.borrow() {
             return;
         }
         let last = (self.size - 1) / BLOCK_SIZE as u64;
@@ -1055,7 +1067,12 @@ pub(crate) async fn fetch_range(
     urgent: bool,
     stats: Option<&RemoteStats>,
 ) -> Result<Bytes> {
-    let (mut send, mut recv) = connection.open_bi().await.map_err(Error::transport)?;
+    let recv = request_range(connection, range, urgent).await?;
+    receive_range(recv, range.len, stats).await
+}
+
+async fn request_range(connection: &Connection, range: Range, urgent: bool) -> Result<RecvStream> {
+    let (mut send, recv) = connection.open_bi().await.map_err(Error::transport)?;
     let dialect = Dialect::from_alpn(connection.alpn());
     let _ = send.set_priority(qos::range_priority(urgent && dialect == Dialect::V2).value());
     let message = match dialect {
@@ -1064,7 +1081,15 @@ pub(crate) async fn fetch_range(
     };
     dialect.write(&mut send, &message).await?;
     send.finish().map_err(Error::transport)?;
-    let mut data = vec![0; range.len as usize];
+    Ok(recv)
+}
+
+async fn receive_range(
+    mut recv: RecvStream,
+    len: u32,
+    stats: Option<&RemoteStats>,
+) -> Result<Bytes> {
+    let mut data = vec![0; len as usize];
     if let Err(error) = read_counted(&mut recv, &mut data, stats, true).await {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             return Err(ProtocolError::Invalid("truncated range response").into());

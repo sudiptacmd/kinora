@@ -801,10 +801,12 @@ impl MovieBudget {
             .into_iter()
             .chain(self.opening_tiers.iter().copied())
             .max();
-        if self.original_ranges > 0 || self.playing == Some(MovieRate::Original) {
-            original_bps.saturating_add(transcoded.unwrap_or(0))
-        } else {
-            transcoded.unwrap_or(original_bps)
+        match self.playing {
+            // During a down-switch the guest pauses Original reads, even if some range
+            // handlers are still winding down. Budget for the tier that is opening.
+            Some(MovieRate::Original) => transcoded.unwrap_or(original_bps),
+            _ if self.original_ranges > 0 => original_bps.saturating_add(transcoded.unwrap_or(0)),
+            _ => transcoded.unwrap_or(original_bps),
         }
     }
 }
@@ -1311,6 +1313,23 @@ mod tests {
 
         budget.playing = Some(MovieRate::Original);
         assert!(budget.release(MovieRate::Transcoded(900_000)));
+        assert_eq!(budget.bps(original_bps), original_bps);
+    }
+
+    #[test]
+    fn opening_a_tier_replaces_the_original_budget_until_it_ends() {
+        let mut budget = MovieBudget {
+            playing: Some(MovieRate::Original),
+            ..MovieBudget::default()
+        };
+        let original_bps = 3_000_000;
+        assert!(budget.reserve(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), original_bps);
+        assert!(budget.reserve(MovieRate::Transcoded(546_000)));
+        assert_eq!(budget.bps(original_bps), 546_000);
+        assert!(budget.release(MovieRate::Original));
+        assert_eq!(budget.bps(original_bps), 546_000);
+        assert!(budget.release(MovieRate::Transcoded(546_000)));
         assert_eq!(budget.bps(original_bps), original_bps);
     }
 
