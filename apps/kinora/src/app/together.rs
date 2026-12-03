@@ -42,6 +42,8 @@ pub enum Msg {
     GuestTick,
     /// The first fragment of a requested quality tier arrived (or failed).
     TierReady(kinora_together::rt::movie::MovieSwitch, super::tier::Slot),
+    /// The joining guest measured its link and chose how to open the movie.
+    StartPlanned(u64, super::tier::PlanSlot),
     Start,
     Join,
     TicketInput(String),
@@ -58,10 +60,12 @@ pub enum Msg {
 }
 
 /// The remote file waiting to be handed to the engine.
-struct RemoteOpen {
+pub(super) struct RemoteOpen {
     reader: Box<dyn ReadSeek + Send>,
     size: u64,
-    canceller: Option<ReadCanceller>,
+    pub(super) canceller: Option<ReadCanceller>,
+    /// Open this transcoded tier instead of the original (a guest joining on a slow link).
+    pub(super) live: Option<crate::engine::LiveOpen>,
 }
 
 /// What `KINORA_DEBUG_TOGETHER` asked for (debug builds only; used for two-instance tests).
@@ -83,7 +87,7 @@ pub struct State {
     pub error: Option<&'static str>,
     pub picker: bool,
     service: TogetherService,
-    generation: u64,
+    pub(super) generation: u64,
     starting: Option<Pending<HostHandle>>,
     joining: Option<(Pending<GuestHandle>, Option<PathBuf>)>,
     host: Option<HostHandle>,
@@ -93,7 +97,9 @@ pub struct State {
     /// The rate the local player really runs at (the host's rate plus temporary drift nudges).
     rate: f64,
     cooldown: Option<Instant>,
-    remote: Option<RemoteOpen>,
+    pub(super) remote: Option<RemoteOpen>,
+    /// The tier chosen at join would not open: reopen the original file.
+    pub(super) fallback_original: bool,
     pub(super) tier: super::tier::TierState,
     /// Chat and reactions with their room-local author (v2 hosts).
     authored: Option<tokio::sync::broadcast::Receiver<kinora_together::protocol::AuthoredSocial>>,
@@ -134,6 +140,7 @@ impl State {
             rate: 1.0,
             cooldown: None,
             remote: None,
+            fallback_original: false,
             tier: super::tier::TierState::default(),
             authored: None,
             ticks: 0,
@@ -183,7 +190,7 @@ fn debug_plan() -> DebugPlan {
 struct WakeRx {
     rx: async_channel::Receiver<()>,
     kind: Wake,
-    generation: u64,
+    pub(super) generation: u64,
 }
 
 impl Hash for WakeRx {
@@ -372,8 +379,13 @@ impl App {
                 let cancel = remote
                     .canceller
                     .map(|c| Box::new(move || c.cancel()) as Box<dyn Fn() + Send>);
-                self.engine
-                    .open_reader(path, (remote.reader, Some(remote.size)), cancel);
+                match remote.live {
+                    Some(live) => self.engine.open_live(path, live, cancel),
+                    None => {
+                        self.engine
+                            .open_reader(path, (remote.reader, Some(remote.size)), cancel);
+                    }
+                }
             }
             _ => self.engine.open(path),
         }
@@ -387,6 +399,7 @@ impl App {
     pub(super) fn together_on_opened(&mut self) {
         // A new file has new timing: publish again at once.
         self.tg.host_sync.reset();
+        self.tier_on_opened();
         #[cfg(debug_assertions)]
         if self.tg.debug.host && self.tg.room.phase == Phase::Idle {
             self.start_room();
@@ -470,6 +483,9 @@ impl App {
             Msg::HostTick => self.host_publish(true),
             Msg::GuestTick => return self.guest_tick(),
             Msg::TierReady(request, slot) => self.tier_ready(request, slot),
+            Msg::StartPlanned(generation, slot) => {
+                return self.tier_start_planned(generation, slot);
+            }
             Msg::Start => self.start_room(),
             Msg::Join => self.join_room(),
             Msg::TicketInput(text) => {
@@ -754,16 +770,44 @@ impl App {
                     reader: Box::new(reader),
                     size: meta.size,
                     canceller: guest.read_canceller(),
+                    live: None,
                 });
                 self.tg.guest = Some(guest);
-                let task = self.open_media(remote_path(&meta.name));
-                if self.tg.remote.take().is_some() {
-                    // The player refused to open it.
-                    return Task::batch([task, self.end_room(None)]);
+                self.tg.tier.join_started = Some(Instant::now());
+                // Measure the link first: on a slow one the original must never be opened.
+                match self.tier_plan_start() {
+                    Some(plan) => plan,
+                    None => self.open_joined_stream(&meta.name),
                 }
-                task
             }
         }
+    }
+
+    /// Hand the joined stream to the player: the tier chosen at join, or the original file.
+    pub(super) fn open_joined_stream(&mut self, name: &str) -> Task<Message> {
+        let task = self.open_media(remote_path(name));
+        if self.tg.remote.take().is_some() {
+            // The player refused to open it.
+            return Task::batch([task, self.end_room(None)]);
+        }
+        task
+    }
+
+    /// The tier chosen at join would not open: stream the original instead.
+    fn reopen_original(&mut self) -> Task<Message> {
+        let Some(guest) = &self.tg.guest else {
+            return Task::none();
+        };
+        let (Some(reader), name) = (guest.fresh_original(), guest.file_meta().name.clone()) else {
+            return self.end_room(Some("The host's video could not be opened."));
+        };
+        self.tg.remote = Some(RemoteOpen {
+            canceller: Some(reader.canceller()),
+            size: reader.len(),
+            reader: Box::new(reader),
+            live: None,
+        });
+        self.open_joined_stream(&name)
     }
 
     fn drain_guest(&mut self) -> Task<Message> {
@@ -826,6 +870,9 @@ impl App {
     }
 
     fn guest_tick(&mut self) -> Task<Message> {
+        if std::mem::take(&mut self.tg.fallback_original) {
+            return self.reopen_original();
+        }
         self.tg.ticks = self.tg.ticks.wrapping_add(1);
         self.guest_evaluate();
         let state = self.guest_movie().and_then(|m| m.state());
@@ -855,6 +902,9 @@ impl App {
     /// Compare the local player with the host and apply the corrections in order.
     fn guest_evaluate(&mut self) {
         if self.view != View::Player || self.info.is_none() {
+            return;
+        }
+        if self.tier_holding() {
             return;
         }
         if self.tg.cooldown.is_some_and(|until| Instant::now() < until) {

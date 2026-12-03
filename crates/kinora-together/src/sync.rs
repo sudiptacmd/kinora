@@ -61,6 +61,19 @@ impl SyncController {
         Self::evaluate(local, host, local_time_us, clock_offset_us)
     }
 
+    /// Where the host's playhead is now, extrapolated from its last update.
+    pub fn host_position(host: Sync, local_time_us: Micros, clock_offset_us: Micros) -> Micros {
+        if host.state != PlaybackState::Playing {
+            return host.pos_us;
+        }
+        let elapsed = local_time_us
+            .saturating_add(clock_offset_us)
+            .saturating_sub(host.host_time_us)
+            .max(0);
+        host.pos_us
+            .saturating_add((elapsed as f64 * host.rate).round() as Micros)
+    }
+
     /// Stateless evaluation against the latest host state. Call this on a timer
     /// (a few times per second) to keep converging between host updates.
     pub fn evaluate(
@@ -73,16 +86,7 @@ impl SyncController {
             return Vec::new();
         }
         let playing = host.state == PlaybackState::Playing;
-        let elapsed = local_time_us
-            .saturating_add(clock_offset_us)
-            .saturating_sub(host.host_time_us)
-            .max(0);
-        let target = if playing {
-            host.pos_us
-                .saturating_add((elapsed as f64 * host.rate).round() as Micros)
-        } else {
-            host.pos_us
-        };
+        let target = Self::host_position(host, local_time_us, clock_offset_us);
         let drift = target.saturating_sub(local.pos_us);
         let magnitude = drift.unsigned_abs();
         let hard_seek = magnitude > SEEK_THRESHOLD_US as u64

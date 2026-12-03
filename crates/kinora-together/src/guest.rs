@@ -112,6 +112,9 @@ pub struct ConnectionQuality {
     /// Total movie bytes received so far (range blocks and tier fragments): differences give
     /// the real arrival rate, which unlike `download_bps` also reflects a stalled link.
     pub received_bytes: u64,
+    /// Rate of the movie fragment being received right now (bits per second), or 0. Unlike
+    /// `download_bps` it reacts within a second to a link that has just collapsed.
+    pub active_bps: u64,
 }
 
 impl GuestSession {
@@ -214,6 +217,7 @@ impl GuestSession {
                     outgoing.clone(),
                     Arc::clone(stats),
                     qos::movie_bps(file_meta.size, file_meta.duration_us),
+                    file_meta.size,
                 )
             });
         let task_movie = movie.clone();
@@ -343,6 +347,10 @@ impl GuestSession {
                 .remote_stats
                 .as_ref()
                 .map_or(0, |stats| stats.received.load(Ordering::Relaxed)),
+            active_bps: self
+                .remote_stats
+                .as_ref()
+                .map_or(0, |stats| stats.active_bps.load(Ordering::Relaxed)),
         }
     }
 
@@ -684,6 +692,11 @@ pub(crate) struct RemoteStats {
     pub(crate) playback_buffer: AtomicU64,
     errors: AtomicU64,
     pub(crate) received: AtomicU64,
+    /// Rate of the movie fragment being received right now, bits per second (0 between
+    /// fragments or while it is too early to tell).
+    pub(crate) active_bps: AtomicU64,
+    /// A replacement tier is being fetched: the original file stops reading ahead.
+    pub(crate) hold_readahead: AtomicBool,
     in_flight: AtomicUsize,
     rate: Mutex<f64>,
 }
@@ -701,7 +714,6 @@ impl RemoteStats {
     /// Record a finished block fetch. Fetches overlap, so scale the per-fetch
     /// rate by the number in flight to approximate link throughput.
     pub(crate) fn record(&self, bytes: usize, elapsed: Duration, concurrent: usize) {
-        self.received.fetch_add(bytes as u64, Ordering::Relaxed);
         let secs = elapsed.as_secs_f64().max(1e-4);
         let sample = bytes as f64 / secs * concurrent.max(1) as f64;
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -732,6 +744,31 @@ pub struct RemoteFile {
     read_timeout: Duration,
     cancelled: Arc<AtomicBool>,
     stats: Arc<RemoteStats>,
+    /// Block downloads in flight: dropping the file abandons them, so a replaced source does not
+    /// keep its read-ahead running on a slow link.
+    fetches: Mutex<Vec<tokio::task::AbortHandle>>,
+}
+
+/// Counts a block download as in flight until it ends, however it ends (finished or aborted).
+struct InFlight(Arc<RemoteStats>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for RemoteFile {
+    fn drop(&mut self) {
+        for fetch in self
+            .fetches
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            fetch.abort();
+        }
+    }
 }
 
 impl RemoteFile {
@@ -757,6 +794,7 @@ impl RemoteFile {
             read_timeout: options.read_timeout,
             cancelled: Arc::new(AtomicBool::new(false)),
             stats: Arc::new(RemoteStats::default()),
+            fetches: Mutex::new(Vec::new()),
         }
     }
 
@@ -782,15 +820,16 @@ impl RemoteFile {
         let connection = self.connection.clone();
         let stats = Arc::clone(&self.stats);
         let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-        drop(self.runtime.spawn(async move {
+        let in_flight = InFlight(Arc::clone(&stats));
+        let task = self.runtime.spawn(async move {
             let started = Instant::now();
             let result = within(
                 RANGE_TIMEOUT,
                 "fetch range",
-                fetch_range(&connection, Range { offset, len }, urgent),
+                fetch_range(&connection, Range { offset, len }, urgent, Some(&stats)),
             )
             .await;
-            stats.in_flight.fetch_sub(1, Ordering::Relaxed);
+            drop(in_flight);
             match &result {
                 Ok(block) => stats.record(block.len(), started.elapsed(), concurrent),
                 Err(_) => {
@@ -809,7 +848,10 @@ impl RemoteFile {
                 io::Error::new(kind, error)
             });
             let _ = tx.send(result);
-        }));
+        });
+        let mut fetches = self.fetches.lock().unwrap_or_else(PoisonError::into_inner);
+        fetches.retain(|fetch| !fetch.is_finished());
+        fetches.push(task.abort_handle());
         rx
     }
 
@@ -837,6 +879,9 @@ impl RemoteFile {
     }
 
     fn prefetch(&mut self, index: u64) {
+        if self.stats.hold_readahead.load(Ordering::Relaxed) {
+            return;
+        }
         let last = (self.size - 1) / BLOCK_SIZE as u64;
         for next in index + 1..=(index + self.readahead as u64).min(last) {
             if self.pending.len() >= self.readahead {
@@ -895,7 +940,49 @@ impl RemoteFile {
     }
 }
 
-async fn fetch_range(connection: &Connection, range: Range, urgent: bool) -> Result<Bytes> {
+/// Read exactly `data.len()` bytes, counting them in `stats` as they arrive. A transfer that
+/// has stalled on a collapsed link therefore still shows its (tiny) arrival rate.
+pub(crate) async fn read_counted(
+    recv: &mut RecvStream,
+    data: &mut [u8],
+    stats: Option<&RemoteStats>,
+    track_rate: bool,
+) -> io::Result<()> {
+    const SLICE: usize = 8 * 1024;
+    let started = Instant::now();
+    let mut filled = 0;
+    while filled < data.len() {
+        let end = (filled + SLICE).min(data.len());
+        let n = AsyncReadExt::read(recv, &mut data[filled..end]).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        filled += n;
+        if let Some(stats) = stats {
+            stats.received.fetch_add(n as u64, Ordering::Relaxed);
+            let elapsed = started.elapsed();
+            if track_rate
+                && filled < data.len()
+                && filled >= 32 * 1024
+                && elapsed >= Duration::from_millis(300)
+            {
+                let rate = filled as f64 * 8.0 / elapsed.as_secs_f64();
+                stats.active_bps.store(rate as u64, Ordering::Relaxed);
+            }
+        }
+    }
+    if track_rate && let Some(stats) = stats {
+        stats.active_bps.store(0, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+pub(crate) async fn fetch_range(
+    connection: &Connection,
+    range: Range,
+    urgent: bool,
+    stats: Option<&RemoteStats>,
+) -> Result<Bytes> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(Error::transport)?;
     let dialect = Dialect::from_alpn(connection.alpn());
     let _ = send.set_priority(qos::range_priority(urgent && dialect == Dialect::V2).value());
@@ -906,7 +993,7 @@ async fn fetch_range(connection: &Connection, range: Range, urgent: bool) -> Res
     dialect.write(&mut send, &message).await?;
     send.finish().map_err(Error::transport)?;
     let mut data = vec![0; range.len as usize];
-    if let Err(error) = AsyncReadExt::read_exact(&mut recv, &mut data).await {
+    if let Err(error) = read_counted(&mut recv, &mut data, stats, false).await {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             return Err(ProtocolError::Invalid("truncated range response").into());
         }

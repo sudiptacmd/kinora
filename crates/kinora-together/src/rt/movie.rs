@@ -3,10 +3,14 @@
 mod abr;
 mod guest;
 mod host;
+mod link;
+#[cfg(all(test, feature = "ffmpeg-tests"))]
+mod smooth;
 
 pub use abr::{AutoQuality, QualityState, QualityTier};
-pub use guest::{GuestMovie, LiveMovieReader, LiveProgress, MovieSwitch, PendingMovie};
+pub use guest::{GuestMovie, LiveMovieReader, LiveProgress, MovieSwitch, PendingMovie, StartPlan};
 pub use host::HostMovie;
+pub use link::{HOST_PACED_BUFFER, LinkEstimator, ORIGINAL_PACED_BUFFER};
 
 pub(crate) use guest::read_movie_chunk;
 pub(crate) use host::{MoviePacer, MoviePeer, serve_movie};

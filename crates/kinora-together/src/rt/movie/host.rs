@@ -80,6 +80,20 @@ impl HostMovie {
         }))
     }
 
+    /// Pace this room's movie bytes (ranges and tiers) like a link of `bps` bits per second.
+    #[cfg(all(test, feature = "ffmpeg-tests"))]
+    pub(crate) fn set_test_rate(&self, bps: u64) {
+        self.0.test_rate.store(bps, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paced_rate(&self, default: u64) -> u64 {
+        match self.0.test_rate.load(Ordering::Relaxed) {
+            0 => default,
+            throttled => throttled,
+        }
+    }
+
     /// The local path selected by the host. Pass it to the media backend's probe.
     pub fn source(&self) -> &std::path::Path {
         &self.0.path
@@ -198,11 +212,11 @@ impl HostMovie {
         }
     }
 
-    async fn wait_for_lead(&self, start_us: Micros, origin_us: Micros) {
+    async fn wait_for_lead(&self, start_us: Micros, origin_us: Micros, prefetch_us: Micros) {
         let mut playback = self.0.playback_changed.subscribe();
         loop {
             let sync = self.state().sync;
-            let ahead = start_us - position(sync).max(origin_us) - PREFETCH_US;
+            let ahead = start_us - position(sync).max(origin_us) - prefetch_us;
             if ahead <= 0 {
                 return;
             }
@@ -686,23 +700,36 @@ pub(crate) async fn serve_movie(
         .and_then(|c| c.bitrate(lease.start.tier))
         .unwrap_or(1_000_000);
     let rate = qos::range_bps(bps);
-    #[cfg(test)]
-    let rate = match peer.host.0.test_rate.load(Ordering::Relaxed) {
-        0 => rate,
-        throttled => throttled,
-    };
+    // Low tiers are for slow links: keep more of them buffered, it costs little.
+    let prefetch_us = qos::prefetch_us(bps);
+    let tier_rate = rate;
     loop {
         let transfer = async {
             let starts_at = lease.start.start_us + (index - lease.index) * MOVIE_GOP_US;
             // The initial fragment was already constrained by the open request window.
             if index != lease.index {
                 let origin = lease.start.start_us - lease.index * MOVIE_GOP_US;
-                peer.host.wait_for_lead(starts_at, origin).await;
+                peer.host
+                    .wait_for_lead(starts_at, origin, prefetch_us)
+                    .await;
             }
             within(RANGE_TIMEOUT, "range response", async {
                 let (init, data) = match lease.session.fragment(index, index == lease.index).await {
                     Ok(fragment) => fragment,
                     Err(end) => return Ok(Some(end)),
+                };
+                // The opening fragment is small and the guest is waiting on it (a joining guest
+                // is also timing it to learn the link): send it at full speed.
+                #[cfg(test)]
+                let test_rate = peer.host.0.test_rate.load(Ordering::Relaxed);
+                #[cfg(not(test))]
+                let test_rate = 0;
+                let rate = if test_rate != 0 {
+                    test_rate
+                } else if index == lease.index {
+                    tier_rate.max(qos::OPENING_FRAGMENT_BPS)
+                } else {
+                    tier_rate
                 };
                 write_chunk(&peer.connection, request, &init, &data, &peer.pacer, rate).await?;
                 Ok(None)
@@ -1033,11 +1060,6 @@ mod tests {
         // dropping that reader, and only commit at its first keyframe.
         host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
             .unwrap();
-        assert!(
-            movie
-                .update_with_goodput(0, sample(1_000, 2_000), 1_000_000)
-                .is_none()
-        );
         let switch = movie
             .update_with_goodput(0, sample(1_000, 2_000), 1_000_000)
             .unwrap();
@@ -1045,8 +1067,11 @@ mod tests {
         let clock = Instant::now();
         let mut ready = movie.prepare(switch, true).await.unwrap();
         assert_eq!(movie.state().unwrap().current, Tier::P480);
-        assert_eq!(ready.start.start_us, MOVIE_GOP_US);
-        let boundary = clock + Duration::from_secs(2);
+        // Going down with almost nothing buffered: the boundary leaves time for the replacement
+        // to arrive, a whole number of GOPs ahead.
+        assert!(ready.start.start_us >= 7_000_000);
+        assert_eq!(ready.start.start_us % MOVIE_GOP_US, 0);
+        let boundary = clock + Duration::from_micros(ready.start.start_us as u64);
         assert!(Instant::now() <= boundary + Duration::from_millis(500));
         sleep_until(boundary).await;
         assert!(movie.commit(&ready).unwrap());

@@ -163,8 +163,8 @@ W6 is merged (real Room/voice/camera/roster, e2e tests, CI job). Remaining, in p
 
 ## W6c — slow-link quality must feel smooth (`tv2-smooth`)
 W6b made tier switching real (`apps/kinora/src/engine/switch.rs`, `app/tier.rs`, `GuestMovie` ABR), and lowered the
-ladder to fit 1 Mbit/s (P360 450 kbps, P480 900 kbps, movie audio 96 kbps — accepted by the manager; update
-docs/TOGETHER_V2.md §8.2 and this file to match). Measured problems (scripts/tv2-throttled-run.sh +
+ladder to fit 1 Mbit/s (P360 450 kbps, P480 900 kbps, movie audio 96 kbps — accepted by the manager;
+docs/TOGETHER_V2.md §8.2 now matches). Measured problems (scripts/tv2-throttled-run.sh +
 tv2-stall-report.sh): after a sudden collapse to 1 Mbit/s, video stalls up to 4.0 s (target ≤ 500 ms after the first
 switch); **joining a room while the link is already slow never starts playback** (the guest opens Original first). Fix:
 1. **Start right**: a guest on Auto measures the link before/while joining (handshake probe + first range-request

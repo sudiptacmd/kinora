@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc as blocking};
 use std::time::Duration;
 
@@ -18,8 +18,8 @@ use super::{
     AutoQuality, MAX_MOVIE_INIT, MovieCatalog, MovieEnd, MovieRequest, MovieStart, MovieSubtitle,
     QualityState,
 };
-use crate::guest::{ReadCanceller, RemoteStats};
-use crate::protocol::{Dialect, Message, ProtocolError, ViewerQuality};
+use crate::guest::{ReadCanceller, RemoteStats, fetch_range, read_counted};
+use crate::protocol::{Dialect, Message, ProtocolError, Range, ViewerQuality};
 use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, require_end, within, write_control};
 use crate::{Error, Result, runtime};
@@ -29,6 +29,15 @@ const MAX_READERS: usize = 2;
 /// playhead is within its prefetch lead, so this bounds the receive buffer at about eight seconds.
 const READ_AHEAD: usize = 3;
 const READ_POLL: Duration = Duration::from_millis(25);
+/// A joining guest on a slow link waits this long for the host's catalog (the host may still be
+/// probing its encoders) before assuming there is no ladder.
+const CATALOG_WAIT: Duration = Duration::from_secs(10);
+/// Size of the range read that measures the link before the movie opens.
+const PROBE_BYTES: u64 = 64 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2_500);
+/// The probe must show at least this much (and a margin over the file's bitrate) to open the
+/// original file straight away.
+const FAST_LINK_BPS: u64 = 6_000_000;
 
 /// A request to prepare a new decoder without disturbing the currently playing source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +51,20 @@ pub struct MovieSwitch {
     token: u64,
 }
 
+/// How a joining guest opens the movie (`GuestMovie::plan_start`).
+#[derive(Debug)]
+pub enum StartPlan {
+    /// Open the original file (fast link, or the host offers no ladder).
+    Original,
+    /// Open this tier's first fragment as a live source.
+    Tier {
+        /// The tier stream, its first fragment already received.
+        pending: PendingMovie,
+        /// Measured link rate, bits per second.
+        link_bps: u64,
+    },
+}
+
 /// First fragment is ready. Take the reader and pre-roll a sandboxed decoder at
 /// `start_us`. Call `GuestMovie::commit` when its output replaces the current decoder.
 /// If pre-roll cannot finish, call `GuestMovie::reject` with the original switch request.
@@ -52,6 +75,13 @@ pub struct PendingMovie {
     /// Live tier data. Original uses the session's seekable range reader instead.
     pub reader: Option<LiveMovieReader>,
     request: MovieSwitch,
+}
+
+impl PendingMovie {
+    /// The switch this was prepared for (to `reject` it if it cannot be used).
+    pub fn request(&self) -> MovieSwitch {
+        self.request
+    }
 }
 
 #[derive(Debug, Default)]
@@ -70,6 +100,7 @@ struct GuestInner {
     subtitles: broadcast::Sender<MovieSubtitle>,
     stats: Arc<RemoteStats>,
     source_bps: u64,
+    size: u64,
     streams: Mutex<HashMap<u64, mpsc::Sender<Chunk>>>,
     token: AtomicU64,
     playback: Mutex<Playback>,
@@ -94,6 +125,7 @@ impl GuestMovie {
         outgoing: mpsc::Sender<Message>,
         stats: Arc<RemoteStats>,
         source_bps: u64,
+        size: u64,
     ) -> Self {
         Self(Arc::new(GuestInner {
             connection,
@@ -101,6 +133,7 @@ impl GuestMovie {
             outgoing,
             stats,
             source_bps,
+            size,
             catalog: watch::channel(None).0,
             subtitles: broadcast::channel(64).0,
             streams: Mutex::default(),
@@ -214,20 +247,20 @@ impl GuestMovie {
             playback.request = None;
         }
         let target = target?;
-        let start_us =
-            if playback.epoch != catalog.epoch && current.is_some_and(Tier::is_transcoded) {
-                catalog.origin_us
-            } else if current.is_some() && !catalog.failed {
-                // Leave time to transfer and pre-roll on a constrained link.
-                let relative = playhead_us.saturating_sub(catalog.origin_us).max(0);
-                let lead = relative.saturating_add(1_500_000);
-                catalog.origin_us.saturating_add(
-                    lead.saturating_add(MOVIE_GOP_US - 1) / MOVIE_GOP_US * MOVIE_GOP_US,
-                )
-            } else {
-                playhead_us.max(catalog.origin_us)
+        // Going down because the link cannot carry the current tier: the replacement needs a few
+        // fragments in hand before it takes over, and the old tier's buffer is what pays for the
+        // wait. Otherwise leave just enough to transfer and pre-roll.
+        let lead_us = match (sample, current) {
+            (Some((_, buffer)), Some(current)) if target < current => {
+                // With little buffered the new tier takes a few seconds on a failing link (the
+                // host starts its encoder, a fragment crosses the link). A boundary that has
+                // passed by then leaves the player behind, catching up one stutter per
+                // fragment: better to aim past it and hold one clean picture.
+                (buffer.as_micros() as Micros - 3_000_000).clamp(7_000_000, 8_000_000)
             }
-            .clamp(0, super::MAX_TIME);
+            _ => 1_500_000,
+        };
+        let start_us = Self::boundary(&playback, catalog, current, playhead_us, lead_us);
         let request = MovieSwitch {
             tier: target,
             epoch: catalog.epoch,
@@ -236,6 +269,35 @@ impl GuestMovie {
         };
         playback.request = Some(request);
         Some(request)
+    }
+
+    /// While a replacement tier is being fetched the original file stops reading ahead, so its
+    /// backlog does not share a slow link with the replacement.
+    pub fn hold_original(&self, hold: bool) {
+        self.0.stats.hold_readahead.store(hold, Ordering::Relaxed);
+    }
+
+    /// The keyframe boundary for a switch proposed while the player is at `playhead_us`.
+    fn boundary(
+        playback: &Playback,
+        catalog: &MovieCatalog,
+        current: Option<Tier>,
+        playhead_us: Micros,
+        lead_us: Micros,
+    ) -> Micros {
+        if playback.epoch != catalog.epoch && current.is_some_and(Tier::is_transcoded) {
+            catalog.origin_us
+        } else if current.is_some() && !catalog.failed {
+            // Leave time to transfer and pre-roll on a constrained link.
+            let relative = playhead_us.saturating_sub(catalog.origin_us).max(0);
+            let lead = relative.saturating_add(lead_us);
+            catalog
+                .origin_us
+                .saturating_add(lead.saturating_add(MOVIE_GOP_US - 1) / MOVIE_GOP_US * MOVIE_GOP_US)
+        } else {
+            playhead_us.max(catalog.origin_us)
+        }
+        .clamp(0, super::MAX_TIME)
     }
 
     /// Download the first keyframe fragment on the movie QoS class. The current
@@ -316,9 +378,10 @@ impl GuestMovie {
             return Err(ProtocolError::Invalid("missing movie initialization").into());
         }
         let (demand, mut read) = mpsc::channel::<blocking::SyncSender<FragmentReply>>(READ_AHEAD);
-        let progress = LiveProgress(Arc::new(AtomicI64::new(
-            start.start_us.saturating_add(MOVIE_GOP_US),
-        )));
+        let progress = LiveProgress(Arc::new(ProgressInner {
+            received: AtomicI64::new(start.start_us.saturating_add(MOVIE_GOP_US)),
+            hold: AtomicBool::new(false),
+        }));
         let received = progress.clone();
         let stats = self.0.stats.clone();
         let task = tokio::spawn(async move {
@@ -342,7 +405,10 @@ impl GuestMovie {
                         return Err(ProtocolError::Invalid("duplicate movie initialization").into());
                     }
                     if chunk.is_some() {
-                        received.0.fetch_add(MOVIE_GOP_US, Ordering::Relaxed);
+                        received
+                            .0
+                            .received
+                            .fetch_add(MOVIE_GOP_US, Ordering::Relaxed);
                     }
                     Ok(chunk)
                 }
@@ -371,6 +437,127 @@ impl GuestMovie {
             reader: Some(reader),
             request,
         })
+    }
+
+    /// Decide how a joining guest opens the movie, before anything is played. A short range read
+    /// measures the link: a fast one opens the original file as before, a slow one starts on the
+    /// transcoded tier that fits (never the original first) from the host's current position.
+    /// `host_pos_us` is where the host is now. On `StartPlan::Tier` open `pending` as a live
+    /// source and call `commit` once its first frame is up; the later ladder takes it from there.
+    pub async fn plan_start(&self, host_pos_us: Micros) -> Result<StartPlan> {
+        let movie = self.clone();
+        runtime::run(async move { movie.plan_start_inner(host_pos_us).await }).await
+    }
+
+    async fn plan_start_inner(&self, host_pos_us: Micros) -> Result<StartPlan> {
+        let ViewerQuality { choice, cap } = self.quality();
+        let choice = self
+            .0
+            .playback
+            .lock()
+            .expect("movie playback")
+            .choice
+            .unwrap_or(choice);
+        if choice == Tier::Original || self.0.size == 0 {
+            return Ok(StartPlan::Original);
+        }
+        let link_bps = self.probe_link().await;
+        let fast = link_bps >= FAST_LINK_BPS
+            && link_bps as f64 >= self.0.source_bps as f64 * 1.2
+            && choice == Tier::Auto;
+        if fast {
+            return Ok(StartPlan::Original);
+        }
+        // The host is still probing its encoders when a guest joins right after the room
+        // opened. The original cannot be played on this link, so wait for the ladder.
+        let mut catalog = self.0.catalog.subscribe();
+        let Ok(Ok(_)) = tokio::time::timeout(CATALOG_WAIT, catalog.wait_for(Option::is_some)).await
+        else {
+            return Ok(StartPlan::Original);
+        };
+        let request = {
+            let mut playback = self.0.playback.lock().expect("movie playback");
+            let catalog = self.0.catalog.borrow();
+            let Some(catalog) = catalog.as_ref() else {
+                return Ok(StartPlan::Original);
+            };
+            // A short probe overstates what a link sustains: start with margin, climb if it holds.
+            let Some(target) = playback.abr.observe(
+                catalog,
+                choice,
+                cap,
+                link_bps * 3 / 4,
+                self.0.source_bps,
+                None,
+            ) else {
+                return Ok(StartPlan::Original);
+            };
+            if target == Tier::Original {
+                playback.abr.reject();
+                return Ok(StartPlan::Original);
+            }
+            // The first frame is up about when the first fragment has come in and been opened.
+            // Start at the first keyframe at or after that moment: the player shows the picture
+            // and waits for the host to arrive (it cannot rewind a live stream, and skipping
+            // ahead inside a fragment would starve it).
+            let fragment_bits =
+                catalog.bitrate(target).unwrap_or(1_000_000) as f64 * MOVIE_GOP_US as f64 / 1e6;
+            let transfer = fragment_bits / link_bps.max(50_000) as f64;
+            let lead = ((transfer * 1.1 + 0.4) * 1e6).clamp(400_000.0, 4_000_000.0) as Micros;
+            let wanted = host_pos_us
+                .saturating_add(lead)
+                .saturating_sub(catalog.origin_us)
+                .max(0);
+            let start_us = catalog
+                .origin_us
+                .saturating_add(
+                    wanted.saturating_add(MOVIE_GOP_US - 1) / MOVIE_GOP_US * MOVIE_GOP_US,
+                )
+                .clamp(0, super::MAX_TIME);
+            let request = MovieSwitch {
+                tier: target,
+                epoch: catalog.epoch,
+                start_us,
+                token: self.0.token.fetch_add(1, Ordering::Relaxed),
+            };
+            playback.request = Some(request);
+            request
+        };
+        let pending = self.prepare_inner(request, true).await;
+        match pending {
+            Ok(pending) => Ok(StartPlan::Tier { pending, link_bps }),
+            Err(error) => {
+                self.reject(request);
+                Err(error)
+            }
+        }
+    }
+
+    /// Time a small range read of the original file. Bits per second.
+    async fn probe_link(&self) -> u64 {
+        let len = PROBE_BYTES.min(self.0.size) as u32;
+        let before = self.0.stats.received.load(Ordering::Relaxed);
+        let started = Instant::now();
+        let result = within(
+            PROBE_TIMEOUT,
+            "probe link",
+            fetch_range(
+                &self.0.connection,
+                Range { offset: 0, len },
+                true,
+                Some(&self.0.stats),
+            ),
+        )
+        .await;
+        let elapsed = started.elapsed().as_secs_f64().max(1e-3);
+        let bytes = match result {
+            Ok(_) => u64::from(len),
+            // A link too slow to finish still shows how much did arrive.
+            Err(_) => self.0.stats.received.load(Ordering::Relaxed) - before,
+        };
+        let bps = (bytes as f64 * 8.0 / elapsed) as u64;
+        tracing::info!(target: "kinora::tier", link_kbps = bps / 1000, elapsed_ms = (elapsed * 1000.0) as u64, "link probe");
+        bps.max(1)
     }
 
     /// Mark the replacement decoder active once its first frame can be presented.
@@ -471,19 +658,37 @@ pub struct LiveMovieReader {
 /// How far the live tier's data has been received, on the movie timeline. Cloneable and
 /// readable from any thread while the reader itself is owned by a decoder.
 #[derive(Debug, Clone)]
-pub struct LiveProgress(Arc<AtomicI64>);
+pub struct LiveProgress(Arc<ProgressInner>);
+
+#[derive(Debug)]
+struct ProgressInner {
+    received: AtomicI64,
+    /// A replacement is being fetched: the reader keeps only the fragments it needs.
+    hold: AtomicBool,
+}
 
 impl LiveProgress {
     /// End of the last fragment received from the host, in movie microseconds.
     pub fn received_until_us(&self) -> Micros {
-        self.0.load(Ordering::Relaxed)
+        self.0.received.load(Ordering::Relaxed)
+    }
+
+    /// While a replacement tier is being fetched, stop asking the host for fragments beyond the
+    /// next one: the link is better spent on the replacement. Release when it is over.
+    pub fn set_hold(&self, hold: bool) {
+        self.0.hold.store(hold, Ordering::Relaxed);
     }
 }
 
 impl LiveMovieReader {
     /// Keep `READ_AHEAD` fragment requests outstanding.
     fn prefetch(&mut self) -> io::Result<()> {
-        while self.next.len() < READ_AHEAD {
+        let wanted = if self.progress.0.hold.load(Ordering::Relaxed) {
+            1
+        } else {
+            READ_AHEAD
+        };
+        while self.next.len() < wanted {
             let (reply, answer) = blocking::sync_channel(1);
             if let Err(error) = self.demand.try_send(reply) {
                 return if self.next.is_empty() {
@@ -599,11 +804,12 @@ pub(crate) async fn read_movie_chunk(movie: &GuestMovie, stream: &mut RecvStream
             .ok_or(Error::Movie(MovieEnd::Unavailable))?;
         let start = Instant::now();
         let mut bytes = vec![0; init + size];
-        AsyncReadExt::read_exact(stream, &mut bytes).await?;
+        read_counted(stream, &mut bytes, Some(&movie.0.stats), true).await?;
         require_end(stream).await?;
         if init + size >= 16_384 {
             movie.0.stats.record(init + size, start.elapsed(), 1);
         }
+        tracing::info!(target: "kinora::tier", bytes = init + size, ms = start.elapsed().as_millis() as u64, "fragment received");
         let bytes = Bytes::from(bytes);
         let chunk = Chunk {
             init: bytes.slice(..init),

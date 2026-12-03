@@ -125,6 +125,8 @@ jobs:
           echo "LD_LIBRARY_PATH=$PWD/third_party/ffmpeg/lib" >> "$GITHUB_ENV"
           echo "$PWD/third_party/ffmpeg/bin" >> "$GITHUB_PATH"
       - run: cargo test -p kinora-together --features ffmpeg-tests --test rt_e2e -- --nocapture
+      # Slow-link smoothness: real transcoder and QUIC, host-paced 1 Mbit/s link, playout model.
+      - run: cargo test -p kinora-together --features ffmpeg-tests --lib smooth -- --nocapture --test-threads=1
 
   supply-chain:
     runs-on: ubuntu-24.04

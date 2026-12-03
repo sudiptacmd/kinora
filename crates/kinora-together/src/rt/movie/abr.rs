@@ -12,6 +12,20 @@ use super::MovieCatalog;
 const LOW: Duration = Duration::from_secs(ABR_LOW_BUFFER_SECS as u64);
 const DOWN: Duration = Duration::from_secs(ABR_DOWN_AFTER_SECS as u64);
 const UP: Duration = Duration::from_secs(ABR_UP_AFTER_SECS as u64);
+/// Below this much buffered playback the link must carry the current tier, or play stops soon:
+/// the replacement is requested at once, with no confirmation window.
+const CRITICAL: Duration = Duration::from_secs(3);
+/// While the buffer is under this, a link that cannot carry the tier is confirmed within
+/// `COLLAPSE_CONFIRM`; with more buffered the usual `DOWN` window applies.
+const WARN: Duration = Duration::from_secs(8);
+const COLLAPSE_CONFIRM: Duration = Duration::from_millis(600);
+/// A buffer this low on a tier the link should carry means the host cannot keep up.
+const STARVED: Duration = Duration::from_millis(1_500);
+/// Right after joining the ladder climbs quickly (straight to the tier the link supports)
+/// until the first time it has to step down.
+const RAMP_UP_AFTER: Duration = Duration::from_secs(4);
+const RAMP_BUFFER: Duration = Duration::from_secs(6);
+const ORIGINAL_GOODPUT_FRACTION: f64 = 0.85;
 const DOWN_REASON: &str = "Lower quality to keep playing smoothly";
 
 /// One quality-chip menu item. Unknown source dimensions hide transcode options.
@@ -50,6 +64,9 @@ pub struct AutoQuality {
     reason: Option<&'static str>,
     restarting: bool,
     accepted_request: Option<Tier>,
+    /// Climb straight to the supported tier after a short healthy window (join, until a step down).
+    ramp: bool,
+    starved: Duration,
 }
 
 impl AutoQuality {
@@ -72,18 +89,24 @@ impl AutoQuality {
             self.accepted_request = None;
             self.reason = None;
         }
+        let fits = |tier: Tier, margin: f64| {
+            // The original has no encoder in the way and no headroom to trade: it is used
+            // whenever the link clearly exceeds the file's own bitrate.
+            let (bps, fraction) = if tier == Tier::Original {
+                (
+                    (source_bps > 0).then_some(source_bps),
+                    ORIGINAL_GOODPUT_FRACTION,
+                )
+            } else {
+                (catalog.bitrate(tier), ABR_GOODPUT_FRACTION * margin)
+            };
+            bps.is_some_and(|bps| (bps as f64) < goodput_bps as f64 * fraction)
+        };
         let best = || {
             available
                 .iter()
                 .copied()
-                .find(|&tier| {
-                    let bps = if tier == Tier::Original {
-                        (source_bps > 0).then_some(source_bps)
-                    } else {
-                        catalog.bitrate(tier)
-                    };
-                    bps.is_some_and(|bps| (bps as f64) < goodput_bps as f64 * ABR_GOODPUT_FRACTION)
-                })
+                .find(|&tier| fits(tier, 1.0))
                 .unwrap_or_else(|| *available.last().expect("quality ladder"))
         };
         if self.pending.is_some() {
@@ -109,27 +132,69 @@ impl AutoQuality {
             current.and_then(|tier| available.iter().position(|&t| t == tier))
         {
             let (elapsed, buffer) = sample?;
-            if buffer < LOW {
-                self.low = self.low.saturating_add(elapsed);
+            let fit = best();
+            let current_tier = available[index];
+            if fit < current_tier {
+                // The link cannot carry what is playing. How long it may wait depends on how
+                // much is buffered; the target is the tier that fits, however far down.
                 self.healthy = Duration::ZERO;
-                if self.low < DOWN {
+                self.starved = Duration::ZERO;
+                self.low = self.low.saturating_add(elapsed);
+                let confirm = if buffer < CRITICAL {
+                    Duration::ZERO
+                } else if buffer < WARN {
+                    COLLAPSE_CONFIRM
+                } else {
+                    DOWN
+                };
+                if self.low < confirm {
+                    return None;
+                }
+                self.ramp = false;
+                self.reason = Some(DOWN_REASON);
+                fit
+            } else if buffer < LOW && current_tier.is_transcoded() {
+                // The link looks fast enough, yet playback is running dry: the host's encoder
+                // or the decoder is the slow part. One tier lower relieves it.
+                self.healthy = Duration::ZERO;
+                self.low = Duration::ZERO;
+                self.starved = self.starved.saturating_add(elapsed);
+                let wait = if buffer < Duration::from_secs(1) {
+                    STARVED
+                } else {
+                    DOWN
+                };
+                if self.starved < wait {
                     return None;
                 }
                 let down = available.get(index + 1).copied()?;
+                self.ramp = false;
                 self.reason = Some(DOWN_REASON);
-                // A falling buffer can skip tiers that cannot sustain playback. Upgrades
-                // always traverse one tier and require a fresh healthy window.
-                down.min(best())
+                down
             } else {
-                self.healthy = self.healthy.saturating_add(elapsed);
                 self.low = Duration::ZERO;
-                if self.healthy < UP {
+                self.starved = Duration::ZERO;
+                let (window, floor) = if self.ramp {
+                    (RAMP_UP_AFTER, RAMP_BUFFER)
+                } else {
+                    (UP, LOW)
+                };
+                if buffer < floor {
+                    self.healthy = Duration::ZERO;
                     return None;
                 }
-                let up = index.checked_sub(1).map(|index| available[index])?;
-                if up > best() {
+                self.healthy = self.healthy.saturating_add(elapsed);
+                if self.healthy < window || fit <= current_tier {
                     return None;
                 }
+                // Going up needs clear room, or a link that only just carries the higher tier
+                // makes the ladder flap.
+                let up_target = if self.ramp { fit } else { available[index - 1] };
+                if !fits(up_target, 0.8) {
+                    return None;
+                }
+                // Upgrades after the first minutes go one tier at a time.
+                let up = if self.ramp { fit } else { available[index - 1] };
                 self.reason = Some("Connection is ready for higher quality");
                 up
             }
@@ -165,6 +230,9 @@ impl AutoQuality {
 
     /// Commit only after the replacement decoder can supply the boundary frame.
     pub fn commit(&mut self, actual: Tier) {
+        if self.current.is_none() {
+            self.ramp = actual != Tier::Original;
+        }
         self.current = Some(actual);
         self.restarting = false;
         self.accepted_request = self.pending;
@@ -271,26 +339,40 @@ mod tests {
         }
     }
 
+    fn sample_at(
+        abr: &mut AutoQuality,
+        catalog: &MovieCatalog,
+        cap: Tier,
+        bps: u64,
+        millis: u64,
+        buffer_secs: u64,
+    ) -> Option<Tier> {
+        abr.observe(
+            catalog,
+            Tier::Auto,
+            cap,
+            bps,
+            5_000_000,
+            Some((
+                Duration::from_millis(millis),
+                Duration::from_secs(buffer_secs),
+            )),
+        )
+    }
+
     #[test]
     fn throughput_and_buffer_trace() {
         let catalog = catalog();
         let mut abr = AutoQuality::default();
-        let sample = |abr: &mut AutoQuality, cap, bps, secs, buffer| {
-            abr.observe(
-                &catalog,
-                Tier::Auto,
-                cap,
-                bps,
-                5_000_000,
-                Some((Duration::from_secs(secs), Duration::from_secs(buffer))),
-            )
+        let sample = |abr: &mut AutoQuality, cap, bps: u64, secs: u64, buffer: u64| {
+            sample_at(abr, &catalog, cap, bps, secs * 1000, buffer)
         };
         assert_eq!(
             sample(&mut abr, Tier::Original, 10_000_000, 0, 0),
             Some(Tier::Original)
         );
         abr.commit(Tier::Original);
-        assert_eq!(sample(&mut abr, Tier::Original, 1_000_000, 1, 2), None);
+        // The link collapsed and little is buffered: straight down to what fits, no waiting.
         assert_eq!(
             sample(&mut abr, Tier::Original, 1_000_000, 1, 2),
             Some(Tier::P360)
@@ -299,6 +381,7 @@ mod tests {
         assert_eq!(pending.current, Tier::Original);
         assert_eq!(pending.reason, Some(DOWN_REASON));
         abr.commit(Tier::P360);
+        // Upgrades are one tier per healthy window once the join ramp is over.
         assert_eq!(sample(&mut abr, Tier::P480, 10_000_000, 19, 4), None);
         assert_eq!(
             sample(&mut abr, Tier::P480, 10_000_000, 1, 4),
@@ -315,6 +398,133 @@ mod tests {
         assert_eq!(
             sample(&mut abr, Tier::Original, 10_000_000, 1, 4),
             Some(Tier::Original)
+        );
+    }
+
+    #[test]
+    fn collapse_jumps_straight_to_the_tier_that_fits() {
+        let catalog = catalog();
+        let mut abr = AutoQuality::default();
+        abr.observe(
+            &catalog,
+            Tier::Auto,
+            Tier::Original,
+            20_000_000,
+            5_000_000,
+            None,
+        );
+        abr.commit(Tier::Original);
+        // Plenty buffered: a short dip is not acted on, a sustained one is, without stepping.
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 900_000, 400, 12),
+            None
+        );
+        let mut got = None;
+        for _ in 0..8 {
+            got = got.or(sample_at(
+                &mut abr,
+                &catalog,
+                Tier::Original,
+                900_000,
+                400,
+                12,
+            ));
+        }
+        assert_eq!(got, Some(Tier::P360));
+        abr.commit(Tier::P360);
+
+        // Under the warning level the confirmation is a fraction of a second.
+        let mut abr = AutoQuality::default();
+        abr.observe(
+            &catalog,
+            Tier::Auto,
+            Tier::Original,
+            20_000_000,
+            5_000_000,
+            None,
+        );
+        abr.commit(Tier::P720);
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 1_000_000, 400, 6),
+            None
+        );
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 1_000_000, 400, 6),
+            Some(Tier::P360)
+        );
+    }
+
+    #[test]
+    fn a_starved_player_on_a_fast_link_steps_down_once() {
+        let catalog = catalog();
+        let mut abr = AutoQuality::default();
+        abr.observe(
+            &catalog,
+            Tier::Auto,
+            Tier::Original,
+            20_000_000,
+            5_000_000,
+            None,
+        );
+        abr.commit(Tier::P720);
+        let mut got = None;
+        for _ in 0..4 {
+            got = got.or(sample_at(
+                &mut abr,
+                &catalog,
+                Tier::Original,
+                20_000_000,
+                500,
+                0,
+            ));
+        }
+        assert_eq!(got, Some(Tier::P480));
+        // The original has no buffer estimate worth acting on without link evidence.
+        let mut abr = AutoQuality::default();
+        abr.commit(Tier::Original);
+        for _ in 0..8 {
+            assert_eq!(
+                sample_at(&mut abr, &catalog, Tier::Original, 20_000_000, 500, 0),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn joining_low_climbs_quickly_to_what_the_link_carries() {
+        let catalog = catalog();
+        let mut abr = AutoQuality::default();
+        assert_eq!(
+            abr.observe(
+                &catalog,
+                Tier::Auto,
+                Tier::Original,
+                900_000,
+                5_000_000,
+                None
+            ),
+            Some(Tier::P360)
+        );
+        abr.commit(Tier::P360);
+        // Four healthy seconds with a few seconds of buffer, then straight to the best tier.
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 2_000, 7),
+            None
+        );
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 2_000, 7),
+            Some(Tier::Original)
+        );
+        abr.commit(Tier::Original);
+        // A step down ends the ramp: back up is one tier per 20 s.
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 1_000_000, 400, 1),
+            Some(Tier::P360)
+        );
+        abr.commit(Tier::P360);
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 10_000, 8),
+            None
         );
     }
 

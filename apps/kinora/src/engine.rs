@@ -29,6 +29,24 @@ mod tracks;
 use switch::{PendingSwitch, Prepared};
 pub use switch::{SwitchEvent, SwitchSource, SwitchSpec};
 
+/// A transcoded tier opened as the very first source (a guest joining on a slow link): a
+/// sequential fragmented MP4 stream that starts at `start_us` on the movie timeline.
+pub struct LiveOpen {
+    pub reader: Box<dyn std::io::Read + Send>,
+    pub start_us: Micros,
+    /// Length of the whole movie; the stream itself does not know it.
+    pub duration_us: Micros,
+}
+
+impl std::fmt::Debug for LiveOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveOpen")
+            .field("start_us", &self.start_us)
+            .field("duration_us", &self.duration_us)
+            .finish_non_exhaustive()
+    }
+}
+
 pub trait Engine: std::fmt::Debug {
     fn open(&mut self, path: &Path);
     /// Open a media source that is read through `reader` (Watch Together stream mode). `path` is
@@ -40,6 +58,9 @@ pub trait Engine: std::fmt::Debug {
         _cancel: Option<Box<dyn Fn() + Send>>,
     ) {
     }
+    /// Open a live transcoded tier as the first source (see [`LiveOpen`]). `cancel` aborts blocked
+    /// reads and runs when the media is closed or replaced.
+    fn open_live(&mut self, _path: &Path, _live: LiveOpen, _cancel: Option<Box<dyn Fn() + Send>>) {}
     fn close(&mut self);
     /// Replace the playing source without interrupting playback (Watch Together quality tiers).
     fn switch_source(&mut self, _spec: SwitchSpec) {}
@@ -90,6 +111,7 @@ enum Request {
         path: PathBuf,
         interrupt: InterruptHandle,
         reader: Option<ReaderSource>,
+        live: Option<LiveOpen>,
     },
     Close,
     Switch {
@@ -268,6 +290,7 @@ impl RealEngine {
         &mut self,
         path: &Path,
         reader: Option<ReaderSource>,
+        live: Option<LiveOpen>,
         cancel: Option<Box<dyn Fn() + Send>>,
     ) {
         self.cancel_reader();
@@ -285,13 +308,18 @@ impl RealEngine {
             path: path.to_owned(),
             interrupt: self.open_interrupt.clone(),
             reader,
+            live,
         });
     }
 }
 
 impl Engine for RealEngine {
     fn open(&mut self, path: &Path) {
-        self.open_with(path, None, None);
+        self.open_with(path, None, None, None);
+    }
+
+    fn open_live(&mut self, path: &Path, live: LiveOpen, cancel: Option<Box<dyn Fn() + Send>>) {
+        self.open_with(path, None, Some(live), cancel);
     }
 
     fn open_reader(
@@ -300,7 +328,7 @@ impl Engine for RealEngine {
         reader: ReaderSource,
         cancel: Option<Box<dyn Fn() + Send>>,
     ) {
-        self.open_with(path, Some(reader), cancel);
+        self.open_with(path, Some(reader), None, cancel);
     }
 
     fn switch_source(&mut self, mut spec: SwitchSpec) {
@@ -508,7 +536,8 @@ impl Worker {
                     path,
                     interrupt,
                     reader,
-                }) => self.open(session, revision, &path, interrupt, reader),
+                    live,
+                }) => self.open(session, revision, &path, interrupt, reader, live),
                 Some(Request::Close) => self.reset(),
                 Some(Request::Switch { session, spec }) => self.begin_switch(session, spec),
                 Some(Request::CancelSwitch) => self.drop_switch(None),
@@ -556,16 +585,23 @@ impl Worker {
         path: &Path,
         interrupt: InterruptHandle,
         reader: Option<ReaderSource>,
+        live: Option<LiveOpen>,
     ) {
         self.reset();
         self.session_id = id;
         self.revision = revision;
         self.set_state(PlaybackState::Loading);
         self.clock.set_rate(self.params.rate());
-        match Session::open(path, reader, &self.params, &self.clock, interrupt) {
+        let live_start = live.as_ref().map(|live| live.start_us);
+        match Session::open(path, reader, live, &self.params, &self.clock, interrupt) {
             Ok((session, info, warning)) => {
-                tracing::info!(path = %path.display(), "media opened");
+                tracing::info!(path = %path.display(), live_start_us = live_start, "media opened");
                 self.session = Some(session);
+                if let Some(start) = live_start {
+                    // The stream begins at the movie time the host is playing, not at zero.
+                    self.clock.set(start);
+                    self.emit(Event::Position(start));
+                }
                 self.emit(Event::Opened(info));
                 self.set_state(PlaybackState::Paused);
                 if let Some(warning) = warning {
@@ -657,7 +693,37 @@ impl Worker {
         self.set_state(PlaybackState::Playing);
     }
 
+    /// A live tier cannot rewind, but it can skip ahead: move the clock forward and let the
+    /// frames and audio the clock has passed fall away as they arrive. This is how a guest that
+    /// started late catches up with the host.
+    fn live_skip(&mut self, to: Micros) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if to <= self.clock.now() {
+            return;
+        }
+        if let Some(audio) = &mut s.audio {
+            audio.output.flush();
+            audio.reset();
+            audio.cut = Some(to);
+            audio.after_cut = true;
+            audio.swapped = true;
+        }
+        s.silent_audio_end = s.silent_audio_end.max(to);
+        self.clock.set(to);
+        self.emit(Event::Position(to));
+    }
+
     fn seek(&mut self, to: Micros, exact: bool) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.live && !s.pipeline.info().seekable)
+        {
+            self.live_skip(to);
+            return;
+        }
         let Some(s) = self.session.as_mut().filter(|s| s.pipeline.info().seekable) else {
             return;
         };
@@ -936,6 +1002,7 @@ impl Session {
     fn open(
         path: &Path,
         reader: Option<ReaderSource>,
+        live: Option<LiveOpen>,
         params: &Arc<SharedAudioParams>,
         clock: &Arc<MasterClock>,
         interrupt: InterruptHandle,
@@ -958,13 +1025,31 @@ impl Session {
         #[cfg(feature = "ffmpeg")]
         let isolated = kinora_media::remote::enabled()
             && (reader.is_some()
+                || live.is_some()
                 || matches!(
                     kinora_media::classify_uri(&uri),
                     kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. }
                 ));
         #[cfg(not(feature = "ffmpeg"))]
         let isolated = false;
+        let live_meta = live.as_ref().map(|live| (live.start_us, live.duration_us));
         let probe = || {
+            #[cfg(feature = "ffmpeg")]
+            if let Some(live) = live {
+                if !isolated {
+                    return Err(kinora_media::MediaError::Open(
+                        "Quality tiers need the sandboxed decoder.".into(),
+                    ));
+                }
+                return kinora_media::remote::SandboxedSource::open_live_reader(
+                    live.reader,
+                    live.start_us,
+                    interrupt,
+                )
+                .map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
+            }
+            #[cfg(not(feature = "ffmpeg"))]
+            let _ = live;
             // Together streams come from a reader. The sandboxed worker decodes them too,
             // with this process serving its byte requests.
             if let Some((reader, size)) = reader {
@@ -1037,7 +1122,12 @@ impl Session {
             None
         };
         let mut queues = kinora_media::PipelineConfig::default();
-        if isolated {
+        if live_meta.is_some() {
+            // A fragment holds a GOP of video and then its audio: room for both (see `switch`).
+            queues.video_frames = 4;
+            queues.video_packets = 256;
+            queues.audio_packets = 512;
+        } else if isolated {
             // These slots already contain full decoded frames.
             queues.video_packets = 1;
             let info = source.info();
@@ -1061,6 +1151,9 @@ impl Session {
         let video = pipeline.has_video();
         let audio_eof = !pipeline.has_audio();
         let mut info = pipeline.info().clone();
+        if let Some((_, duration)) = live_meta {
+            info.duration = Some(duration);
+        }
         if info.title.as_ref().is_none_or(String::is_empty) {
             info.title = path
                 .file_stem()
@@ -1080,13 +1173,13 @@ impl Session {
                 video_eof: !video,
                 audio_eof,
                 audio_deadline: None,
-                last_video_end: 0,
+                last_video_end: live_meta.map_or(0, |(start, _)| start),
                 last_video_pts: None,
-                silent_audio_end: 0,
+                silent_audio_end: live_meta.map_or(0, |(start, _)| start),
                 frame_period,
                 snap_clock: false,
                 stepped: false,
-                live: false,
+                live: live_meta.is_some(),
                 live_failure: None,
             },
             info,

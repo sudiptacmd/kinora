@@ -683,7 +683,9 @@ impl App {
                     if let Some(p) = self.pending_resume.take() {
                         self.apply_resume(p);
                     }
-                    self.engine.command(Command::Play);
+                    if self.tg.tier.hold_until.is_none() {
+                        self.engine.command(Command::Play);
+                    }
                 }
                 CoreEvent::StateChanged(s) => {
                     if s == PlaybackState::Paused {
@@ -693,6 +695,10 @@ impl App {
                 }
                 CoreEvent::Error(m) => {
                     tracing::warn!(error = %m, "playback error");
+                    if self.tier_open_failed() {
+                        // The tier chosen at join did not open; the original is tried instead.
+                        continue;
+                    }
                     let m = friendly_error(&m, self.current.as_deref());
                     self.home_error = Some(m.clone());
                     self.toast = Some((m, Instant::now()));

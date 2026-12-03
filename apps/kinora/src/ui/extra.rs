@@ -15,13 +15,23 @@ impl App {
         mut layers: Stack<'a, Message>,
     ) -> Stack<'a, Message> {
         if self.view == View::Player && self.ex.buffering {
+            // Bottom centre of the video area, above the transport: camera tiles live at the
+            // edges and top, the panel on the right.
             layers = layers.push(
                 container(
                     container(txt("Buffering...", t.sm, t.text).font(style::bold()))
                         .padding([6, 12])
                         .style(style::fill(t.surface, t.r_lg)),
                 )
-                .center(Length::Fill),
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    bottom: 120.0,
+                    right: self.panel_inset(),
+                    ..Padding::ZERO
+                }),
             );
         }
         if let Some((pos, _)) = self.ex.resume_toast

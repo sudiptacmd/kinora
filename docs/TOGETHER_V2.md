@@ -388,14 +388,21 @@ enjoy in lower quality."* This overrides D8 ("Experimental, may slip"): the movi
 * **Who chooses:** each **viewer** picks their own quality from the player's quality chip: **Auto** (default) /
   Original / 1080p / 720p / 480p / 360p (tiers above the source resolution are hidden). The host can additionally set
   a room-wide **maximum** (e.g. cap everyone at 720p to protect the host's upload) and sees each viewer's tier in the roster.
-* **Auto:** guest-side ABR from measured goodput + buffer level (start at the highest tier whose bitrate is < 70 % of
-  measured goodput; step down after 2 s of buffer < 3 s; step up after 20 s of healthy buffer, at most one tier per
-  step, never above the host cap). Original is used when goodput comfortably exceeds the file's bitrate, so fast
-  links keep today's zero-transcode path with full local seek/tracks.
+* **Auto:** guest-side ABR from measured goodput + buffer level, never above the host cap. **Start right:** a joining
+  guest first times a 64 KiB range read of the original; a fast link (>= 6 Mbit/s and >= 1.2x the file's bitrate)
+  opens the original as before (zero-transcode path, full local seek/tracks), anything slower starts directly on the
+  highest tier whose bitrate is < 70 % of the measured rate (never the original first) and holds the first picture
+  until the host reaches it. **React fast:** the link is judged by the rate of the fragment in flight and by the
+  arrival rate over the last ~2 s, not by the per-fragment average; when the current tier cannot be carried, Auto
+  jumps straight to the tier that fits (no stepping) after 0 s (buffer < 3 s), 0.6 s (< 8 s) or 2 s (more), the
+  replacement is fetched ahead of the old tier's prefetch and takes over once it has a few fragments in hand (the
+  old tier's buffer pays for the wait). **Climbing:** after joining the ladder goes straight to the tier the link
+  carries after 4 s with >= 6 s buffered; once it has stepped down it moves up one tier per 20 s of healthy buffer.
 * **How (extends TL):** the host runs **one transcode session per tier in use** (not per viewer), shared by all
   viewers on that tier, following host playback; at most **2 concurrent transcoded tiers** (configurable), further
-  requests snap to the nearest active tier. Bitrate ladder (H.264 / VP9): 1080p 5 / 3.5 Mbps, 720p 2.8 / 1.8,
-  480p 1.2 / 0.8, 360p 0.7 / 0.45 Mbps; audio Opus 128 kbps stereo.
+  requests snap to the nearest active tier. Bitrate ladder (H.264 / VP9), video only: 1080p 5 / 3.5 Mbps, 720p 2.8 / 1.8,
+  480p 0.9 / 0.8, 360p 0.45 / 0.45 Mbps; audio Opus 96 kbps stereo (so 360p is about 0.55 Mbit/s on the wire and the
+  ladder fits a 1 Mbit/s link).
 * **Encoders:** HW first (as TL). **Software fallback is required** so it works on every host: libvpx **VP9 realtime**
   (`-deadline realtime -cpu-used 8 -row-mt 1`, LGPL-safe, BSD) for 360p/480p always, 720p only when a 3 s trial
   encode runs >= 1.3x realtime on the host; otherwise that tier is greyed with the reason. Probe once per session.

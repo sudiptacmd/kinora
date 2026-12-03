@@ -20,6 +20,9 @@ pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const RANGE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_ACTIVE_RANGES: u8 = 8;
+/// Extra stream slots so a quality switch can open its tier stream while a full set of range
+/// reads of the original is still draining on a slow link.
+pub(crate) const MOVIE_STREAM_SLOTS: u8 = 2;
 pub(crate) const QUEUE_CAPACITY: usize = 64;
 
 /// Select how peers establish a connection.
@@ -61,7 +64,14 @@ pub(crate) async fn bind_endpoint(
         .datagram_send_buffer_size(16 * 1024)
         .datagram_receive_buffer_size(Some(16 * 1024))
         .stream_receive_window(((kinora_core::rt::consts::MAX_VIDEO_PAYLOAD + 64) as u32).into())
-        .max_concurrent_bidi_streams(if host { MAX_ACTIVE_RANGES + 1 } else { 0 }.into());
+        .max_concurrent_bidi_streams(
+            if host {
+                MAX_ACTIVE_RANGES + MOVIE_STREAM_SLOTS + 1
+            } else {
+                0
+            }
+            .into(),
+        );
     if host {
         builder = builder.alpns(vec![
             protocol::ALPN.to_vec(),

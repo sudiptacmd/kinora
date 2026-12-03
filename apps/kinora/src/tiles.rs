@@ -703,6 +703,7 @@ impl TileSet {
     }
 
     /// Re-run the arrangement. `preset` is applied when given, else the current one.
+    #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
     pub fn arrange(&mut self, preset: Option<Preset>, area: Size) {
         self.arrange_in(preset, area, area);
     }

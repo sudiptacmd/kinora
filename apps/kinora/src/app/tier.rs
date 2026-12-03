@@ -12,21 +12,26 @@ use std::time::{Duration, Instant};
 use iced::Task;
 use kinora_core::rt::Tier;
 use kinora_together::GuestHandle;
-use kinora_together::rt::movie::{GuestMovie, LiveProgress, MovieSwitch, PendingMovie};
+use kinora_together::rt::movie::{
+    GuestMovie, HOST_PACED_BUFFER, LinkEstimator, LiveProgress, MovieSwitch, ORIGINAL_PACED_BUFFER,
+    PendingMovie, StartPlan,
+};
 
 use super::together::Msg;
 use super::{App, Message};
-use crate::engine::{SwitchEvent, SwitchSource, SwitchSpec};
+use crate::engine::{LiveOpen, SwitchEvent, SwitchSource, SwitchSpec};
 
 /// A prepared switch travelling through a (clonable) UI message.
 pub type Slot = Arc<Mutex<Option<Result<PendingMovie, String>>>>;
+/// How to open the movie after joining, likewise.
+pub type PlanSlot = Arc<Mutex<Option<Result<StartPlan, String>>>>;
 
 /// Below this much buffered playback a switch asks the host for its fragment ahead of prefetch.
 const URGENT_BUFFER: Duration = Duration::from_secs(6);
 /// How long to wait before asking again after a switch failed.
 const RETRY_AFTER: Duration = Duration::from_secs(4);
 /// A switch that has not taken over after this long is abandoned.
-const GIVE_UP: Duration = Duration::from_secs(8);
+const GIVE_UP: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub struct TierState {
@@ -45,12 +50,24 @@ pub struct TierState {
     since: Option<Instant>,
     /// The switch being prepared, so a result that arrives after giving up is ignored.
     request: Option<MovieSwitch>,
-    /// Last receive progress of the live tier, for the delivery rate.
-    last_progress: Option<(Instant, i64)>,
-    /// Media seconds received per second of wall time, smoothed.
-    delivery: f64,
-    last_bytes: Option<(Instant, u64)>,
-    arrival_bps: u64,
+    /// Arrival rate of the movie bytes, so a collapsed link shows within a second or two.
+    link: LinkEstimator,
+    /// The tier the room was joined on, until the player confirms it opened.
+    opening: Option<Opening>,
+    /// When the join finished (to report how long the movie took to start).
+    pub(super) join_started: Option<Instant>,
+    /// Playhead at the last tick, to notice a jump (sync seek, host seek).
+    last_playhead: Option<(Instant, i64)>,
+    /// After a jump the caches are empty and the link idle: no decisions until it settles.
+    quiet_until: Option<Instant>,
+    /// A live tier opened ahead of the host: hold the first frame until the host reaches it.
+    pub(super) hold_until: Option<i64>,
+}
+
+/// A tier opened as the first source, waiting for the player to take it up.
+struct Opening {
+    pending: PendingMovie,
+    live: LiveProgress,
 }
 
 struct Staged {
@@ -71,6 +88,133 @@ impl App {
     /// Drop everything about the previous stream (room left or a new one opened).
     pub(super) fn tier_reset(&mut self) {
         self.tg.tier = TierState::default();
+    }
+
+    /// A guest that streams the movie: measure the link and pick how to open it before anything
+    /// is played. None when there is no ladder to choose from (the original opens at once).
+    pub(super) fn tier_plan_start(&mut self) -> Option<Task<Message>> {
+        if !kinora_media::remote::enabled() {
+            return None;
+        }
+        let movie = self.guest_movie()?;
+        let host_pos = self.tg.guest.as_ref()?.host_position_us().unwrap_or(0);
+        let generation = self.tg.generation;
+        Some(Task::perform(
+            async move {
+                let plan = movie
+                    .plan_start(host_pos)
+                    .await
+                    .map_err(|error| error.to_string());
+                Arc::new(Mutex::new(Some(plan)))
+            },
+            move |slot| Message::Together(Msg::StartPlanned(generation, slot)),
+        ))
+    }
+
+    /// The link has been measured: open the movie on the tier that fits, or the original.
+    pub(super) fn tier_start_planned(&mut self, generation: u64, slot: PlanSlot) -> Task<Message> {
+        let plan = slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_else(|| Err("cancelled".into()));
+        if generation != self.tg.generation || self.tg.remote.is_none() {
+            // Left the room while measuring.
+            return Task::none();
+        }
+        let name = self
+            .tg
+            .guest
+            .as_ref()
+            .map(|guest| guest.file_meta().name.clone())
+            .unwrap_or_default();
+        match plan {
+            Ok(StartPlan::Tier {
+                mut pending,
+                link_bps,
+            }) => {
+                if let (Some(reader), Some(guest), Some(remote)) = (
+                    pending.reader.take(),
+                    self.tg.guest.as_ref(),
+                    self.tg.remote.as_mut(),
+                ) {
+                    tracing::info!(
+                        target: "kinora::tier",
+                        tier = ?pending.start.tier,
+                        link_kbps = link_bps / 1000,
+                        start_us = pending.start.start_us,
+                        elapsed_ms = self.tg.tier.join_started.map(|t| t.elapsed().as_millis() as u64),
+                        "joining on a quality tier"
+                    );
+                    let live = reader.progress();
+                    remote.canceller = Some(reader.canceller());
+                    remote.live = Some(LiveOpen {
+                        start_us: pending.start.start_us,
+                        duration_us: guest.file_meta().duration_us,
+                        reader: Box::new(reader),
+                    });
+                    self.tg.tier.hold_until = Some(pending.start.start_us);
+                    self.tg.tier.opening = Some(Opening { pending, live });
+                }
+            }
+            Ok(StartPlan::Original) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not start on a quality tier; opening the original")
+            }
+        }
+        self.open_joined_stream(&name)
+    }
+
+    /// True while a freshly joined guest waits for the host to reach its first frame.
+    pub(super) fn tier_holding(&mut self) -> bool {
+        let Some(hold) = self.tg.tier.hold_until else {
+            return false;
+        };
+        let reached = self
+            .tg
+            .guest
+            .as_ref()
+            .and_then(|guest| guest.host_position_us())
+            .is_none_or(|host| host.saturating_add(60_000) >= hold);
+        if reached {
+            self.tg.tier.hold_until = None;
+        }
+        !reached
+    }
+
+    /// The player opened the source the join chose: tell the ladder which tier is playing.
+    pub(super) fn tier_on_opened(&mut self) {
+        let Some(opening) = self.tg.tier.opening.take() else {
+            return;
+        };
+        let Some(movie) = self.guest_movie() else {
+            return;
+        };
+        let epoch = opening.pending.start.epoch;
+        self.tg.tier.started = true;
+        self.tg.tier.epoch = Some(epoch);
+        self.tg.tier.live = Some(opening.live);
+        match movie.commit(&opening.pending) {
+            Ok(true) => tracing::info!(
+                target: "kinora::tier",
+                tier = ?opening.pending.start.tier,
+                elapsed_ms = self.tg.tier.join_started.map(|t| t.elapsed().as_millis() as u64),
+                "started on a quality tier"
+            ),
+            _ => movie.recover(),
+        }
+    }
+
+    /// The player could not open the tier chosen at join: fall back to the original.
+    pub(super) fn tier_open_failed(&mut self) -> bool {
+        let Some(opening) = self.tg.tier.opening.take() else {
+            return false;
+        };
+        if let Some(movie) = self.guest_movie() {
+            movie.reject(opening.pending.request());
+        }
+        self.tg.fallback_original = true;
+        true
     }
 
     /// Run on every guest tick: finish switches, feed the ladder, start the next switch.
@@ -111,7 +255,18 @@ impl App {
             self.tg.tier.since = None;
         }
         let playhead = self.engine.position();
-        let Some((buffer, goodput, received)) = self.tier_buffer(playhead) else {
+        if self.tg.tier.last_playhead.is_none() && !self.tg.tier.started {
+            // Just opened: the first blocks are still arriving and the host's position not applied.
+            self.tg.tier.quiet_until = Some(now + Duration::from_secs(5));
+        }
+        if let Some((at, before)) = self.tg.tier.last_playhead.replace((now, playhead)) {
+            let expected = now.duration_since(at).as_micros() as i64;
+            if (playhead - before - expected).abs() > 1_500_000 {
+                self.tg.tier.link.reset();
+                self.tg.tier.quiet_until = Some(now + Duration::from_secs(4));
+            }
+        }
+        let Some((buffer, goodput, received, active)) = self.tier_buffer(playhead) else {
             return Task::none();
         };
         if let Some(guest) = &self.tg.guest {
@@ -129,6 +284,7 @@ impl App {
                 "quality"
             );
         }
+        self.tg.tier.link.observe(now, received, active);
         let elapsed = self
             .tg
             .tier
@@ -136,6 +292,14 @@ impl App {
             .replace(now)
             .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         let tier = &self.tg.tier;
+        if tier.quiet_until.is_some_and(|until| now < until) {
+            return Task::none();
+        }
+        let switching = tier.inflight || tier.staged.is_some();
+        if let Some(live) = &tier.live {
+            live.set_hold(switching);
+        }
+        movie.hold_original(switching && tier.live.is_none());
         if tier.inflight
             || tier.staged.is_some()
             || tier.retry_at.is_some_and(|at| now < at)
@@ -148,14 +312,37 @@ impl App {
             .playing()
             .then_some(buffer.map(|buffer| (elapsed.min(Duration::from_secs(2)), buffer)))
             .flatten();
-        let goodput = self.tier_goodput(&movie, state.current, buffer, goodput, received, now);
+        let paced_above = if state.current == Tier::Original {
+            ORIGINAL_PACED_BUFFER
+        } else {
+            HOST_PACED_BUFFER
+        };
+        let slow_arrival = match (state.current, self.tg.guest.as_ref()) {
+            (Tier::Original, Some(guest)) => {
+                let meta = guest.file_meta();
+                if meta.duration_us > 0 {
+                    (meta.size as f64 * 8.0 / (meta.duration_us as f64 / 1e6) * 0.45) as u64
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        let goodput = self
+            .tg
+            .tier
+            .link
+            .goodput(now, goodput, buffer, paced_above, slow_arrival);
         let Some(switch) = movie.update_with_goodput(playhead, sample, goodput) else {
             return Task::none();
         };
         self.tg.tier.inflight = true;
         self.tg.tier.request = Some(switch);
         self.tg.tier.since = Some(now);
-        let urgent = buffer.is_none_or(|buffer| buffer < URGENT_BUFFER);
+        // Going down is urgent whatever is buffered: the link is what is failing, and the host
+        // must put the replacement ahead of the tier that is about to be dropped.
+        let urgent =
+            buffer.is_none_or(|buffer| buffer < URGENT_BUFFER) || switch.tier < state.current;
         Task::perform(
             async move {
                 let result = movie
@@ -169,7 +356,7 @@ impl App {
     }
 
     /// Playable time buffered ahead of the playhead and the measured goodput (bits per second).
-    fn tier_buffer(&self, playhead: i64) -> Option<(Option<Duration>, u64, u64)> {
+    fn tier_buffer(&self, playhead: i64) -> Option<(Option<Duration>, u64, u64, u64)> {
         let guest = self.tg.guest.as_ref()?;
         let quality = guest.quality();
         let buffer = match &self.tg.tier.live {
@@ -188,75 +375,12 @@ impl App {
                     })
             }
         };
-        Some((buffer, quality.download_bps, quality.received_bytes))
-    }
-
-    /// The measured goodput only changes when a block completes, so on a link that just
-    /// collapsed it stays high for a while. While the buffer is low, how fast the live tier is
-    /// really arriving (media seconds per second times its bitrate) is the better number.
-    fn tier_goodput(
-        &mut self,
-        movie: &GuestMovie,
-        current: Tier,
-        buffer: Option<Duration>,
-        measured: u64,
-        received: u64,
-        now: Instant,
-    ) -> u64 {
-        // Real arrival rate over the last few seconds, whatever is being fetched.
-        let arrival = match self.tg.tier.last_bytes {
-            Some((at, bytes)) if now.duration_since(at) >= Duration::from_secs(3) => {
-                self.tg.tier.last_bytes = Some((now, received));
-                let rate = received.saturating_sub(bytes) as f64 * 8.0
-                    / now.duration_since(at).as_secs_f64();
-                self.tg.tier.arrival_bps = rate as u64;
-                Some(self.tg.tier.arrival_bps)
-            }
-            Some(_) => Some(self.tg.tier.arrival_bps).filter(|r| *r > 0),
-            None => {
-                self.tg.tier.last_bytes = Some((now, received));
-                None
-            }
-        };
-        // Only a player that is actually waiting for data is limited by the link.
-        let measured = match (arrival, buffer) {
-            (Some(rate), Some(buffer)) if buffer < Duration::from_secs(2) && rate > 0 => {
-                measured.min(rate)
-            }
-            _ => measured,
-        };
-        let Some(progress) = self
-            .tg
-            .tier
-            .live
-            .as_ref()
-            .map(LiveProgress::received_until_us)
-        else {
-            self.tg.tier.last_progress = None;
-            return measured;
-        };
-        let last = self.tg.tier.last_progress.replace((now, progress));
-        if let Some((at, before)) = last {
-            let wall = now.duration_since(at).as_secs_f64();
-            if wall > 0.0 {
-                let ratio = (progress - before) as f64 / 1e6 / wall;
-                self.tg.tier.delivery = self.tg.tier.delivery * 0.6 + ratio * 0.4;
-            }
-        }
-        let bitrate = movie
-            .subscribe()
-            .borrow()
-            .as_ref()
-            .and_then(|catalog| catalog.tiers.iter().find(|t| t.tier == current))
-            .and_then(|t| t.bitrate_bps.as_ref().ok().copied());
-        match (bitrate, buffer) {
-            (Some(bps), Some(buffer))
-                if buffer < Duration::from_secs(4) && self.tg.tier.delivery < 0.95 =>
-            {
-                measured.min((bps as f64 * self.tg.tier.delivery) as u64)
-            }
-            _ => measured,
-        }
+        Some((
+            buffer,
+            quality.download_bps,
+            quality.received_bytes,
+            quality.active_bps,
+        ))
     }
 
     fn tier_event(&mut self, movie: &GuestMovie, event: SwitchEvent, now: Instant) {
@@ -310,6 +434,7 @@ impl App {
         }
         self.tg.tier.inflight = false;
         self.tg.tier.request = None;
+        tracing::info!(target: "kinora::tier", tier = ?request.tier, waited_ms = self.tg.tier.since.map(|t| t.elapsed().as_millis() as u64), "first fragment ready");
         let result = slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -22,7 +22,9 @@ use kinora_subtitle::{Track, find_sidecar_subtitles, normalize_language, parse_a
 pub use self::feed::{SubBatch, SubFeed};
 use self::online::{Downloaded, Keys, SearchOutcome, SearchParams};
 use self::render::{AssContext, RenderCue, cue_to_render, decode_event};
-use crate::app::{App, ExtraMsg, Menu, Message, View};
+#[cfg(debug_assertions)]
+use crate::app::ExtraMsg;
+use crate::app::{App, Menu, Message, View};
 use crate::config::Config;
 use crate::keymap::Action;
 

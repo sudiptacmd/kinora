@@ -198,6 +198,27 @@ fn media_thumb(
 }
 
 impl App {
+    /// Width of the docked Watch Together panel on the window's right edge (0 when closed or floating).
+    pub(super) fn panel_inset(&self) -> f32 {
+        if self.view == View::Player
+            && self.together_open
+            && !self.settings_open
+            && self.win_size.width >= 800.0
+        {
+            PANEL_W
+        } else {
+            0.0
+        }
+    }
+
+    /// The panel is open but narrow windows float it over the video.
+    pub(super) fn panel_floating(&self) -> bool {
+        self.view == View::Player
+            && self.together_open
+            && !self.settings_open
+            && self.win_size.width < 800.0
+    }
+
     pub fn view(&self) -> El<'_> {
         let t = self.tokens;
         let pip = self.frameless() && !self.fullscreen && !self.maximized;
@@ -265,6 +286,10 @@ impl App {
                 .center(Length::Fill),
             );
         } else if let Some((msg, _)) = &self.toast {
+            // Toasts belong to the video area: the Watch Together panel covers the window's
+            // right edge (docked, or floating over a narrow window).
+            // With the panel open camera tiles sit at the video's right edge: the toast goes top left.
+            let floating = self.panel_floating() || self.panel_inset() > 0.0;
             layers = layers.push(
                 container(
                     container(
@@ -286,10 +311,15 @@ impl App {
                     .style(style::fill(t.surface, t.r_sm)),
                 )
                 .width(Length::Fill)
-                .align_x(Alignment::End)
+                .align_x(if floating {
+                    Alignment::Start
+                } else {
+                    Alignment::End
+                })
                 .padding(Padding {
                     top: HEADER_H + 8.0,
-                    right: 16.0,
+                    right: if floating { 0.0 } else { 16.0 },
+                    left: if floating { 16.0 } else { 0.0 },
                     ..Padding::ZERO
                 }),
             );

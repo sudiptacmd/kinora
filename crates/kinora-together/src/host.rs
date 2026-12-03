@@ -29,8 +29,8 @@ use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media
 use crate::runtime;
 use crate::session::{
     APPROVAL_TIMEOUT, CLOCK_SAMPLES, CloseConnection, IO_TIMEOUT, MAX_ACTIVE_RANGES,
-    QUEUE_CAPACITY, RANGE_TIMEOUT, bind_endpoint, close_on_error, encode_ticket, require_end,
-    within, write_control,
+    MOVIE_STREAM_SLOTS, QUEUE_CAPACITY, RANGE_TIMEOUT, bind_endpoint, close_on_error,
+    encode_ticket, require_end, within, write_control,
 };
 use crate::{Error, NetworkMode, Result, local_time_us};
 
@@ -784,7 +784,7 @@ async fn serve_ranges(
                     result => result?,
                 }
             }
-            streams = pass.connection.accept_bi(), if tasks.len() < usize::from(MAX_ACTIVE_RANGES) => {
+            streams = pass.connection.accept_bi(), if tasks.len() < usize::from(MAX_ACTIVE_RANGES + MOVIE_STREAM_SLOTS) => {
                 let (send, recv) = streams.map_err(Error::transport)?;
                 if !pass.room.is_active(pass.id) {
                     tasks.abort_all();
@@ -796,6 +796,8 @@ async fn serve_ranges(
                 let file = Arc::clone(file);
                 let limiter = Arc::clone(&limiter);
                 let rate = qos::range_bps(movie_bps);
+                #[cfg(test)]
+                let rate = pass.movie.map_or(rate, |host| host.paced_rate(rate));
                 let movie = pass.movie.map(|host| MoviePeer {
                     host: host.clone(), room: pass.room.clone(), id: pass.id,
                     connection: pass.connection.clone(), pacer: limiter.bytes.clone(),

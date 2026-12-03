@@ -918,6 +918,8 @@ impl State {
     }
 
     /// Auto stepped down because the buffer ran low. Returns the toast.
+    // Only the debug scenarios and tests step down by hand; the real ladder reports its own state.
+    #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
     pub fn auto_step_down(&mut self, source_height: u32) -> Option<String> {
         if self.quality != Tier::Auto {
             return None;
@@ -1644,6 +1646,7 @@ impl App {
         }
     }
 
+    #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
     fn source_height(&self) -> u32 {
         self.frame_size.map_or(1080, |(_, h)| h)
     }
@@ -2105,6 +2108,7 @@ impl App {
         }
     }
 
+    #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
     pub(crate) fn rt_debug_action(&mut self, name: &str, value: &str) -> Option<Task<Message>> {
         let area = self.rt_area();
         let m = |s: &mut Self, m: Msg| Some(s.update(Message::Rt(m)));

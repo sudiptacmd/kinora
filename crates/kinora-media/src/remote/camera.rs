@@ -48,7 +48,7 @@ const QUEUE: usize = 8;
 /// A packet that waited longer than this is stale for a live call and dropped unprocessed.
 const STALE: Duration = Duration::from_millis(300);
 /// The worker owes a reply within this long, or it is considered hung and replaced.
-#[cfg_attr(not(unix), allow(dead_code))] // the read timeout is only applied on Unix pipes
+#[allow(dead_code)] // the read timeout is only applied on Unix pipes
 const HANG: Duration = Duration::from_secs(2);
 /// Time allowed for the worker to start and lock itself down.
 const STARTUP: Duration = Duration::from_secs(10);
@@ -507,6 +507,8 @@ impl Drop for SandboxedBackend {
 }
 
 struct LiveWorker {
+    /// Kept for its drop; only some platforms read it on shutdown.
+    #[allow(dead_code)]
     child: process::Decoder,
     reader: process::Input,
     writer: process::Output,

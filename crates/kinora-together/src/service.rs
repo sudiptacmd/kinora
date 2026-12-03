@@ -649,6 +649,16 @@ impl GuestHandle {
         *self.sync.borrow()
     }
 
+    /// Where the host's playhead is now (extrapolated), once a state update has arrived.
+    pub fn host_position_us(&self) -> Option<Micros> {
+        let host = self.latest_sync()?;
+        Some(SyncController::host_position(
+            host,
+            local_time_us(),
+            self.session.clock_estimate().offset_us,
+        ))
+    }
+
     /// Compare the local player with the extrapolated host position and return the
     /// corrections to apply, in order (empty when in sync). Call a few times per
     /// second and after each [`GuestUiEvent::Sync`].
