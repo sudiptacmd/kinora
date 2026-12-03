@@ -7,7 +7,16 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
-bytes.workspace = true
+bytes = { workspace = true, features = ["serde"] }
+crossbeam-channel.workspace = true
+
+[features]
+default = []
+# In-memory network simulator (`rt::sim::SimLink`) for loopback tests in other crates.
+sim = []
+
+[dev-dependencies]
+postcard.workspace = true
 
 [lints]
 workspace = true

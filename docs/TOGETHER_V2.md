@@ -557,6 +557,20 @@ Pre-wave spikes (each <= 1 day, recorded in `docs/TOGETHER_V2.md` appendix or HA
 latency; (S2) BBR3 via `noq-proto` under a saturating movie transfer; (S3) libvpx in the macOS FFmpeg CI build and `ffmpeg -encoders` on BtbN artifacts;
 (S4) sonora AEC on a real speaker+mic with movie audio; (S5) HW encoder availability on the three platforms; (S6) iced custom widget drag at 60 fps with 8 shader tiles.
 
+### Contract (W0)
+
+Landed on branch `tv2-contract`: `kinora_core::rt` (`crates/kinora-core/src/rt/{mod,consts,tier,sim}.rs`). Build against it, do not
+redefine these types.
+
+* Types: `ParticipantId`, `MediaKind`, `MicState`, `MicMode`, `CamState`, `MediaState`, `RoomPolicy`, `PeerPolicy`, `Tier` (movie ladder
+  incl. `Auto`/`Original`), `CamTier`, `CamBudget`, `AudioPacket`, `AudioFlags`, `VideoCodec`, `VideoFrameHeader`, `EncodedVideoFrame`,
+  `KeyframeRequest`, `Subscription`, `DeviceInfo`, `DeviceKind`, `PriorityClass`, `LinkStats`, `RtError`/`RtResult`.
+* Traits (sync, `&self`, `Send + Sync`, crossbeam `Receiver`s): `MediaTransport` (W1), `VoiceEngine` (W2), `CameraEngine` (W3), `RoomControl` (W1).
+* Constants: `kinora_core::rt::consts`. Ladder helpers: `Tier::available`, `Tier::highest_under_goodput`, `Tier::step_up/step_down/nearest`,
+  `CamTier::auto_for_room_size`, `CamTier::highest_under`.
+* Test helper: `kinora_core::rt::sim::{SimLink, SimConfig}` (virtual time, seeded; enable the `sim` feature of `kinora-core` from other crates'
+  dev-dependencies).
+
 ## 13. Decisions the OWNER must make
 
 | ID | Decision | Recommended default |
