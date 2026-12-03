@@ -488,8 +488,8 @@ impl App {
         });
         // The host holds cameras back from a link that has no room for them: say so, and when
         // none are sent show the avatar rather than a frozen picture.
-        let limited = !p.you && self.rt.cam_limit != kinora_core::rt::CamLimit::Full;
-        let paused = !p.you && self.rt.cam_limit == kinora_core::rt::CamLimit::Paused;
+        let limited = p.cam_limit != kinora_core::rt::CamLimit::Full;
+        let paused = !p.you && p.cam_limit == kinora_core::rt::CamLimit::Paused;
         let video: El<'a> = match self.rt.frame(id).filter(|_| !paused) {
             Some((frame, serial)) => shader(TileProgram {
                 id: u32::from(id),
@@ -527,11 +527,6 @@ impl App {
         if !p.you && p.signal <= 1 {
             name = name.push(signal_icon(p.signal).view(13.0, t.danger));
         }
-        if limited {
-            name = name.push(
-                txt("Low bandwidth", t.xs, t.muted).wrapping(iced::widget::text::Wrapping::None),
-            );
-        }
         let scrim_radius = border::bottom(RADIUS);
         let scrim = container(
             container(name)
@@ -554,6 +549,19 @@ impl App {
         let mut layers = stack![bed, video, scrim]
             .width(Length::Fill)
             .height(Length::Fill);
+        if limited {
+            let status = container(
+                txt("Low bandwidth", t.xs, t.text).wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding([3, 5])
+            .style(style::fill(style::alpha(Color::BLACK, 0.72), 5.0));
+            layers = layers.push(
+                container(status)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(6),
+            );
+        }
         if hovered {
             layers = layers.push(
                 container(

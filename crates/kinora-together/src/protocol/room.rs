@@ -2,7 +2,7 @@
 
 use kinora_core::rt::consts::{MAX_NAME_CHARS, MAX_PARTICIPANTS};
 use kinora_core::rt::{
-    CamBudget, LinkStats, MediaState, ParticipantId, PeerPolicy, RoomPolicy, Tier,
+    CamBudget, CamLimit, LinkStats, MediaState, ParticipantId, PeerPolicy, RoomPolicy, Tier,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +106,19 @@ pub enum MovieStream {
         max_kbps: u32,
     },
 }
+
+/// Directional camera ceilings, sent separately from the V2 roster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraLimits {
+    /// Participant whose link is described.
+    pub id: ParticipantId,
+    /// Ceiling on the cameras received by this participant.
+    pub download: CamLimit,
+    /// Ceiling on the camera sent by this participant.
+    pub upload: CamLimit,
+}
+
+pub(crate) const CAMERA_BUDGET_FEATURE: u64 = 1 << 1;
 
 /// Host room policy and its monotonic revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

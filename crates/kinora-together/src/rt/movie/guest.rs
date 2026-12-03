@@ -35,8 +35,7 @@ const READ_POLL: Duration = Duration::from_millis(25);
 /// A joining guest on a slow link waits this long for the host's catalog (the host may still be
 /// probing its encoders) before assuming there is no ladder.
 const CATALOG_WAIT: Duration = Duration::from_secs(10);
-/// Size of the range read that measures the link before the movie opens.
-const PROBE_BYTES: u64 = 64 * 1024;
+/// Time allowed for the range read that measures the link before the movie opens.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2_500);
 /// The probe must show at least this much (and a margin over the file's bitrate) to open the
 /// original file straight away.
@@ -243,7 +242,9 @@ impl GuestMovie {
         self.update_with_goodput(playhead_us, sample, self.0.stats.snapshot().1)
     }
 
-    /// Like `update`, with a goodput measurement supplied by the caller.
+    /// Like `update`, with measured movie goodput supplied by the caller. The host budgets
+    /// cameras around the playing and opening tiers. The movie sample already reflects bandwidth
+    /// used by other traffic on the connection.
     pub fn update_with_goodput(
         &self,
         playhead_us: Micros,
@@ -554,6 +555,10 @@ impl GuestMovie {
             return Ok(StartPlan::Original);
         }
         let link_bps = self.probe_link().await;
+        let _ = self
+            .0
+            .outgoing
+            .try_send(Message::LinkReport(qos::stream_wire_bytes(link_bps)));
         let fast = link_bps >= FAST_LINK_BPS
             && link_bps as f64 >= self.0.source_bps as f64 * 1.2
             && choice == Tier::Auto;
@@ -627,7 +632,7 @@ impl GuestMovie {
 
     /// Time a small range read of the original file. Bits per second.
     async fn probe_link(&self) -> u64 {
-        let len = PROBE_BYTES.min(self.0.size) as u32;
+        let len = super::PROBE_BYTES.min(self.0.size) as u32;
         let before = self.0.stats.received.load(Ordering::Relaxed);
         let started = Instant::now();
         let result = within(
@@ -641,14 +646,17 @@ impl GuestMovie {
             ),
         )
         .await;
-        let elapsed = started.elapsed().as_secs_f64().max(1e-3);
+        let elapsed = started.elapsed().max(Duration::from_millis(1));
         let bytes = match result {
             Ok(_) => u64::from(len),
             // A link too slow to finish still shows how much did arrive.
             Err(_) => self.0.stats.received.load(Ordering::Relaxed) - before,
         };
-        let bps = (bytes as f64 * 8.0 / elapsed) as u64;
-        tracing::info!(target: "kinora::tier", link_kbps = bps / 1000, elapsed_ms = (elapsed * 1000.0) as u64, "link probe");
+        if bytes > 0 {
+            self.0.stats.record(bytes as usize, elapsed, 1);
+        }
+        let bps = (bytes as f64 * 8.0 / elapsed.as_secs_f64()) as u64;
+        tracing::info!(target: "kinora::tier", link_kbps = bps / 1000, elapsed_ms = elapsed.as_millis() as u64, "link probe");
         bps.max(1)
     }
 

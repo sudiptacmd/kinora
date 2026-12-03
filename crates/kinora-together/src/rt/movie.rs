@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::ProtocolError;
 
 pub(crate) const MOVIE_FEATURE: u64 = 1;
+/// Size of the range read that measures the link before the movie opens.
+pub(crate) const PROBE_BYTES: u64 = 64 * 1024;
 pub(crate) const MOVIE_CHUNK_TAG: u8 = 3;
 /// A fragment's sequence number rides in the stream token above this bit.
 pub(crate) const SEQ_SHIFT: u32 = 48;

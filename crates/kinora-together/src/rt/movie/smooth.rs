@@ -2,7 +2,7 @@
 //!
 //! A real host (real transcoder, real fragmented MP4, production QUIC loopback) serves a short
 //! generated movie to a real guest session. The host paces the guest's movie bytes like a link of
-//! a given speed (the same token-bucket idea as `SimLink`, applied where the bytes leave). A
+//! a given speed. The camera-on scenario shares that link across movie, camera and voice. A
 //! playout model stands in for the player: it plays the received timeline in real time, stalls
 //! when the playhead catches up with what has arrived, and switches tiers at the boundary the
 //! ladder asked for, exactly as the engine does. The decisions are the app's own: the same
@@ -13,7 +13,7 @@
 //! played through a real `RemoteFile`, read at the pace of the playhead.
 //!
 //! Run with `KINORA_TRANSCODE_NO_HW=1 cargo test -p kinora-together --features ffmpeg-tests
-//! --lib smooth -- --nocapture` (needs the `ffmpeg` CLI for the fixture).
+//! --lib smooth -- --nocapture --test-threads=1` (needs the `ffmpeg` CLI for the fixture).
 
 use std::io::Read;
 use std::io::{Seek, SeekFrom};
@@ -23,9 +23,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use kinora_capture::FakeCamera;
 use kinora_core::Micros;
 use kinora_core::PlaybackState;
-use kinora_core::rt::{CamLimit, CamTier, MediaState, MicState, ParticipantId, Tier, VoiceEngine};
+use kinora_core::rt::{
+    CamLimit, CamState, CamTier, CameraEngine, MediaState, MediaTransport, MicState, ParticipantId,
+    Tier, VoiceEngine,
+};
+use kinora_media::rt::CameraEngineImpl;
 use kinora_voice::testing::SimOutput;
 use kinora_voice::{FakeMicBackend, FakeSignal, RtVoiceEngine, VoiceConfig};
 
@@ -189,16 +194,20 @@ struct Report {
     voice_gap_up_ms: u64,
     /// The camera limit the guest was last told (the host's budget for its link).
     cam_limit: CamLimit,
-    /// The tier the host's camera was last told to encode at.
-    host_cam_tier: Option<CamTier>,
+    /// Highest tier actually delivered before and after the link slows down.
+    camera_before: Option<CamTier>,
+    camera_after: Option<CamTier>,
+    low_frames_after: usize,
+    /// Voice packet count and gap on this connection, separately for each end.
+    voice_down: (u64, u64),
+    voice_up: (u64, u64),
 }
 
 impl Report {
     fn longest_after(&self, secs: f64) -> u64 {
         self.stalls
             .iter()
-            .filter(|(at, _)| *at >= secs)
-            .map(|(_, ms)| *ms)
+            .map(|(at, ms)| ms.saturating_sub(((secs - at).max(0.0) * 1_000.0) as u64))
             .max()
             .unwrap_or(0)
     }
@@ -254,14 +263,18 @@ impl Run {
             .as_ref()
             .is_some_and(|source| self.covered(source));
         if covered {
-            if let Some(since) = self.stalled_since.take() {
-                let at = self.started.map_or(0.0, |s| (since - s).as_secs_f64());
-                self.report
-                    .stalls
-                    .push((at, (now - since).as_millis() as u64));
-            }
+            self.finish_stall(now);
         } else {
             self.stalled_since.get_or_insert(now - dt);
+        }
+    }
+
+    fn finish_stall(&mut self, now: Instant) {
+        if let Some(since) = self.stalled_since.take() {
+            let at = self.started.map_or(0.0, |s| (since - s).as_secs_f64());
+            self.report
+                .stalls
+                .push((at, (now - since).as_millis() as u64));
         }
     }
 
@@ -426,6 +439,42 @@ async fn rig(
     Some((clip, host, guest, voice))
 }
 
+fn camera_on(room: crate::rt::Room) -> tokio::task::JoinHandle<()> {
+    let camera = CameraEngineImpl::new(Arc::new(FakeCamera::parse("motion:640x360@30").unwrap()));
+    camera.set_budget(room.camera_budget().unwrap());
+    camera.start(None).unwrap();
+    room.set_my_media(MediaState {
+        mic: MicState::Live,
+        cam: CamState::On,
+        ..MediaState::default()
+    })
+    .unwrap();
+    tokio::spawn(async move {
+        let frames = camera.frames();
+        let mut last_budget = None;
+        loop {
+            let budget = (room.camera_budget().unwrap(), room.camera_paused());
+            if last_budget != Some(budget) {
+                last_budget = Some(budget);
+                camera.set_budget(budget.0);
+                camera.request_keyframe();
+            }
+            for frame in frames.try_iter() {
+                let _ = room.send_video(frame);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+}
+
+fn apply_rate(host: &HostSession, rate: u64, host_camera: bool) {
+    if host_camera {
+        host.room().test_link().set_rate(rate);
+    } else {
+        host.movie().set_test_rate(rate);
+    }
+}
+
 /// What a scenario does.
 struct Scenario {
     /// Seconds of playback to run.
@@ -438,12 +487,17 @@ struct Scenario {
     auto_at: Option<f64>,
     /// The guest talks too (voice both ways).
     guest_talks: bool,
+    host_camera: bool,
 }
 
 /// Join, play, and report what the viewer experienced.
 async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Report {
+    let host_room = host.room();
+    let guest_room = guest.room();
+    let camera = scenario.host_camera.then(|| camera_on(host_room.clone()));
+    let camera_rx = guest_room.video_rx();
     let origin = Instant::now();
-    host.movie().set_test_rate(scenario.rates[0].1);
+    apply_rate(host, scenario.rates[0].1, scenario.host_camera);
     host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
         .unwrap();
     let movie = guest.movie().unwrap();
@@ -529,23 +583,33 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
         talks(&room, me)
     });
     let mut next_tick = Instant::now() + TICK;
+    let mut auto_at = scenario.auto_at;
     while started.elapsed().as_secs_f64() < scenario.secs {
         tokio::time::sleep(Duration::from_millis(20)).await;
         let now = Instant::now();
         run.advance(now, now - last);
         last = now;
-        if let Some(me) = run.guest.room().participant_id() {
-            run.report.cam_limit = run
-                .guest
-                .room()
+        if scenario.host_camera {
+            let me = guest_room.participant_id().expect("guest id");
+            run.report.cam_limit = guest_room
                 .subscribe()
                 .borrow()
                 .participants
                 .iter()
                 .find(|p| p.id == me)
                 .map_or(CamLimit::Full, |p| p.route_quality.cam_limit);
+            let collapse = scenario.rates[1].0;
+            for frame in camera_rx.try_iter() {
+                assert_eq!(frame.header.sender, ParticipantId::HOST);
+                let tier = Some(frame.header.tier);
+                if run.since() < collapse {
+                    run.report.camera_before = run.report.camera_before.max(tier);
+                } else if run.since() >= collapse + 20.0 {
+                    run.report.camera_after = run.report.camera_after.max(tier);
+                    run.report.low_frames_after += usize::from(frame.header.tier == CamTier::Low);
+                }
+            }
         }
-        run.report.host_cam_tier = host.room().camera_budget().map(|b| b.tier);
         let (down, up) = crate::rt::voice_arrivals_by_direction();
         if down.packets > 20 {
             run.report.voice_gap_ms = run.report.voice_gap_ms.max(down.max_gap_ms);
@@ -561,19 +625,24 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
             .map_or(rate, |&(_, bps)| bps);
         if due != rate {
             rate = due;
-            host.movie().set_test_rate(rate);
+            apply_rate(host, rate, scenario.host_camera);
             eprintln!("link now {} kbps at {:.1} s", rate / 1000, run.since());
         }
-        if let Some(at) = scenario.auto_at
-            && run.since() >= at
-        {
+        if auto_at.is_some_and(|at| run.since() >= at) {
             movie.set_choice(Tier::Auto).unwrap();
+            auto_at = None;
         }
         run.handover();
         if now >= next_tick {
             next_tick = now + TICK;
             run.sample(now).await;
         }
+    }
+    if let Some(camera) = camera {
+        run.finish_stall(Instant::now());
+        camera.abort();
+        run.report.voice_down = guest_room.test_voice();
+        run.report.voice_up = host_room.test_voice();
     }
     eprintln!(
         "voice: longest gap host to guest {} ms, guest to host {} ms",
@@ -612,6 +681,7 @@ async fn joining_on_a_one_megabit_link_starts_fast_and_plays_without_stalls() {
             choice: None,
             auto_at: None,
             guest_talks: false,
+            host_camera: false,
         },
     )
     .await;
@@ -650,6 +720,7 @@ async fn a_sudden_collapse_to_one_megabit_switches_once_and_keeps_playing() {
             choice: Some(Tier::P720),
             auto_at: Some(4.0),
             guest_talks: false,
+            host_camera: false,
         },
     )
     .await;
@@ -687,6 +758,7 @@ async fn a_collapse_while_playing_the_original_lands_ahead_and_plays_on() {
             choice: None,
             auto_at: None,
             guest_talks: false,
+            host_camera: false,
         },
     )
     .await;
@@ -732,6 +804,7 @@ async fn a_healthy_link_never_switches_and_never_stalls() {
             choice: None,
             auto_at: None,
             guest_talks: false,
+            host_camera: false,
         },
     )
     .await;
@@ -765,6 +838,7 @@ async fn voice_stays_continuous_both_ways_while_the_movie_switches_tiers() {
             choice: Some(Tier::P720),
             auto_at: Some(4.0),
             guest_talks: true,
+            host_camera: false,
         },
     )
     .await;
@@ -779,9 +853,7 @@ async fn voice_stays_continuous_both_ways_while_the_movie_switches_tiers() {
     );
 }
 
-/// The budget: on a 1 Mbit/s guest link voice and the movie come first and the host's camera is
-/// held back to what is left (the lowest tier) instead of pushing the movie into stalls. On a
-/// fast link it is not touched.
+/// A real camera feed shares the movie's 1 Mbit/s link after the collapse.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_one_megabit_guest_gets_voice_and_the_movie_first_and_a_small_camera() {
     let Some((_clip, host, guest, _voice)) = rig(LENGTH, "budget").await else {
@@ -792,32 +864,40 @@ async fn a_one_megabit_guest_gets_voice_and_the_movie_first_and_a_small_camera()
         &host,
         guest,
         Scenario {
-            secs: 30.0,
-            rates: &[(0.0, 1_000_000)],
-            choice: None,
-            auto_at: None,
+            secs: 46.0,
+            rates: &[(0.0, 8_000_000), (14.0, 1_000_000)],
+            choice: Some(Tier::P480),
+            auto_at: Some(14.0),
             guest_talks: true,
+            host_camera: true,
         },
     )
     .await;
-    eprintln!(
-        "SMOOTH budget 1 Mbit/s: camera limit {:?}, host camera {:?}, tiers {:?}, stalls {:?}",
-        report.cam_limit, report.host_cam_tier, report.tiers, report.stalls
-    );
+    eprintln!("SMOOTH camera-on budget: {report:?}");
+    assert_eq!(report.tiers[0].1, Tier::P480);
+    let (landed, _) = report
+        .tiers
+        .get(1)
+        .expect("the movie must switch after collapse");
+    assert_eq!(report.tiers[1].1, Tier::P360, "{:?}", report.tiers);
+    assert!(*landed >= 14.0 && *landed < 28.0, "switched at {landed}");
     assert!(
-        report.start_ms <= 3_000,
-        "movie took {} ms to start",
-        report.start_ms
-    );
-    assert!(
-        report.longest_after(0.0) <= 500,
+        report.longest_after(*landed) <= 500,
         "stalls {:?}",
         report.stalls
     );
-    assert_eq!(
-        report.cam_limit,
-        CamLimit::Tier(CamTier::Low),
-        "camera not held back"
+    assert!(
+        report.camera_before > Some(CamTier::Low),
+        "no full-size camera frames"
     );
-    assert_eq!(report.host_cam_tier, Some(CamTier::Low));
+    assert_eq!(report.cam_limit, CamLimit::Tier(CamTier::Low));
+    assert_eq!(report.camera_after, Some(CamTier::Low));
+    assert!(
+        report.low_frames_after >= 30,
+        "camera did not resume at Low"
+    );
+    for (packets, max_gap_ms) in [report.voice_down, report.voice_up] {
+        assert!(packets >= 1_500, "only {packets} voice packets arrived");
+        assert!(max_gap_ms <= 200, "voice gap of {max_gap_ms} ms");
+    }
 }

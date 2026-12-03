@@ -21,8 +21,8 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::fingerprint::fingerprint_file;
 use crate::protocol::{
-    AuthoredSocial, ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, Message, Profile,
-    ProtocolError, RosterDelta, SocialMessage, Sync,
+    AuthoredSocial, CAMERA_BUDGET_FEATURE, CameraLimits, ClosedReason, Dialect, FileMeta, JoinMode,
+    JoinRejectReason, Message, Profile, ProtocolError, RosterDelta, SocialMessage, Sync,
 };
 use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePacer, MoviePeer, serve_movie};
 use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
@@ -399,6 +399,10 @@ where
     };
     drop(approval_slot);
     let id = seat.id;
+    let camera_budget = features & CAMERA_BUDGET_FEATURE != 0;
+    if camera_budget {
+        shared.room.enable_camera_budget(id);
+    }
     let sync = shared.sync.subscribe();
     let social = shared.social.subscribe();
     write_control(
@@ -454,6 +458,7 @@ where
         id,
         room: &shared.room,
         goodput: &goodput,
+        camera_budget,
         movie: (mode == JoinMode::Stream && features & MOVIE_FEATURE != 0).then_some(&shared.movie),
     };
     let control = async {
@@ -534,6 +539,7 @@ struct GuestControl<'a> {
     id: ParticipantId,
     room: &'a Room,
     goodput: &'a AtomicU64,
+    camera_budget: bool,
     movie: Option<&'a HostMovie>,
 }
 
@@ -581,12 +587,19 @@ async fn read_guest_control(
                     Message::ViewerChoice(choice) => pass.room.viewer_choice(pass.id, choice),
                     Message::MoviePlaying(tier) if pass.movie.is_some() => {
                         let movie = pass.movie.expect("movie host");
-                        movie.playing(pass.id, tier, pass.room.movie_cap(pass.id));
-                        // What the guest receives now counts against its link in the camera budget.
-                        pass.room
-                            .set_peer_movie_bps(pass.id, movie.bitrate_of(tier).unwrap_or(0));
+                        if movie.playing(pass.id, tier, pass.room.movie_cap(pass.id)) {
+                            pass.room
+                                .set_peer_movie_bps(pass.id, movie.bitrate_of(tier));
+                        }
                     }
-                    Message::LinkReport(bps) => pass.goodput.store(bps, Ordering::Relaxed),
+                    Message::CameraProbeReport(bps) if pass.camera_budget => {
+                        pass.room.downlink_probe(pass.id, bps);
+                    }
+                    Message::LinkReport(bps) => {
+                        pass.goodput.store(bps, Ordering::Relaxed);
+                        pass.room
+                            .update_link(pass.id, link_stats(pass.connection, bps));
+                    }
                     _ => return Err(ProtocolError::Unexpected("guest control message").into()),
                 }
                 continue;
@@ -637,6 +650,7 @@ async fn write_guest_control(
     let mut catalog = pass.movie.map(HostMovie::subscribe);
     let mut subtitles = pass.movie.map(HostMovie::subtitles);
     let mut send_catalog = catalog.is_some();
+    let mut last_camera_limits = Vec::new();
     loop {
         if let Some(Some(sync)) = latest_sync.take() {
             write_control(pass.dialect, &mut send, &Message::Sync(sync)).await?;
@@ -655,6 +669,21 @@ async fn write_guest_control(
         if pass.dialect == Dialect::V2 {
             let snapshot = room_updates.borrow_and_update().clone();
             write_room_changes(&mut send, pass.id, &feed.previous, &snapshot).await?;
+            if pass.camera_budget {
+                let limits: Vec<_> = snapshot
+                    .participants
+                    .iter()
+                    .map(|p| CameraLimits {
+                        id: p.id,
+                        download: p.route_quality.cam_limit,
+                        upload: p.route_quality.cam_send_limit,
+                    })
+                    .collect();
+                if limits != last_camera_limits {
+                    last_camera_limits.clone_from(&limits);
+                    write_control(pass.dialect, &mut send, &Message::CameraLimits(limits)).await?;
+                }
+            }
             feed.previous = snapshot;
         }
         tokio::select! {
@@ -767,7 +796,11 @@ async fn serve_ranges(
     let burst_start = now.checked_sub(BURST_WINDOW).unwrap_or(now);
     let limiter = Arc::new(RangeLimiter {
         requests: Mutex::new(burst_start),
-        bytes: Arc::new(MoviePacer::new(now)),
+        bytes: Arc::new(MoviePacer::new(
+            now,
+            #[cfg(test)]
+            pass.room.test_link().clone(),
+        )),
     });
     let mut tasks = JoinSet::new();
     let size = meta.size;
@@ -849,6 +882,11 @@ async fn serve_stream(
         let _ = send.reset(1u8.into());
         return Ok(());
     }
+    // Small join probes are already urgent and finish before deciding on a movie tier.
+    let _budget = movie
+        .as_ref()
+        .filter(|_| u64::from(range.len) > crate::rt::movie::PROBE_BYTES)
+        .map(|peer| peer.room.reserve_movie(peer.id, None));
     let _ = send.set_priority(qos::range_priority(urgent).value());
     let ready = {
         let mut requests = limiter

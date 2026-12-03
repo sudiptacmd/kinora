@@ -71,6 +71,11 @@ pub fn voice_arrivals_by_direction() -> (VoiceArrivals, VoiceArrivals) {
     (arrivals(0), arrivals(1))
 }
 
+const CAMERA_PROBE_TAG: u8 = 4;
+const CAMERA_PROBE_BYTES: usize = 8 * 1024;
+const CAMERA_PROBE_EVERY: Duration = Duration::from_secs(3);
+const CAMERA_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
 const IN_FLIGHT_VIDEO: usize = 8;
 const VIDEO_QUEUE: usize = 8;
 
@@ -186,16 +191,87 @@ pub(crate) async fn run_media(
                     VOICE_MAX_GAP_US[side].fetch_max(gap, Ordering::Relaxed);
                 }
                 VOICE_PACKETS[side].fetch_add(1, Ordering::Relaxed);
+                #[cfg(all(test, feature = "ffmpeg-tests"))]
+                room.record_test_voice(now);
+                if remote.is_none() {
+                    room.record_received_av(
+                        data.len() as u64 + super::qos::VOICE_WIRE_OVERHEAD_BYTES,
+                    );
+                }
                 room.incoming_audio(remote, packet, data.len());
             }
         }
     };
     tokio::select! {
+        _ = probe_camera_link(connection, &room, remote) => {}
         _ = outbound => {}
         _ = inbound => {}
         _ = voice => {}
         _ = connection.closed() => {}
     }
+}
+
+async fn probe_camera_link(connection: &Connection, room: &Room, remote: Option<ParticipantId>) {
+    let mut ticks = tokio::time::interval(CAMERA_PROBE_EVERY);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if !room.should_probe(remote) {
+            continue;
+        }
+        let mut payload = [0; CAMERA_PROBE_BYTES + 1];
+        payload[0] = CAMERA_PROBE_TAG;
+        let Ok(Ok(mut send)) =
+            tokio::time::timeout(CAMERA_PROBE_TIMEOUT, connection.open_uni()).await
+        else {
+            continue;
+        };
+        let _ = send.set_priority(PriorityClass::MoviePrefetch.value());
+        let sent = tokio::time::timeout(CAMERA_PROBE_TIMEOUT, async {
+            #[cfg(test)]
+            {
+                send.write_all(&payload[..1]).await.ok()?;
+                for chunk in payload[1..].chunks(super::qos::RANGE_CHUNK_BYTES) {
+                    room.test_link().pace(chunk.len()).await;
+                    send.write_all(chunk).await.ok()?;
+                }
+            }
+            #[cfg(not(test))]
+            send.write_all(&payload).await.ok()?;
+            send.finish().ok()?;
+            send.stopped().await.ok()?;
+            Some(())
+        })
+        .await;
+        if !matches!(sent, Ok(Some(()))) {
+            let _ = send.reset(1u8.into());
+        }
+    }
+}
+
+async fn read_camera_probe(room: &Room, remote: Option<ParticipantId>, stream: &mut RecvStream) {
+    if !room.accept_probe(remote) {
+        let _ = stream.stop(1u8.into());
+        return;
+    }
+    let started = Instant::now();
+    let mut payload = [0; CAMERA_PROBE_BYTES];
+    let done = tokio::time::timeout(CAMERA_PROBE_TIMEOUT, async {
+        AsyncReadExt::read_exact(stream, &mut payload).await?;
+        Ok::<_, std::io::Error>(())
+    })
+    .await;
+    let bps = match done {
+        Ok(Ok(())) => {
+            (CAMERA_PROBE_BYTES as f64 * 8.0 / started.elapsed().as_secs_f64().max(0.001)) as u64
+        }
+        _ => {
+            let _ = stream.stop(1u8.into());
+            // An unfinished probe cannot support even the low camera tier.
+            1
+        }
+    };
+    room.camera_probe(remote, bps);
 }
 
 async fn send_video(
@@ -256,6 +332,12 @@ async fn write_video(
     };
     let writing = async {
         send.write_all(&wire).await.ok()?;
+        #[cfg(test)]
+        for chunk in frame.payload.chunks(super::qos::RANGE_CHUNK_BYTES) {
+            room.test_link().pace(chunk.len()).await;
+            send.write_all(chunk).await.ok()?;
+        }
+        #[cfg(not(test))]
         send.write_all(&frame.payload).await.ok()?;
         send.finish().ok()?;
         send.stopped().await.ok()
@@ -308,6 +390,10 @@ async fn read_stream(
         let _ = stream.stop(1u8.into());
         return;
     }
+    if wire[0] == CAMERA_PROBE_TAG {
+        read_camera_probe(&room, remote, &mut stream).await;
+        return;
+    }
     if wire[0] == MOVIE_CHUNK_TAG {
         if let Some(movie) = &movie
             && read_movie_chunk(movie, &mut stream).await.is_ok()
@@ -358,6 +444,9 @@ async fn read_stream(
         _ = sleep_until(deadline) => {}
         payload = receive => {
             if let Some(payload) = payload {
+                if remote.is_none() {
+                    room.record_received_av(super::qos::stream_wire_bytes((VIDEO_HEADER_SIZE + len) as u64));
+                }
                 room.incoming_video(remote, EncodedVideoFrame { header, payload: payload.into() }, deadline);
                 return;
             }

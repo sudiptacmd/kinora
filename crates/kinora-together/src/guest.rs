@@ -20,8 +20,8 @@ use tokio::time::MissedTickBehavior;
 
 use crate::cache::{BLOCK_SIZE, BlockCache, DEFAULT_CACHE_CAP};
 use crate::protocol::{
-    self, AuthoredSocial, ClosedReason, Dialect, FileIdentity, FileMeta, JoinMode, JoinRequestV2,
-    Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
+    self, AuthoredSocial, CAMERA_BUDGET_FEATURE, ClosedReason, Dialect, FileIdentity, FileMeta,
+    JoinMode, JoinRequestV2, Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
 };
 use crate::rt::movie::{GuestMovie, MOVIE_FEATURE};
 use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
@@ -237,7 +237,7 @@ impl GuestSession {
             };
             let result = tokio::select! {
                 result = read_host_control(recv, dialect, &task_room, incoming) => result,
-                result = write_host_control(send, messages, &connection.0, options.clock_refresh, stats.as_deref()) => result,
+                result = write_host_control(send, messages, &connection.0, options.clock_refresh, stats.as_deref(), &task_room) => result,
                 _ = run_media(&connection.0, task_room.clone(), None, io.media, task_movie.as_ref()), if dialect == Dialect::V2 => Ok(()),
             };
             task_room.close();
@@ -481,7 +481,7 @@ async fn join_host(
             local_file,
             profile,
             client_version: env!("CARGO_PKG_VERSION").into(),
-            features: MOVIE_FEATURE,
+            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE,
         }),
     };
     write_control(dialect, &mut send, &request).await?;
@@ -613,6 +613,7 @@ async fn read_host_control(
                     .receive_subtitle(cue);
             }
             Message::RoomState(state) => room.receive_room(state),
+            Message::CameraLimits(limits) => room.receive_camera_limits(limits),
             Message::RosterDelta(delta) => {
                 if !room.receive_roster(delta) {
                     return Err(ProtocolError::Invalid("roster delta").into());
@@ -636,6 +637,7 @@ async fn write_host_control(
     connection: &Connection,
     clock_refresh: Duration,
     stats: Option<&RemoteStats>,
+    room: &Room,
 ) -> Result<()> {
     let dialect = Dialect::from_alpn(connection.alpn());
     let clock_refresh = clock_refresh.max(Duration::from_millis(50));
@@ -644,6 +646,7 @@ async fn write_host_control(
     refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut health = tokio::time::interval(Duration::from_secs(1));
     health.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut av_sample = (Instant::now(), room.received_av_wire_bytes());
     loop {
         let message = tokio::select! {
             message = outgoing.recv() => match message {
@@ -652,9 +655,22 @@ async fn write_host_control(
             },
             _ = refresh.tick() => Message::Ping { guest_send_us: local_time_us() },
             _ = health.tick(), if dialect == Dialect::V2 && stats.is_some() => {
-                Message::LinkReport(stats.map_or(0, |stats| stats.snapshot().1))
+                let movie_bps = stats.map_or(0, |stats| {
+                    let bps = stats.snapshot().1;
+                    let active = stats.active_bps.load(Ordering::Relaxed);
+                    // A fragment in flight can reveal a collapse before the smoothed rate moves.
+                    if bps > 0 && active > 0 { bps.min(active) } else { bps.max(active) }
+                });
+                let now = (Instant::now(), room.received_av_wire_bytes());
+                let (at, bytes) = std::mem::replace(&mut av_sample, now);
+                let av_bps = (now.1.saturating_sub(bytes) as f64 * 8.0
+                    / now.0.duration_since(at).as_secs_f64().max(0.001)) as u64;
+                // The camera budget starts with total goodput. The ABR still sees the
+                // movie-only measurement, which already reflects competition on the link.
+                let link_bps = if movie_bps == 0 { 0 }
+                    else { qos::stream_wire_bytes(movie_bps).saturating_add(av_bps) };
+                Message::LinkReport(link_bps)
             }
-
         };
         write_control(dialect, &mut send, &message).await?;
         if message == Message::Bye {

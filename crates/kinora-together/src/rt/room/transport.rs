@@ -61,7 +61,12 @@ impl Room {
         for route in data.routes(packet.sender, MediaKind::Voice) {
             match route {
                 MediaRoute::Local => self.0.audio.push(packet.clone()),
-                MediaRoute::Peer(_, link) => link.send_audio(wire.clone()),
+                MediaRoute::Peer(_, link) => {
+                    #[cfg(test)]
+                    self.test_link()
+                        .reserve(wire.len() + qos::VOICE_WIRE_OVERHEAD_BYTES as usize);
+                    link.send_audio(wire.clone());
+                }
             }
         }
     }
@@ -74,10 +79,7 @@ impl Room {
     ) -> bool {
         let mut data = self.data();
         let Some(source) = source else {
-            return data
-                .id()
-                .is_some_and(|id| data.accepts(id, header.sender, MediaKind::Camera))
-                && data.valid_video(header);
+            return data.valid_video(header) && data.accepts_local_video(header);
         };
         if header.sender != source || !data.valid_video(header) {
             return false;
@@ -109,10 +111,7 @@ impl Room {
         }
         if from.is_some() {
             self.relay_video(&data, frame, deadline);
-        } else if data
-            .id()
-            .is_some_and(|id| data.accepts(id, frame.header.sender, MediaKind::Camera))
-        {
+        } else if data.accepts_local_video(&frame.header) {
             self.0.video.push(frame);
         }
     }
@@ -141,18 +140,13 @@ impl Room {
         };
         // The host's budget for this guest's link (voice and the movie first) decides.
         data.accepts(to, header.sender, MediaKind::Camera)
-            && !(peer.participant.route_quality.relayed
-                && peer.participant.route_quality.rtt_ms > 300)
-            && peer.cam.level().is_some_and(|tier| header.tier <= tier)
+            && peer.participant.route_quality.cam_limit.allows(header.tier)
     }
 
     pub(crate) fn allow_inbound_video(&self, header: &VideoFrameHeader) -> bool {
         let data = self.data();
         data.valid_video(header)
-            && (matches!(data.role, Role::Host(_))
-                || data
-                    .id()
-                    .is_some_and(|id| data.accepts(id, header.sender, MediaKind::Camera)))
+            && (matches!(data.role, Role::Host(_)) || data.accepts_local_video(header))
     }
 
     pub(crate) fn allow_outbound_video(
@@ -166,6 +160,13 @@ impl Room {
 }
 
 impl Data {
+    fn accepts_local_video(&self, header: &VideoFrameHeader) -> bool {
+        self.id().is_some_and(|id| {
+            self.accepts(id, header.sender, MediaKind::Camera)
+                && self.camera_limits(id).download.allows(header.tier)
+        })
+    }
+
     fn routes(
         &self,
         sender: ParticipantId,
@@ -201,7 +202,12 @@ impl MediaTransport for Room {
         let wire = encode_audio(&packet).map_err(|e| RtError::Other(e.to_string()))?;
         match &data.role {
             Role::Host(_) => self.relay_audio(&data, packet, wire),
-            Role::Guest(guest) => guest.link.send_audio(wire),
+            Role::Guest(guest) => {
+                #[cfg(test)]
+                self.test_link()
+                    .reserve(wire.len() + qos::VOICE_WIRE_OVERHEAD_BYTES as usize);
+                guest.link.send_audio(wire);
+            }
         }
         Ok(())
     }
@@ -277,11 +283,15 @@ impl MediaTransport for Room {
                 .max_by_key(|p| p.rtt_ms)
                 .unwrap_or_default(),
             Role::Guest(guest) => {
-                let goodput = guest
+                let known = guest
                     .id
                     .and_then(|id| data.participant(id))
-                    .map_or(0, |p| p.route_quality.goodput_bps);
-                link_stats(&guest.link.connection, goodput)
+                    .map_or(LinkStats::default(), |p| p.route_quality);
+                LinkStats {
+                    cam_limit: known.cam_limit,
+                    cam_send_limit: known.cam_send_limit,
+                    ..link_stats(&guest.link.connection, known.goodput_bps)
+                }
             }
         }
     }
