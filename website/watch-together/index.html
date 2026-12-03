@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Watch Together — Kinora</title>
-<meta name="description" content="Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.">
+<meta name="description" content="Watch a local video in sync with friends using Kinora. The v0.2 (beta) update adds voice chat, webcams and per-viewer movie quality.">
 <link rel="canonical" href="https://sudiptacmd.github.io/kinora/watch-together/">
 <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
 <meta name="author" content="Sudipta Goswami">
@@ -18,7 +18,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Kinora">
 <meta property="og:title" content="Watch Together — Kinora">
-<meta property="og:description" content="Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.">
+<meta property="og:description" content="Watch a local video in sync with friends using Kinora. The v0.2 (beta) update adds voice chat, webcams and per-viewer movie quality.">
 <meta property="og:url" content="https://sudiptacmd.github.io/kinora/watch-together/">
 <meta property="og:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
 <meta property="og:image:width" content="1200">
@@ -27,7 +27,7 @@
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Watch Together — Kinora">
-<meta name="twitter:description" content="Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.">
+<meta name="twitter:description" content="Watch a local video in sync with friends using Kinora. The v0.2 (beta) update adds voice chat, webcams and per-viewer movie quality.">
 <meta name="twitter:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
 <meta name="twitter:image:alt" content="Kinora mark and a screenshot of the media player showing the Sintel trailer">
 <link rel="preload" href="../assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -59,7 +59,7 @@
       "@type": "WebPage",
       "@id": "https://sudiptacmd.github.io/kinora/watch-together/#webpage",
       "name": "Watch Together — Kinora",
-      "description": "Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.",
+      "description": "Watch a local video in sync with friends using Kinora. The v0.2 (beta) update adds voice chat, webcams and per-viewer movie quality.",
       "url": "https://sudiptacmd.github.io/kinora/watch-together/",
       "isPartOf": {
         "@id": "https://sudiptacmd.github.io/kinora/#website"
@@ -93,6 +93,46 @@
         },
         {
           "@type": "Question",
+          "name": "Can we talk while watching?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. In v0.2 (beta), you can turn on your mic and talk in the room while the movie plays. The camera is optional."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it work if my friend has slow internet?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "In v0.2 (beta), your friend can choose a lower movie quality, such as 360p, or leave it on Auto. Playback still depends on the host’s upload speed and your friend’s download speed."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How many people can join?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A v0.2 (beta) room supports 2–8 people, including the host."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I turn off cameras for everyone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "In v0.2 (beta), the host can turn off cameras for all guests in Room settings. The host controls their own camera separately."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is my camera/mic on by default?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Both start off when you join or host a room. Kinora starts capturing from each device only when you turn it on."
+          }
+        },
+        {
+          "@type": "Question",
           "name": "Can I join from a browser or phone?",
           "acceptedAnswer": {
             "@type": "Answer",
@@ -104,7 +144,7 @@
     {
       "@type": "HowTo",
       "name": "Start a Watch Together room",
-      "description": "Watch a local video with a friend using Kinora on both computers.",
+      "description": "Watch a local video with friends in Kinora and optionally turn on voice chat and the camera in v0.2 (beta).",
       "step": [
         {
           "@type": "HowToStep",
@@ -124,15 +164,29 @@
           "@type": "HowToStep",
           "position": 3,
           "name": "Send the invite",
-          "text": "Copy the room invite and send it to your friend. In their copy of Kinora, they select Join a room on Home and paste the invite.",
+          "text": "Send the room invite to your guests. Each guest selects Join a room on Kinora’s Home screen and pastes the invite.",
           "url": "https://sudiptacmd.github.io/kinora/watch-together/#send-invite"
         },
         {
           "@type": "HowToStep",
           "position": 4,
-          "name": "Approve your guest",
-          "text": "Approve the join request in the Watch Together panel. Start playback when you’re ready.",
+          "name": "Approve your guests",
+          "text": "Approve each join request in the Watch Together panel. Start playback when you’re ready.",
           "url": "https://sudiptacmd.github.io/kinora/watch-together/#approve-guest"
+        },
+        {
+          "@type": "HowToStep",
+          "position": 5,
+          "name": "Turn on your microphone",
+          "text": "In v0.2 (beta), select the mic button in the player controls when you want to talk. Use the mic menu to choose open mic, voice activation or push-to-talk.",
+          "url": "https://sudiptacmd.github.io/kinora/watch-together/#turn-on-mic"
+        },
+        {
+          "@type": "HowToStep",
+          "position": 6,
+          "name": "Turn on your camera",
+          "text": "In v0.2 (beta), select the camera button in the player controls when you want others to see you. Select it again to turn your camera off.",
+          "url": "https://sudiptacmd.github.io/kinora/watch-together/#turn-on-camera"
         }
       ]
     }
@@ -169,43 +223,71 @@
 <main id="main" tabindex="-1">
 <div class="wrap">
   <div class="page-intro"><h1>Watch Together</h1>
-<p class="lede">Watch a local video with a friend in Kinora. Invite them into a room, approve their request and control the playback from your computer.</p></div>
-  <div class="together-overview split">
-    <div><h2>Watch from the host’s file</h2><p>Kinora sends the video in byte ranges as the guest watches. If the guest has the same file, Kinora can sync the two local copies. Chat and reactions are available in the room panel.</p></div>
-    <picture class="shot">
-  <source type="image/webp" srcset="../assets/img/shots/together-800.webp 800w, ../assets/img/shots/together-1600.webp 1600w" sizes="(min-width: 1280px) 690px, (min-width: 800px) 56vw, calc(100vw - 40px)">
-  <img src="../assets/img/shots/together-800.webp" width="800" height="500" alt="Watch Together panel beside a playing video, showing room members and chat" loading="lazy" decoding="async">
-</picture>
-  </div>
+<p class="lede">Watch a local video in sync with friends. The upcoming v0.2 (beta) update adds voice chat, webcams and movie quality each guest can choose.</p></div>
   <div class="guide-layout has-index">
     <nav class="section-index" aria-label="On this page"><p>On this page</p>
       <ul>
+  <li><a href="#watch">Watch from the host’s file</a></li>
+  <li><a href="#talk">Talk and see each other</a></li>
+  <li><a href="#quality">Quality on slower connections</a></li>
+  <li><a href="#privacy">You stay in control</a></li>
   <li><a href="#howto">Start a room</a></li>
-  <li><a href="#privacy">Connection and privacy</a></li>
   <li><a href="#questions">Common questions</a></li>
 </ul>
     </nav>
     <div class="prose">
+      <section id="watch">
+        <h2>Watch from the host’s file</h2>
+        <p>Open a video and invite your friends. Kinora streams the movie from your computer and keeps everyone in sync when you pause or seek. Guests who already have the file can watch from their own copies. The room panel has text chat and reactions.</p>
+        <p>In v0.2 (beta), a room supports 2–8 people, including the host.</p>
+      </section>
+      <section id="talk">
+        <h2>Talk and see each other</h2>
+        <p>Turn your mic and camera on or off from the player controls in v0.2 (beta). Choose open mic, voice activation or push-to-talk. Echo cancellation and noise suppression help keep voices clear while the movie plays.</p>
+        <p>Drag and resize floating camera tiles anywhere in the app, including in fullscreen. You can adjust each person’s voice volume or hide their camera in your own view.</p>
+        <p>Choose your microphone and speaker for the whole app in Settings → Audio, or switch devices from the mic menu during a call.</p>
+        <picture class="shot">
+          <source type="image/webp" srcset="../assets/img/shots/together-call-800.webp 800w, ../assets/img/shots/together-call-1600.webp 1600w" sizes="(min-width: 73rem) 49rem, (min-width: 60rem) calc(86vw - 12rem), (min-width: 54rem) 49rem, (min-width: 32rem) 92vw, calc(100vw - 40px)">
+          <img src="../assets/img/shots/together-call-800.webp" width="800" height="500" alt="Host view with floating webcam tiles over the movie and the room’s participant list beside it" loading="lazy" decoding="async">
+        </picture>
+      </section>
+      <section id="quality">
+        <h2>Quality on slower connections</h2>
+        <p>In v0.2 (beta), each guest can choose a lower movie quality from the player’s quality menu. Auto adjusts to the guest’s connection by default. Guests can also choose Original or an available resolution from 1080p, 720p, 480p and 360p. The host can set a maximum movie quality for guests.</p>
+        <p>The lower tiers use 900 kbps for 480p video and 450 kbps for 360p video, plus 96 kbps for movie audio in either tier. The host shares a live stream among viewers on the same tier. Playback depends on the host’s upload speed and each guest’s download speed.</p>
+        <picture class="shot">
+          <source type="image/webp" srcset="../assets/img/shots/together-quality-800.webp 800w, ../assets/img/shots/together-quality-1600.webp 1600w" sizes="(min-width: 73rem) 49rem, (min-width: 60rem) calc(86vw - 12rem), (min-width: 54rem) 49rem, (min-width: 32rem) 92vw, calc(100vw - 40px)">
+          <img src="../assets/img/shots/together-quality-800.webp" width="800" height="500" alt="Guest’s movie quality menu with Auto, Original and resolution options" loading="lazy" decoding="async">
+        </picture>
+      </section>
+      <section id="privacy">
+        <h2>You stay in control</h2>
+        <p>The host approves each guest and shares only the file opened for the room. In v0.2 (beta), the host can also lock the room to new guests, disable guest microphones or cameras, and remove people from the room.</p>
+        <p>Your mic and camera start off. Kinora captures from each device only when you turn it on. Incoming camera streams are decoded in the <a href="../security/">decoder sandbox</a>.</p>
+        <p>Guests connect to the host over end-to-end encrypted peer-to-peer connections using iroh. The host relays voice and camera streams between guests. If a direct connection is unavailable, a network relay can carry the encrypted traffic without seeing its contents.</p>
+      </section>
       <section id="howto">
         <h2>Start a room</h2>
-        <p>Install <a href="../download/">Kinora</a> on both computers before opening the video.</p>
+        <p>Everyone needs the <a href="../download/">Kinora desktop app</a>. The last two steps are optional and require v0.2 (beta).</p>
         <ol class="steps">
 <li id="open-video"><h3>Open the video</h3><p>Open a local video in Kinora on your desktop computer.</p></li>
 <li id="create-room"><h3>Start a room</h3><p>Select the people icon in the player and start a Watch Together room.</p></li>
-<li id="send-invite"><h3>Send the invite</h3><p>Copy the room invite and send it to your friend. In their copy of Kinora, they select Join a room on Home and paste the invite.</p></li>
-<li id="approve-guest"><h3>Approve your guest</h3><p>Approve the join request in the Watch Together panel. Start playback when you’re ready.</p></li>
+<li id="send-invite"><h3>Send the invite</h3><p>Send the room invite to your guests. Each guest selects Join a room on Kinora’s Home screen and pastes the invite.</p></li>
+<li id="approve-guest"><h3>Approve your guests</h3><p>Approve each join request in the Watch Together panel. Start playback when you’re ready.</p></li>
+<li id="turn-on-mic"><h3>Turn on your microphone</h3><p>In v0.2 (beta), select the mic button in the player controls when you want to talk. Use the mic menu to choose open mic, voice activation or push-to-talk.</p></li>
+<li id="turn-on-camera"><h3>Turn on your camera</h3><p>In v0.2 (beta), select the camera button in the player controls when you want others to see you. Select it again to turn your camera off.</p></li>
 </ol>
-      </section>
-      <section id="privacy">
-        <h2>Connection and privacy</h2>
-        <p>Watch Together uses iroh for end-to-end encrypted connections. Kinora shares only the open file and the host approves each guest. Discovery and relay servers can connect peers without seeing the contents of the stream.</p>
-        <p>A relay can carry the encrypted traffic when a direct connection is unavailable. Your upload speed still limits how quickly a guest can receive the video.</p>
       </section>
       <section id="questions">
         <h2>Common questions</h2>
         <div class="question-list">
 <div class="question" id="guest-file"><h3>Does my friend need the file?</h3><p>Kinora streams the parts your friend watches. If they already have the same file, Kinora can sync playback using both local copies.</p></div>
 <div class="question" id="control-playback"><h3>Who controls playback?</h3><p>The host controls playback. Guest players follow the host’s pauses and seeks and adjust automatically if they drift.</p></div>
+<div class="question" id="talk-while-watching"><h3>Can we talk while watching?</h3><p>Yes. In v0.2 (beta), you can turn on your mic and talk in the room while the movie plays. The camera is optional.</p></div>
+<div class="question" id="slow-internet"><h3>Does it work if my friend has slow internet?</h3><p>In v0.2 (beta), your friend can choose a lower movie quality, such as 360p, or leave it on Auto. Playback still depends on the host’s upload speed and your friend’s download speed.</p></div>
+<div class="question" id="room-size"><h3>How many people can join?</h3><p>A v0.2 (beta) room supports 2–8 people, including the host.</p></div>
+<div class="question" id="turn-off-cameras"><h3>Can I turn off cameras for everyone?</h3><p>In v0.2 (beta), the host can turn off cameras for all guests in Room settings. The host controls their own camera separately.</p></div>
+<div class="question" id="mic-camera-defaults"><h3>Is my camera/mic on by default?</h3><p>No. Both start off when you join or host a room. Kinora starts capturing from each device only when you turn it on.</p></div>
 <div class="question" id="can-i-use-a-browser"><h3>Can I join from a browser or phone?</h3><p>Guests use Kinora on Windows, macOS or Linux. Browser playback and mobile apps are planned.</p></div>
 </div>
       </section>

@@ -22,8 +22,14 @@ straight to [GitHub Releases][releases]. The first public release, `v0.1.0-beta`
   resume per file, jump to chapters, step through frames, set an A–B loop, and save screenshots.
   Decoding runs in a sandboxed process with software decoding; hardware decoding (D3D11VA, VideoToolbox, VAAPI) is available when the sandbox is turned off.
 - **Sandboxed decoder** — A separate worker handles media demuxing and decoding.
-- **Watch Together** — Send an invite and approve your guest. Stream your file over an encrypted
-  peer-to-peer connection, watch in sync and chat.
+- **Watch Together** — Invite friends to watch a local video in sync over encrypted
+  peer-to-peer connections, with in-room text chat.
+- **Watch Together in v0.2 (beta)**
+  - Voice chat and floating webcam tiles for 2–8 people, with push-to-talk and per-person volume
+    and camera visibility.
+  - Guests can choose their own movie quality. The host can cap quality, lock the room, disable
+    guest mics or cameras, and remove guests.
+  - Choose a microphone and speaker app-wide. Incoming camera streams are decoded in the sandbox.
 - **Subtitles** — Play embedded or sidecar subtitles, including styled ASS/SSA. Search
   OpenSubtitles or SubDL online using your own API key.
 - **Photo viewer** — Browse a folder, zoom, rotate, start a slideshow and inspect EXIF metadata.
