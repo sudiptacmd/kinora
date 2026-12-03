@@ -124,26 +124,24 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 - Pattern: write a brief file (`docs/INTEGRATION.md`, `docs/design/ROUNDn.md`), launch in background, review results.
 - Codex's sandbox can't launch headless Edge; run `build.py --render` from Claude's shell instead.
 
-## 6. Next steps (priority order) — v0.2.0-beta in progress (2026-12-04)
-**State:** v0.1.0-beta released. Watch Together v2 waves W0–W6e are merged on `main` (CI green): voice
-(`kinora-voice`), cameras (`kinora-capture`, `kinora-media::rt`, sandboxed decode `--decoderd-rt`), protocol 2 + relay
-+ lock/policy/kick (`kinora-together::rt`), per-viewer quality ladder (`transcode.rs`, `rt/movie/*`, guest ABR, app
-`engine/switch.rs`), floating tiles/roster/room settings/device pickers (`apps/kinora`), e2e tests + CI job
-`together-e2e`. Briefs and history: `docs/TOGETHER_V2_WAVES.md`; design: `docs/TOGETHER_V2.md`.
-1. **W6f (running in Codex, worktree `.claude/worktrees/tv2-budget`, branch `tv2-budget`, brief `W6F_BRIEF.md` there):**
-   per-guest bandwidth budget — voice first, then movie tier, cameras step down/pause — to remove 1–3 s stalls on
-   1 Mbit/s links when the host camera is on. Codex can't bind sockets: run `cargo test -p kinora-together --features
-   ffmpeg-tests --lib smooth -- --test-threads=1` (KINORA_TRANSCODE_NO_HW=1) yourself, then the real runs:
-   `scripts/tv2-throttled-run.sh` + `scripts/tv2-stall-report.sh` (needs user namespaces + display).
-2. **Website v0.2 copy is ready on branch `tv2-docs`** (worktree `.claude/worktrees/tv2-docs`), with placeholder images
-   `website/assets/img/shots/together-{call,quality}-{800,1600}.webp`: capture real two-instance screenshots (Sintel
-   trailer in `target/openmedia/`, fake cam/mic, temp XDG dirs; see `target/openmedia/shots.sh` pattern and W6's
-   `target/run2.sh`), convert to WebP, merge `tv2-docs`, push (Pages deploys).
-3. Update README poster/screens if desired, CHANGELOG [Unreleased] is filled; then Actions → Cut release `0.2.0-beta`.
-4. Known gaps: exe +3.15 MiB vs v0.1 (budget 2.5); host CPU with 7 guests high (docs/PERF.md); real-camera and
-   real-mic/AEC not tested on hardware; Windows/macOS untested on real machines; 24 MP JPEG 80 ms target missed.
+## 6. Next steps (priority order) — after v0.2.0-beta (2026-12-04)
+**State:** v0.2.0-beta cut from main (CI green incl. `together-e2e`). Watch Together v2 complete: voice, webcams,
+floating tiles, roster, host lock/policy/kick, per-viewer quality ladder with seamless switching, slow-link start,
+per-guest bandwidth budget (voice → movie → cameras), device pickers, sandboxed remote camera decode. Website v0.2
+copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.md`; design: `docs/TOGETHER_V2.md`.
+1. Real-hardware verification: real webcams (nokhwa) and real mic/speaker echo cancellation on Windows, macOS and
+   Linux; installers on real machines; Mini frameless window behaviour.
+2. Slow-link real-world tuning: automated `smooth` tests pass (7/7); real `tc` runs varied before W6f — re-run
+   `scripts/tv2-throttled-run.sh` scenarios 5× each with the final build and record in docs/PERF.md.
+3. Perf: exe +3.15 MiB vs v0.1 (budget 2.5); host CPU with many guests (docs/PERF.md); camera scaler (pure Rust).
+4. Clean up merged agent worktrees in `.claude/worktrees/` (each has its own multi-GB `target/`).
+5. Older gaps: 24 MP JPEG 80 ms target; photo switch blank frame; macOS HTTP stall test ignored.
 
 ## 7. Session log
+- 2026-12-03/04 — v0.2 Watch Together v2 built in waves (W0 contract, W1 protocol Codex, W2 voice, W3 video, W3b
+  sandbox decode, W4 UI, W5 quality ladder Codex + HW-fallback fix, W6–W6f integration/slow-link/bandwidth budget,
+  partly Codex); VAAPI-without-libva crash fixed; flaky macOS timing tests fixed; Y4M fake camera for demos; v0.2
+  website copy + real screenshots; v0.2.0-beta cut.
 - 2026-12-03 (Claude Opus as manager; Sonnet/Haiku agents + Codex gpt-6.2-sol) — CI fixed and sped up; website v1
   (responsive, OS-aware download, SEO) then rebuilt minimal by Codex with real screenshots; finished the other chats'
   leftovers (Mini frameless, JPEG tests, Linux RAM 82→60 MB); accent colour + font choice; editable keybinds; UI/UX
