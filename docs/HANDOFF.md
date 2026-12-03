@@ -126,7 +126,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
 
 ## 6. Next steps (priority order)
 1. **v0.2.0-beta — Watch Together v2** (voice, webcams, floating tiles, room lock, cam/mic policy, per-viewer quality
-   ladder, mic/output device selection). Design approved: `docs/TOGETHER_V2.md` on branch `together-v2` (owner approved
+   ladder, mic/output device selection). Design approved: `docs/TOGETHER_V2.md` (owner approved
    all defaults; quality ladder + device selection are MUSTs). Implement in the waves listed there.
 2. Verify on real Windows/macOS machines: installers, sandbox policies, Mini frameless window (resize/drag/buttons).
 3. Perf gaps vs PRD: cold start ~170 ms (target 150); 24 MP JPEG fit ~123 ms (target 80; needs a new decode
@@ -142,6 +142,7 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   pass (`docs/UX_AUDIT.md`); button/menu text alignment fix; white-poster fix; installers for all OS/arch (5 build-only
   iterations: WiX 5, iconv, FFmpeg prefix, ProgId icon, duplicate verbs); poster + concise README; repo hardening;
   Watch Together v2 designed and approved; v0.1.0-beta cut.
+- 2026-12-03 — Watch Together v2 (v0.2 beta) design + implementation plan written: `docs/TOGETHER_V2.md` (branch `together-v2`, design only, no feature code).
 - 2026-12-03 — Website + Pages CI/CD, community files, secrets audit of full history (clean), repo made public.
 - 2026-12-02/03 — Release push orchestrated by Claude Opus with Sonnet agents + Codex: waves 1–2, photos,
   sandbox, Together UI, perf, packaging/docs merged (see §2b). Main green on Linux.
