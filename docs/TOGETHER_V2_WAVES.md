@@ -69,3 +69,28 @@ microphone pickers with level meter and "Test mic" (§8.3) against the fake engi
 (D12). Acceptance: screenshots of every new state (use debug env actions like the existing `KINORA_DEBUG_ACTIONS`;
 add `KINORA_FAKE_ROOM=<n>` to spawn n fake participants), keyboard-only operation, unit tests for tile layout math
 (snap, clamp, arrange for 2–8 tiles, resize hit-testing), drag frame time measured.
+
+## W5 — per-viewer movie quality ladder (`tv2-transcode`) — MUST for 0.2.0-beta
+Design: §8.1 (TL shared live transcode) as revised by §8.2 (owner: "the viewer may have a slower internet … enjoy in
+lower quality"). W1 is merged: the protocol already carries each viewer's quality choice and the host cap, and the host
+has guest goodput from the appended link report. Build:
+- `crates/kinora-media/src/transcode.rs`: one live transcode session per tier in use (shared by all viewers on that
+  tier; at most 2 concurrent tiers, extra requests snap to the nearest active tier), following host playback (restart
+  with a new epoch on host seek / track change), HW encoders probed at runtime with a 1-frame trial (`h264_vaapi`,
+  `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf`, `h264_videotoolbox`), **software fallback libvpx VP9 realtime**
+  (`-deadline realtime -cpu-used 8 -row-mt 1`) for 360p/480p always and 720p only if a 3 s trial runs ≥ 1.3x realtime,
+  2 s GOP, Opus 128 kbps audio, fMP4 or MPEG-TS chunks; HDR tone-mapped; subtitles stay as text events.
+- Live-reader mode in `crates/kinora-media/src/remote/reader.rs` so a guest opens the tier stream as a non-seekable
+  live source inside the decoder sandbox.
+- `crates/kinora-together/src/rt/movie.rs`: serve tier chunks over the movie QoS class; viewers on **Original** keep
+  today's range streaming with full local seek/tracks.
+- Guest ABR (**Auto**, the default): start at the highest tier whose bitrate < 70 % of measured goodput; step down after
+  2 s of buffer < 3 s; step up after 20 s healthy, one tier at a time, never above the host cap; Original when goodput
+  comfortably exceeds the file bitrate. Switches happen at the next keyframe with no visible stall (keep playing the old
+  buffer until the new tier's first segment arrives; sync anchor unchanged).
+- Expose state for the UI (current tier, Auto vs manual, reason strings like "Lower quality to keep playing smoothly",
+  greyed tiers with reasons). The UI chip itself belongs to W4; provide the data/messages it needs.
+Acceptance: ABR state-machine unit tests with synthetic throughput traces; encoder probe tests (skip gracefully when no
+HW); a loopback test on a `SimLink`/token-bucket throttled link (~1 Mbps) proving playback continues at 360p/480p with no
+stall > 500 ms after the first switch; session restart on host seek; revert to Original with a toast on encoder error;
+CPU measured for 2 concurrent tiers (HW and SW) vs §10.
