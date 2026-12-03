@@ -16,9 +16,10 @@ const MIN_SPAN: Duration = Duration::from_millis(700);
 /// With at least this much of a transcoded tier buffered the host is pacing its own sends (it
 /// holds fragments back until they are due), so the arrival rate says nothing about the link.
 pub const HOST_PACED_BUFFER: Duration = Duration::from_secs(5);
-/// The original file's "buffer" is only its read-ahead cache (about three seconds at the most),
-/// so the arrival rate means something only once even that has run low.
-pub const ORIGINAL_PACED_BUFFER: Duration = Duration::from_secs(2);
+/// The original file's "buffer" is only its read-ahead cache, which jitters between nearly empty and
+/// full as blocks complete: it says nothing about the link, so it never counts as starving. What
+/// does is demand the link is not answering (`demand_unmet`).
+pub const ORIGINAL_PACED_BUFFER: Duration = Duration::ZERO;
 
 /// Sliding-window arrival rate and the goodput the ladder should plan with.
 #[derive(Debug, Default)]
@@ -88,7 +89,7 @@ impl LinkEstimator {
         measured_bps: u64,
         buffer: Option<Duration>,
         host_paced_above: Duration,
-        slow_arrival_bps: u64,
+        demand_unmet: bool,
     ) -> u64 {
         let active_bps = self
             .active
@@ -99,9 +100,8 @@ impl LinkEstimator {
             (measured, 0) => measured,
             (measured, active) => measured.min(active),
         };
-        let starving = buffer.is_none_or(|buffer| buffer < host_paced_above)
-            // An arrival rate under what playback itself needs is a slow link at any buffer.
-            || self.arrival_bps().is_some_and(|arrival| arrival < slow_arrival_bps);
+        // Requests outstanding that the link is not answering are as good as an empty buffer.
+        let starving = demand_unmet || buffer.is_some_and(|buffer| buffer < host_paced_above);
         match self.arrival_bps() {
             Some(arrival) if starving && measured_bps > 0 => measured_bps.min(arrival.max(1)),
             Some(arrival) if starving => arrival,
@@ -139,26 +139,14 @@ mod tests {
         let slow = link.arrival_bps().unwrap();
         assert!(slow < 1_200_000, "{slow}");
         let now = start + Duration::from_secs(6);
+        let full = Some(Duration::from_secs(9));
+        let low = Some(Duration::from_secs(2));
         // A well-fed player keeps the measured number: the host is pacing itself.
         assert_eq!(
-            link.goodput(
-                now,
-                8_000_000,
-                Some(Duration::from_secs(9)),
-                HOST_PACED_BUFFER,
-                0
-            ),
+            link.goodput(now, 8_000_000, full, HOST_PACED_BUFFER, false),
             8_000_000
         );
-        assert!(
-            link.goodput(
-                now,
-                8_000_000,
-                Some(Duration::from_secs(2)),
-                HOST_PACED_BUFFER,
-                0
-            ) < 1_200_000
-        );
+        assert!(link.goodput(now, 8_000_000, low, HOST_PACED_BUFFER, false) < 1_200_000);
     }
 
     #[test]
@@ -168,67 +156,34 @@ mod tests {
         link.observe(start, 1_000, 900_000);
         link.observe(start + Duration::from_secs(1), 2_000, 0);
         let full = Some(Duration::from_secs(12));
+        let soon = start + Duration::from_secs(3);
         assert_eq!(
-            link.goodput(
-                start + Duration::from_secs(3),
-                8_000_000,
-                full,
-                HOST_PACED_BUFFER,
-                0
-            ),
+            link.goodput(soon, 8_000_000, full, HOST_PACED_BUFFER, false),
             900_000
         );
         // Not for ever: a link that recovered is believed once the news is old.
+        let later = start + Duration::from_secs(9);
         assert_eq!(
-            link.goodput(
-                start + Duration::from_secs(9),
-                8_000_000,
-                full,
-                HOST_PACED_BUFFER,
-                0
-            ),
+            link.goodput(later, 8_000_000, full, HOST_PACED_BUFFER, false),
             8_000_000
         );
     }
 
     #[test]
-    fn the_original_trusts_the_arrival_rate_only_when_its_cache_runs_low() {
+    fn the_original_trusts_the_arrival_rate_only_when_demand_goes_unmet() {
         let start = Instant::now();
         let mut link = LinkEstimator::default();
         for step in 0..20u64 {
             link.observe(start + Duration::from_millis(step * 100), step * 60_000, 0);
         }
         let now = start + Duration::from_secs(2);
-        // A full read-ahead cache at playback speed is not a slow link.
-        assert_eq!(
-            link.goodput(
-                now,
-                9_000_000,
-                Some(Duration::from_secs(3)),
-                ORIGINAL_PACED_BUFFER,
-                0
-            ),
-            9_000_000
-        );
-        assert!(
-            link.goodput(
-                now,
-                9_000_000,
-                Some(Duration::from_secs(1)),
-                ORIGINAL_PACED_BUFFER,
-                0
-            ) < 5_000_000
-        );
-        // 60 KB per 100 ms is 4.8 Mbit/s: far under a file that needs 12 Mbit/s, buffer or not.
-        assert!(
-            link.goodput(
-                now,
-                9_000_000,
-                Some(Duration::from_secs(3)),
-                ORIGINAL_PACED_BUFFER,
-                6_000_000
-            ) < 5_000_000
-        );
+        let goodput =
+            |buffer, unmet| link.goodput(now, 9_000_000, buffer, ORIGINAL_PACED_BUFFER, unmet);
+        // A read-ahead cache that is nearly empty is normal, and an unknown one is no emergency.
+        assert_eq!(goodput(Some(Duration::from_millis(100)), false), 9_000_000);
+        assert_eq!(goodput(None, false), 9_000_000);
+        // Requests the link is not answering: believe what arrives.
+        assert!(goodput(None, true) < 5_000_000);
     }
 
     #[test]
@@ -236,10 +191,11 @@ mod tests {
         let mut link = LinkEstimator::default();
         let now = Instant::now();
         link.observe(now, 10, 0);
+        let low = Some(Duration::ZERO);
         assert_eq!(
-            link.goodput(now, 3_000_000, Some(Duration::ZERO), HOST_PACED_BUFFER, 0),
+            link.goodput(now, 3_000_000, low, HOST_PACED_BUFFER, false),
             3_000_000
         );
-        assert_eq!(link.goodput(now, 0, None, HOST_PACED_BUFFER, 0), 0);
+        assert_eq!(link.goodput(now, 0, None, HOST_PACED_BUFFER, false), 0);
     }
 }

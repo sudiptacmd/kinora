@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -28,6 +28,9 @@ const MAX_READERS: usize = 2;
 /// Fragments requested ahead of the decoder. The host holds each one back until the shared
 /// playhead is within its prefetch lead, so this bounds the receive buffer at about eight seconds.
 const READ_AHEAD: usize = 3;
+/// Fragment requests outstanding at once: the next is asked for before the last has arrived, so a
+/// slow link is not left idle for a round trip between fragments.
+const PIPELINE: usize = 2;
 const READ_POLL: Duration = Duration::from_millis(25);
 /// A joining guest on a slow link waits this long for the host's catalog (the host may still be
 /// probing its encoders) before assuming there is no ladder.
@@ -101,6 +104,8 @@ struct GuestInner {
     stats: Arc<RemoteStats>,
     source_bps: u64,
     size: u64,
+    /// How long the first fragment of a replacement took last time (seconds, smoothed).
+    prepare: Mutex<f64>,
     streams: Mutex<HashMap<u64, mpsc::Sender<Chunk>>>,
     token: AtomicU64,
     playback: Mutex<Playback>,
@@ -115,6 +120,17 @@ impl fmt::Debug for GuestMovie {
         f.debug_struct("GuestMovie")
             .field("catalog", &*self.0.catalog.borrow())
             .finish_non_exhaustive()
+    }
+}
+
+impl GuestInner {
+    fn prepare_secs(&self) -> f64 {
+        *self.prepare.lock().expect("prepare time")
+    }
+
+    fn note_prepare(&self, took: Duration) {
+        let mut seconds = self.prepare.lock().expect("prepare time");
+        *seconds = *seconds * 0.5 + took.as_secs_f64().clamp(0.5, 12.0) * 0.5;
     }
 }
 
@@ -134,6 +150,7 @@ impl GuestMovie {
             stats,
             source_bps,
             size,
+            prepare: Mutex::new(3.0),
             catalog: watch::channel(None).0,
             subtitles: broadcast::channel(64).0,
             streams: Mutex::default(),
@@ -252,11 +269,20 @@ impl GuestMovie {
         // wait. Otherwise leave just enough to transfer and pre-roll.
         let lead_us = match (sample, current) {
             (Some((_, buffer)), Some(current)) if target < current => {
-                // With little buffered the new tier takes a few seconds on a failing link (the
-                // host starts its encoder, a fragment crosses the link). A boundary that has
-                // passed by then leaves the player behind, catching up one stutter per
-                // fragment: better to aim past it and hold one clean picture.
-                (buffer.as_micros() as Micros - 3_000_000).clamp(7_000_000, 8_000_000)
+                // The replacement takes as long as the last ones did (the host starts its
+                // encoder, a fragment crosses the link). A boundary that has passed by the time
+                // it lands leaves the player behind, catching up one stutter per fragment, so
+                // aim just past it. With buffer to spare, use it: the replacement then lands
+                // with several fragments in hand.
+                let need = (self.0.prepare_secs() * 1.1 + 0.5) * 1e6;
+                // (The original's read-ahead is a few seconds at most and its estimate is
+                // rough: no spare to count on.)
+                let spare = if current == Tier::Original {
+                    0.0
+                } else {
+                    buffer.as_micros() as f64 - 3_000_000.0
+                };
+                (if spare >= need { spare.min(8e6) } else { need }) as Micros
             }
             _ => 1_500_000,
         };
@@ -308,9 +334,13 @@ impl GuestMovie {
             request: Some(request),
         };
         let movie = self.clone();
+        let started = std::time::Instant::now();
         let pending =
             runtime::run(async move { movie.prepare_inner(request, urgent).await }).await?;
         preparation.request = None;
+        if request.tier.is_transcoded() {
+            self.0.note_prepare(started.elapsed());
+        }
         Ok(pending)
     }
 
@@ -329,7 +359,8 @@ impl GuestMovie {
                 request,
             });
         }
-        let (chunks, mut data) = mpsc::channel(1);
+        // Pipelined fragments can arrive together.
+        let (chunks, mut data) = mpsc::channel(PIPELINE + 2);
         {
             let mut streams = self.0.streams.lock().expect("movie streams");
             if streams.len() >= MAX_READERS || streams.contains_key(&request.token) {
@@ -386,38 +417,88 @@ impl GuestMovie {
         let stats = self.0.stats.clone();
         let task = tokio::spawn(async move {
             let _registration = guard;
-            while let Some(reply) = read.recv().await {
-                let result = async {
+            let mut replies: VecDeque<blocking::SyncSender<FragmentReply>> = VecDeque::new();
+            let mut early: BTreeMap<u64, Chunk> = BTreeMap::new();
+            let mut next_seq = 1u64;
+            // How the stream ended, for every reader still waiting.
+            let mut outcome: Option<Result<()>> = None;
+            while outcome.is_none() {
+                // Keep the pipeline full: ask for the next fragment before the last has come.
+                while replies.len() < PIPELINE {
+                    let reply = if replies.is_empty() {
+                        read.recv().await
+                    } else {
+                        read.try_recv().ok()
+                    };
+                    let Some(reply) = reply else { break };
                     let playback = stats.playback_buffer.load(Ordering::Relaxed);
                     let urgent =
                         playback == 0 || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
                     let next = Message::MovieNext(urgent);
-                    tokio::select! {
+                    let sent = tokio::select! {
                         biased;
-                        status = end.as_mut() => return match status? {
-                            MovieEnd::Eof => Ok(None),
-                            end => Err(Error::Movie(end)),
-                        },
-                        sent = write_control(Dialect::V2, &mut send, &next) => sent?,
+                        status = end.as_mut() => Some(match status {
+                            Ok(MovieEnd::Eof) => Ok(()),
+                            Ok(end) => Err(Error::Movie(end)),
+                            Err(error) => Err(error),
+                        }),
+                        sent = write_control(Dialect::V2, &mut send, &next) => sent.err().map(Err),
+                    };
+                    replies.push_back(reply);
+                    if let Some(ended) = sent {
+                        outcome = Some(ended);
+                        break;
                     }
-                    let chunk = next_chunk(end.as_mut(), &mut data).await?;
-                    if chunk.as_ref().is_some_and(|chunk| !chunk.init.is_empty()) {
-                        return Err(ProtocolError::Invalid("duplicate movie initialization").into());
+                }
+                if outcome.is_some() || replies.is_empty() {
+                    break;
+                }
+                let chunk = async {
+                    loop {
+                        if let Some(chunk) = early.remove(&next_seq) {
+                            return Ok(Some(chunk));
+                        }
+                        match next_chunk(end.as_mut(), &mut data).await? {
+                            Some(chunk) if chunk.seq == next_seq => return Ok(Some(chunk)),
+                            Some(chunk) if early.len() < PIPELINE + 2 => {
+                                early.insert(chunk.seq, chunk);
+                            }
+                            Some(_) => {
+                                return Err(ProtocolError::Invalid("movie fragment order").into());
+                            }
+                            None => return Ok(None),
+                        }
                     }
-                    if chunk.is_some() {
+                }
+                .await;
+                match chunk {
+                    Ok(Some(chunk)) if !chunk.init.is_empty() => {
+                        outcome = Some(Err(ProtocolError::Invalid(
+                            "duplicate movie initialization",
+                        )
+                        .into()));
+                    }
+                    Ok(Some(chunk)) => {
+                        next_seq += 1;
                         received
                             .0
                             .received
                             .fetch_add(MOVIE_GOP_US, Ordering::Relaxed);
+                        if let Some(reply) = replies.pop_front() {
+                            let _ = reply.send(Ok(Some(chunk)));
+                        }
                     }
-                    Ok(chunk)
+                    Ok(None) => outcome = Some(Ok(())),
+                    Err(error) => outcome = Some(Err(error)),
                 }
-                .await;
-                let ended = !matches!(result, Ok(Some(_)));
-                let _ = reply.send(result.map_err(io::Error::other));
-                if ended {
-                    break;
-                }
+            }
+            // The stream is over: every reader still waiting is told how.
+            let message = outcome.and_then(Result::err).map(|error| error.to_string());
+            for reply in replies {
+                let _ = reply.send(match &message {
+                    Some(message) => Err(io::Error::other(message.clone())),
+                    None => Ok(None),
+                });
             }
             let _ = send.finish();
         });
@@ -637,6 +718,8 @@ impl Drop for Registration {
 struct Chunk {
     init: Bytes,
     fragment: Bytes,
+    /// Place in the stream: 0 is the opening fragment.
+    seq: u64,
 }
 
 type FragmentReply = io::Result<Option<Chunk>>;
@@ -787,7 +870,8 @@ pub(crate) async fn read_movie_chunk(movie: &GuestMovie, stream: &mut RecvStream
     within(RANGE_TIMEOUT, "movie fragment", async {
         let mut header = [0; 16];
         AsyncReadExt::read_exact(stream, &mut header).await?;
-        let token = u64::from_be_bytes(header[..8].try_into().expect("movie token"));
+        let raw = u64::from_be_bytes(header[..8].try_into().expect("movie token"));
+        let (token, seq) = (raw & ((1 << super::SEQ_SHIFT) - 1), raw >> super::SEQ_SHIFT);
         let init =
             u32::from_be_bytes(header[8..12].try_into().expect("initialization size")) as usize;
         let size = u32::from_be_bytes(header[12..].try_into().expect("movie size")) as usize;
@@ -814,6 +898,7 @@ pub(crate) async fn read_movie_chunk(movie: &GuestMovie, stream: &mut RecvStream
         let chunk = Chunk {
             init: bytes.slice(..init),
             fragment: bytes.slice(init..),
+            seq,
         };
         destination.try_send(chunk).map_err(queue_error)?;
         Ok(())

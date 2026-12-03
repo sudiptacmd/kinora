@@ -5,6 +5,7 @@ pub mod movie;
 pub(crate) mod qos;
 mod room;
 pub(crate) use media::{IoSide, PeerLink, run_media};
+pub use media::{VoiceArrivals, voice_arrivals};
 pub(crate) use room::GuestRoom;
 pub use room::{Room, RoomSnapshot};
 

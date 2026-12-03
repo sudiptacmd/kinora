@@ -6,23 +6,30 @@
 //! playout model stands in for the player: it plays the received timeline in real time, stalls
 //! when the playhead catches up with what has arrived, and switches tiers at the boundary the
 //! ladder asked for, exactly as the engine does. The decisions are the app's own: the same
-//! `GuestMovie::plan_start`, `LinkEstimator` and `update_with_goodput` it calls every tick.
+//! `GuestMovie::plan_start`, `Ladder` and `update_with_goodput` it calls every tick.
+//!
+//! The playhead free-runs, as the engine's clock does: when data is missing the picture freezes
+//! (a stall) but time moves on, so a source that lands late has to catch up. The original file is
+//! played through a real `RemoteFile`, read at the pace of the playhead.
 //!
 //! Run with `KINORA_TRANSCODE_NO_HW=1 cargo test -p kinora-together --features ffmpeg-tests
 //! --lib smooth -- --nocapture` (needs the `ffmpeg` CLI for the fixture).
 
 use std::io::Read;
+use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use kinora_core::Micros;
 use kinora_core::PlaybackState;
-use kinora_core::rt::Tier;
+use kinora_core::rt::{MediaState, MicMode, MicState, ParticipantId, Tier, VoiceEngine};
+use kinora_voice::testing::SimOutput;
+use kinora_voice::{FakeMicBackend, FakeSignal, RtVoiceEngine, VadKind, VoiceConfig};
 
-use super::{GuestMovie, LinkEstimator, LiveProgress, MovieSwitch, PendingMovie, StartPlan};
+use super::{GuestMovie, Ladder, LiveProgress, MovieSwitch, PendingMovie, Sighting, StartPlan};
 use crate::{GuestOptions, GuestSession, HostSession, NetworkMode, local_time_us};
 
 const TICK: Duration = Duration::from_millis(400);
@@ -66,15 +73,41 @@ fn fixture(name: &str, secs: u32) -> Option<Fixture> {
     made.then_some(Fixture(path))
 }
 
-/// What the player has: the tier it plays and the media time received for it.
+/// What the player plays: a tier stream, or the original file read at the playhead's pace.
+enum Kind {
+    Tier {
+        progress: LiveProgress,
+        /// First movie time the stream has.
+        start_us: Micros,
+    },
+    Original {
+        /// Bytes the player has read.
+        pos: Arc<AtomicU64>,
+        cancel: crate::ReadCanceller,
+    },
+}
+
 struct Source {
     tier: Tier,
-    progress: LiveProgress,
+    kind: Kind,
     stop: Arc<AtomicBool>,
 }
 
+/// File geometry of the original, for the playout model.
+#[derive(Clone, Copy)]
+struct File {
+    size: u64,
+    duration_us: Micros,
+}
+
+impl File {
+    fn bytes_at(self, playhead_us: f64) -> u64 {
+        (self.size as f64 * playhead_us.max(0.0) / self.duration_us as f64) as u64
+    }
+}
+
 /// Drain a tier reader the way the decoder's demuxer does: as fast as bytes arrive.
-fn drain(mut reader: super::LiveMovieReader) -> (Arc<AtomicBool>, LiveProgress) {
+fn drain(mut reader: super::LiveMovieReader, start_us: Micros) -> Source {
     let stop = Arc::new(AtomicBool::new(false));
     let progress = reader.progress();
     let flag = Arc::clone(&stop);
@@ -87,16 +120,71 @@ fn drain(mut reader: super::LiveMovieReader) -> (Arc<AtomicBool>, LiveProgress) 
             }
         }
     });
-    (stop, progress)
+    Source {
+        tier: Tier::Auto,
+        kind: Kind::Tier { progress, start_us },
+        stop,
+    }
+}
+
+/// Play the original through a real range reader: read what the playhead needs, as the demuxer
+/// does, and no more than a fraction of a second ahead of it.
+fn play_original(mut file: crate::RemoteFile, geometry: File, playhead: Arc<AtomicI64>) -> Source {
+    let stop = Arc::new(AtomicBool::new(false));
+    let pos = Arc::new(AtomicU64::new(0));
+    let cancel = file.canceller();
+    let (flag, done) = (Arc::clone(&stop), Arc::clone(&pos));
+    std::thread::spawn(move || {
+        let head = geometry.bytes_at(playhead.load(Ordering::Relaxed) as f64);
+        if file.seek(SeekFrom::Start(head)).is_err() {
+            return;
+        }
+        done.store(head, Ordering::Relaxed);
+        let mut buf = vec![0; 16 * 1024];
+        while !flag.load(Ordering::Relaxed) {
+            let want = geometry
+                .bytes_at(playhead.load(Ordering::Relaxed) as f64 + 300_000.0)
+                .min(geometry.size);
+            let at = done.load(Ordering::Relaxed);
+            if at >= want {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            let len = ((want - at) as usize).min(buf.len());
+            match file.read(&mut buf[..len]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    done.store(at + n as u64, Ordering::Relaxed);
+                }
+            }
+        }
+    });
+    Source {
+        tier: Tier::Original,
+        kind: Kind::Original { pos, cancel },
+        stop,
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Kind::Original { cancel, .. } = &self.kind {
+            cancel.cancel();
+        }
+    }
 }
 
 #[derive(Default, Debug)]
 struct Report {
     /// Time from the join to the first picture, milliseconds.
     start_ms: u64,
+    /// Tier changes as (seconds into playback, tier), the first being the start.
     tiers: Vec<(f64, Tier)>,
     /// Stalls as (seconds into playback, length in ms).
     stalls: Vec<(f64, u64)>,
+    /// Longest silence between two voice packets reaching the guest, milliseconds.
+    voice_gap_ms: u64,
 }
 
 impl Report {
@@ -108,17 +196,21 @@ impl Report {
             .max()
             .unwrap_or(0)
     }
+
+    fn switches(&self) -> usize {
+        self.tiers.len().saturating_sub(1)
+    }
 }
 
 struct Run {
     movie: GuestMovie,
     guest: GuestSession,
-    link: LinkEstimator,
+    ladder: Ladder,
+    file: File,
     report: Report,
     source: Option<Source>,
-    /// Movie time at the playhead, microseconds.
-    playhead: f64,
-    playing_since: Option<Instant>,
+    /// Movie time at the playhead, microseconds (shared with the original's reader).
+    playhead: Arc<AtomicI64>,
     stalled_since: Option<Instant>,
     switching: Option<tokio::task::JoinHandle<crate::Result<PendingMovie>>>,
     staged: Option<PendingMovie>,
@@ -127,21 +219,35 @@ struct Run {
 }
 
 impl Run {
-    fn buffer(&self) -> Duration {
-        self.source.as_ref().map_or(Duration::ZERO, |source| {
-            Duration::from_micros(
-                (source.progress.received_until_us() as f64 - self.playhead).max(0.0) as u64,
-            )
-        })
+    fn head(&self) -> f64 {
+        self.playhead.load(Ordering::Relaxed) as f64
     }
 
-    /// Advance the player by `dt`: play what has arrived, stall at the end of it.
+    /// Is there a picture for the playhead?
+    fn covered(&self, source: &Source) -> bool {
+        let head = self.head();
+        match &source.kind {
+            Kind::Tier { progress, start_us } => {
+                head >= *start_us as f64 && head < progress.received_until_us() as f64
+            }
+            Kind::Original { pos, .. } => pos.load(Ordering::Relaxed) >= self.file.bytes_at(head),
+        }
+    }
+
+    /// Playable time ahead of the playhead, as the app estimates it.
+    fn since(&self) -> f64 {
+        self.started.map_or(0.0, |s| s.elapsed().as_secs_f64())
+    }
+
+    /// Move the clock by `dt` and note whether the picture froze.
     fn advance(&mut self, now: Instant, dt: Duration) {
-        let Some(source) = &self.source else { return };
-        let received = source.progress.received_until_us() as f64;
-        let advance = dt.as_micros() as f64;
-        if self.playhead + advance <= received {
-            self.playhead += advance;
+        let moved = self.head() + dt.as_micros() as f64;
+        self.playhead.store(moved as i64, Ordering::Relaxed);
+        let covered = self
+            .source
+            .as_ref()
+            .is_some_and(|source| self.covered(source));
+        if covered {
             if let Some(since) = self.stalled_since.take() {
                 let at = self.started.map_or(0.0, |s| (since - s).as_secs_f64());
                 self.report
@@ -149,89 +255,73 @@ impl Run {
                     .push((at, (now - since).as_millis() as u64));
             }
         } else {
-            self.playhead = self.playhead.max(received.min(self.playhead + advance));
             self.stalled_since.get_or_insert(now - dt);
         }
     }
 
-    /// The old tier plays on until the boundary the new one starts at.
-    fn handover(&mut self, now: Instant) {
+    /// The old source plays on until the boundary the new one starts at, or until it has nothing.
+    fn handover(&mut self) {
         let Some(pending) = &self.staged else { return };
         let start = pending.start.start_us as f64;
-        let old_runs_dry = self
-            .source
-            .as_ref()
-            .is_none_or(|old| (old.progress.received_until_us() as f64) <= self.playhead + 1_000.0);
-        if self.playhead + 50_000.0 < start && !old_runs_dry {
+        let old_dry = self.source.as_ref().is_none_or(|old| !self.covered(old));
+        if self.head() + 50_000.0 < start && !old_dry {
             return;
         }
         let mut pending = self.staged.take().expect("staged");
-        if self.movie.commit(&pending).unwrap_or(false)
-            && let Some(reader) = pending.reader.take()
-        {
-            let (stop, progress) = drain(reader);
-            if let Some(old) = self.source.replace(Source {
-                tier: pending.start.tier,
-                progress,
-                stop,
-            }) {
-                old.stop.store(true, Ordering::Relaxed);
-            }
-            // A late switch skips what the clock has passed; waiting for the new tier is a stall.
-            self.playhead = self.playhead.max(start);
-            let at = self.started.map_or(0.0, |s| (now - s).as_secs_f64());
-            self.report.tiers.push((at, pending.start.tier));
+        if self.movie.commit(&pending).unwrap_or(false) {
+            let tier = pending.start.tier;
+            let mut next = match pending.reader.take() {
+                Some(reader) => drain(reader, pending.start.start_us),
+                None => match self.guest.fresh_original() {
+                    Some(file) => play_original(file, self.file, Arc::clone(&self.playhead)),
+                    None => return,
+                },
+            };
+            next.tier = tier;
+            self.source = Some(next);
+            self.report.tiers.push((self.since(), tier));
         }
     }
 
     async fn sample(&mut self, now: Instant) {
-        let received = self.guest.quality().received_bytes;
-        self.link
-            .observe(now, received, self.guest.quality().active_bps);
+        let Some(source) = &self.source else { return };
         let quality = self.guest.quality();
-        let buffer = self.buffer();
-        let goodput = self.link.goodput(
+        let state = self.movie.state();
+        let current = state.as_ref().map_or(source.tier, |s| s.current);
+        let reading = self.ladder.read(Sighting {
             now,
-            quality.download_bps,
-            Some(buffer),
-            super::HOST_PACED_BUFFER,
-            0,
-        );
+            playhead_us: self.head() as Micros,
+            started: self.started.is_some(),
+            current,
+            live_received_until_us: match &source.kind {
+                Kind::Tier { progress, .. } => Some(progress.received_until_us()),
+                Kind::Original { .. } => None,
+            },
+            file: (self.file.size, self.file.duration_us),
+            quality: &quality,
+        });
+        self.guest.set_playback_buffer(reading.buffer);
         self.ticks += 1;
         if self.ticks.is_multiple_of(5) {
             eprintln!(
-                "  t={:.1}s tier={:?} buffer={:.1}s measured={}k arrival={:?}k goodput={}k",
-                self.started.map_or(0.0, |s| s.elapsed().as_secs_f64()),
-                self.source.as_ref().map(|s| s.tier),
-                buffer.as_secs_f64(),
+                "  t={:.1}s tier={:?} buffer={:?}s measured={}k active={}k goodput={}k quiet={}",
+                self.since(),
+                current,
+                reading
+                    .buffer
+                    .map(|b| (b.as_secs_f64() * 10.0).round() / 10.0),
                 quality.download_bps / 1000,
-                self.link.arrival_bps().map(|b| b / 1000),
-                goodput / 1000
+                quality.active_bps / 1000,
+                reading.goodput_bps / 1000,
+                reading.quiet
             );
         }
-        if self.ticks.is_multiple_of(5) {
-            eprintln!(
-                "    state {:?} switching={} staged={}",
-                self.movie.state().map(|s| (s.current, s.pending)),
-                self.switching.is_some(),
-                self.staged.is_some()
-            );
+        let switching = self.switching.is_some() || self.staged.is_some();
+        if let Kind::Tier { progress, .. } = &source.kind {
+            progress.set_hold(switching);
         }
-        if self.switching.is_none() && self.staged.is_none() {
-            let playing = self.source.is_some();
-            let sample = playing.then_some((TICK, buffer));
-            if let Some(request) =
-                self.movie
-                    .update_with_goodput(self.playhead as Micros, sample, goodput)
-            {
-                self.begin(request, buffer);
-            }
-        }
-        if let Some(source) = &self.source {
-            source
-                .progress
-                .set_hold(self.switching.is_some() || self.staged.is_some());
-        }
+        self.movie
+            .hold_original(switching && matches!(source.kind, Kind::Original { .. }));
         if let Some(task) = &self.switching
             && task.is_finished()
         {
@@ -240,28 +330,34 @@ impl Run {
             eprintln!(
                 "  first fragment ready: ok={} at t={:.1}s",
                 matches!(done, Ok(Ok(_))),
-                self.started.map_or(0.0, |s| s.elapsed().as_secs_f64())
+                self.since()
             );
             if let Ok(Ok(pending)) = done {
                 self.staged = Some(pending);
             }
         }
+        if reading.quiet || self.switching.is_some() || self.staged.is_some() {
+            return;
+        }
+        let sample = Some(reading.sample(TICK));
+        if let Some(request) =
+            self.movie
+                .update_with_goodput(self.head() as Micros, sample, reading.goodput_bps)
+        {
+            self.begin(request, reading.buffer, current);
+        }
     }
 
-    fn begin(&mut self, request: MovieSwitch, buffer: Duration) {
+    fn begin(&mut self, request: MovieSwitch, buffer: Option<Duration>, current: Tier) {
         let movie = self.movie.clone();
-        let downshift = self
-            .source
-            .as_ref()
-            .is_some_and(|source| request.tier < source.tier);
-        let urgent = buffer < Duration::from_secs(6) || downshift;
+        let urgent = buffer.is_none_or(|b| b < Duration::from_secs(6)) || request.tier < current;
         eprintln!(
-            "  request {:?} at media {:.1}s (playhead {:.1}s, buffer {:.1}s, urgent {urgent}) at t={:.1}s",
+            "  request {:?} at media {:.1}s (playhead {:.1}s, buffer {:?}, urgent {urgent}) at t={:.1}s",
             request.tier,
             request.start_us as f64 / 1e6,
-            self.playhead / 1e6,
-            buffer.as_secs_f64(),
-            self.started.map_or(0.0, |s| s.elapsed().as_secs_f64())
+            self.head() / 1e6,
+            buffer.map(|b| b.as_secs_f64()),
+            self.since()
         );
         self.switching = Some(tokio::spawn(
             async move { movie.prepare(request, urgent).await },
@@ -269,7 +365,36 @@ impl Run {
     }
 }
 
-async fn rig(secs: u32, name: &str) -> Option<(Fixture, HostSession, GuestSession)> {
+/// The host talks: a 440 Hz fake microphone through the real voice engine, over the room's own
+/// connection, for the whole run.
+fn host_talks(room: &crate::rt::Room) -> Arc<RtVoiceEngine> {
+    let engine = RtVoiceEngine::new(
+        Arc::new(room.clone()),
+        Arc::new(FakeMicBackend::new(FakeSignal::parse("sine:440").unwrap())),
+        Arc::new(SimOutput::new(48_000, 1)),
+        VoiceConfig {
+            local: ParticipantId::HOST,
+            vad: VadKind::Energy,
+            dtx: false,
+            mic_mode: MicMode::OpenMic,
+            ..VoiceConfig::default()
+        },
+    )
+    .unwrap();
+    engine.start_capture().unwrap();
+    engine.set_mic_state(MicState::Live);
+    room.set_my_media(MediaState {
+        mic: MicState::Live,
+        ..MediaState::default()
+    })
+    .unwrap();
+    Arc::new(engine)
+}
+
+async fn rig(
+    secs: u32,
+    name: &str,
+) -> Option<(Fixture, HostSession, GuestSession, Arc<RtVoiceEngine>)> {
     let clip = fixture(name, secs)?;
     let host = HostSession::bind(
         &clip.0,
@@ -288,6 +413,7 @@ async fn rig(secs: u32, name: &str) -> Option<(Fixture, HostSession, GuestSessio
     host.movie().install(Arc::new(transcoder)).unwrap();
     host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
         .unwrap();
+    let voice = host_talks(&host.room());
     let guest = GuestSession::connect(
         &host.ticket().unwrap(),
         GuestOptions {
@@ -297,143 +423,168 @@ async fn rig(secs: u32, name: &str) -> Option<(Fixture, HostSession, GuestSessio
     )
     .await
     .unwrap();
-    Some((clip, host, guest))
+    Some((clip, host, guest, voice))
 }
 
-/// Join, play for `secs` of wall time with the link at `rates` (bits per second, switched at the
-/// given seconds into playback), and report what the viewer experienced.
-#[allow(clippy::too_many_arguments)]
-async fn play(
-    host: &HostSession,
-    guest: GuestSession,
-    began: Instant,
-    host_origin: Instant,
+/// What a scenario does.
+struct Scenario {
+    /// Seconds of playback to run.
     secs: f64,
-    rates: &[(f64, u64)],
+    /// Link speed in bits per second from the given second of playback on.
+    rates: &'static [(f64, u64)],
+    /// The viewer's own pick at the start (Auto when `None`).
     choice: Option<Tier>,
+    /// Go back to Auto at this second.
     auto_at: Option<f64>,
-) -> Report {
+}
+
+/// Join, play, and report what the viewer experienced.
+async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Report {
+    let origin = Instant::now();
+    host.movie().set_test_rate(scenario.rates[0].1);
+    host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
+        .unwrap();
     let movie = guest.movie().unwrap();
     movie.subscribe().wait_for(Option::is_some).await.unwrap();
-    if let Some(choice) = choice {
+    if let Some(choice) = scenario.choice {
         movie.set_choice(choice).unwrap();
     }
-    let host_pos = host_origin.elapsed().as_micros() as Micros;
-    let StartPlan::Tier {
-        mut pending,
-        link_bps,
-    } = movie.plan_start(host_pos).await.unwrap()
-    else {
-        panic!("a slow link must start on a quality tier, never the original");
+    let meta = guest.file_meta().clone();
+    let file = File {
+        size: meta.size,
+        duration_us: meta.duration_us,
     };
-    let first_picture = began.elapsed();
-    let first_start = pending.start.start_us as f64;
-    let reader = pending.reader.take().expect("live reader");
-    let (stop, progress) = drain(reader);
+    let host_pos = origin.elapsed().as_micros() as Micros;
+    let plan = movie.plan_start(host_pos).await.unwrap();
+    let first_picture = origin.elapsed();
+    let playhead = Arc::new(AtomicI64::new(0));
+    let (source, start_us) = match plan {
+        StartPlan::Tier {
+            mut pending,
+            link_bps,
+        } => {
+            eprintln!(
+                "start: {:?} at {} ms, link probe {} kbps",
+                pending.start.tier,
+                first_picture.as_millis(),
+                link_bps / 1000
+            );
+            let reader = pending.reader.take().expect("live reader");
+            let start = pending.start.start_us;
+            let mut source = drain(reader, start);
+            source.tier = pending.start.tier;
+            assert!(movie.commit(&pending).unwrap());
+            (source, start)
+        }
+        StartPlan::Original => {
+            eprintln!("start: Original at {} ms", first_picture.as_millis());
+            let head = origin.elapsed().as_micros() as i64;
+            playhead.store(head, Ordering::Relaxed);
+            let source = play_original(
+                guest.fresh_original().expect("original reader"),
+                file,
+                Arc::clone(&playhead),
+            );
+            let request = movie
+                .update_with_goodput(head, None, 50_000_000)
+                .expect("the ladder confirms the original");
+            let pending = movie.prepare(request, false).await.unwrap();
+            assert!(movie.commit(&pending).unwrap());
+            (source, head)
+        }
+    };
+    playhead.store(start_us, Ordering::Relaxed);
+    // The player holds the first picture until the host reaches it.
+    tokio::time::sleep(
+        Duration::from_micros(start_us.max(0) as u64).saturating_sub(origin.elapsed()),
+    )
+    .await;
+    let started = Instant::now();
     let mut run = Run {
         movie: movie.clone(),
         guest,
-        link: LinkEstimator::default(),
+        ladder: Ladder::default(),
+        file,
         report: Report {
             start_ms: first_picture.as_millis() as u64,
+            tiers: vec![(0.0, source.tier)],
             ..Report::default()
         },
-        source: Some(Source {
-            tier: pending.start.tier,
-            progress,
-            stop,
-        }),
-        playhead: pending.start.start_us as f64,
-        playing_since: None,
+        source: Some(source),
+        playhead,
         stalled_since: None,
         switching: None,
         staged: None,
-        started: None,
+        started: Some(started),
         ticks: 0,
     };
-    assert!(movie.commit(&pending).unwrap());
-    run.report.tiers.push((0.0, pending.start.tier));
-    eprintln!(
-        "start: {:?} at {} ms, link probe {} kbps",
-        pending.start.tier,
-        run.report.start_ms,
-        link_bps / 1000
-    );
-    // The player holds the first picture until the host reaches it.
-    let wait = Duration::from_micros(pending.start.start_us.max(0) as u64)
-        .saturating_sub(host_origin.elapsed());
-    tokio::time::sleep(wait).await;
-    let started = Instant::now();
-    run.started = Some(started);
-    run.playing_since = Some(started);
-    let mut rate = rates[0].1;
-    host.movie().set_test_rate(rate);
+    let mut rate = scenario.rates[0].1;
     let mut last = Instant::now();
+    let _ = crate::rt::voice_arrivals();
     let mut next_tick = Instant::now() + TICK;
-    while started.elapsed().as_secs_f64() < secs {
+    while started.elapsed().as_secs_f64() < scenario.secs {
         tokio::time::sleep(Duration::from_millis(20)).await;
         let now = Instant::now();
         run.advance(now, now - last);
         last = now;
-        let due = rates
+        let voice = crate::rt::voice_arrivals();
+        if voice.packets > 20 {
+            run.report.voice_gap_ms = run.report.voice_gap_ms.max(voice.max_gap_ms);
+        }
+        let due = scenario
+            .rates
             .iter()
             .rev()
-            .find(|(at, _)| started.elapsed().as_secs_f64() >= *at)
+            .find(|(at, _)| run.since() >= *at)
             .map_or(rate, |&(_, bps)| bps);
         if due != rate {
             rate = due;
             host.movie().set_test_rate(rate);
-            eprintln!(
-                "link now {} kbps at {:.1} s",
-                rate / 1000,
-                started.elapsed().as_secs_f64()
-            );
+            eprintln!("link now {} kbps at {:.1} s", rate / 1000, run.since());
         }
-        if let Some(at) = auto_at
-            && started.elapsed().as_secs_f64() >= at
+        if let Some(at) = scenario.auto_at
+            && run.since() >= at
         {
             movie.set_choice(Tier::Auto).unwrap();
         }
-        run.handover(now);
+        run.handover();
         if now >= next_tick {
             next_tick = now + TICK;
             run.sample(now).await;
         }
     }
+    eprintln!(
+        "voice: longest gap between packets {} ms",
+        run.report.voice_gap_ms
+    );
+    assert!(
+        run.report.voice_gap_ms <= 200,
+        "voice gap {} ms",
+        run.report.voice_gap_ms
+    );
     eprintln!("tiers {:?}", run.report.tiers);
     eprintln!("stalls {:?}", run.report.stalls);
-    if let Some(source) = &run.source {
-        source.stop.store(true, Ordering::Relaxed);
-        let media = source.progress.received_until_us() as f64 - first_start;
-        eprintln!(
-            "ended on {:?}; average received {} kbps over {:.0} s of media",
-            source.tier,
-            (run.guest.quality().received_bytes as f64 * 8.0 / (media / 1e6) / 1000.0) as u64,
-            media / 1e6
-        );
-    }
     run.report
 }
 
+/// A real-time movie that keeps the encoders at their caps.
+const LENGTH: u32 = 60;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn joining_on_a_one_megabit_link_starts_fast_and_plays_without_stalls() {
-    let Some((_clip, host, guest)) = rig(40, "join").await else {
+    let Some((_clip, host, guest, _voice)) = rig(LENGTH, "join").await else {
         eprintln!("ffmpeg CLI cannot make a fixture: skipping");
         return;
     };
-    host.movie().set_test_rate(1_000_000);
-    let origin = Instant::now();
-    host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
-        .unwrap();
     let report = play(
         &host,
         guest,
-        origin,
-        origin,
-        22.0,
-        &[(0.0, 1_000_000)],
-        None,
-        None,
+        Scenario {
+            secs: 22.0,
+            rates: &[(0.0, 1_000_000)],
+            choice: None,
+            auto_at: None,
+        },
     )
     .await;
     eprintln!(
@@ -457,24 +608,20 @@ async fn joining_on_a_one_megabit_link_starts_fast_and_plays_without_stalls() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sudden_collapse_to_one_megabit_switches_once_and_keeps_playing() {
-    let Some((_clip, host, guest)) = rig(60, "collapse").await else {
+    let Some((_clip, host, guest, _voice)) = rig(LENGTH, "collapse").await else {
         eprintln!("ffmpeg CLI cannot make a fixture: skipping");
         return;
     };
-    // Start on 720p (the viewer's own pick), then let Auto take over when the link collapses.
-    host.movie().set_test_rate(4_000_000);
-    let origin = Instant::now();
-    host.broadcast_sync(PlaybackState::Playing, 0, 1.0, local_time_us())
-        .unwrap();
+    // Start on a tier (the viewer's own pick), then let Auto take over when the link collapses.
     let report = play(
         &host,
         guest,
-        origin,
-        origin,
-        40.0,
-        &[(0.0, 4_000_000), (14.0, 1_000_000)],
-        Some(Tier::P720),
-        Some(4.0),
+        Scenario {
+            secs: 40.0,
+            rates: &[(0.0, 4_000_000), (14.0, 1_000_000)],
+            choice: Some(Tier::P720),
+            auto_at: Some(4.0),
+        },
     )
     .await;
     eprintln!(
@@ -483,14 +630,87 @@ async fn a_sudden_collapse_to_one_megabit_switches_once_and_keeps_playing() {
     );
     // The new tier takes over once it has a few fragments in hand (the old one's buffer pays for
     // the wait), well before that buffer runs out.
-    let collapse = report
+    let (at, _) = report
         .tiers
         .iter()
-        .find(|(at, tier)| *at > 14.0 && *tier == Tier::P360);
-    let (at, _) = collapse.expect("the ladder must drop to 360p");
+        .find(|(at, tier)| *at > 14.0 && *tier == Tier::P360)
+        .expect("the ladder must drop to 360p");
     assert!(*at < 14.0 + 14.0, "dropped to 360p only at {at:.1} s");
     assert!(
         report.longest_after(14.0) <= 500,
+        "stalls {:?}",
+        report.stalls
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collapse_while_playing_the_original_lands_ahead_and_plays_on() {
+    let Some((_clip, host, guest, _voice)) = rig(LENGTH, "original").await else {
+        eprintln!("ffmpeg CLI cannot make a fixture: skipping");
+        return;
+    };
+    let report = play(
+        &host,
+        guest,
+        Scenario {
+            secs: 45.0,
+            rates: &[(0.0, 20_000_000), (15.0, 1_000_000)],
+            choice: None,
+            auto_at: None,
+        },
+    )
+    .await;
+    eprintln!(
+        "SMOOTH original collapse 20 -> 1 Mbit/s at 15 s: tiers {:?}, stalls {:?}",
+        report.tiers, report.stalls
+    );
+    assert_eq!(report.tiers[0].1, Tier::Original, "{:?}", report.tiers);
+    let (landed, tier) = report
+        .tiers
+        .iter()
+        .find(|(at, tier)| *at > 15.0 && tier.is_transcoded())
+        .expect("the ladder must leave the original");
+    assert_eq!(*tier, Tier::P360, "{:?}", report.tiers);
+    assert!(*landed < 15.0 + 12.0, "landed at {landed:.1} s");
+    // Whatever froze before the new tier took over, once it has, playback must be smooth.
+    assert!(
+        report.longest_after(*landed) <= 500,
+        "stalls {:?}",
+        report.stalls
+    );
+    assert_eq!(report.switches(), 1, "{:?}", report.tiers);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_healthy_link_never_switches_and_never_stalls() {
+    let Some((_clip, host, guest, _voice)) = rig(LENGTH, "healthy").await else {
+        eprintln!("ffmpeg CLI cannot make a fixture: skipping");
+        return;
+    };
+    // Good links of different speeds, with dips that are still good.
+    let report = play(
+        &host,
+        guest,
+        Scenario {
+            secs: 55.0,
+            rates: &[
+                (0.0, 20_000_000),
+                (15.0, 8_000_000),
+                (30.0, 12_000_000),
+                (40.0, 5_000_000),
+            ],
+            choice: None,
+            auto_at: None,
+        },
+    )
+    .await;
+    eprintln!(
+        "SMOOTH healthy 20/8/12/5 Mbit/s: tiers {:?}, stalls {:?}",
+        report.tiers, report.stalls
+    );
+    assert_eq!(report.switches(), 0, "{:?}", report.tiers);
+    assert!(
+        report.longest_after(0.0) <= 500,
         "stalls {:?}",
         report.stalls
     );

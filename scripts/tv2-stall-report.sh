@@ -36,6 +36,13 @@ if after:
     last = after[-1][0]
     late = [ms for t, ms in stalls if t >= last]
     print(f"after the last switch ({last:+.1f}s): {len(late)} stalls, longest {max(late) if late else 0} ms")
+voice = [l for l in lines if 'voice continuity' in l]
+if voice:
+    last = voice[-1]
+    gap = max(int(re.search(r'longest_gap_ms=(\d+)', l)[1]) for l in voice)
+    print(f"voice at the guest: longest gap between packets {gap} ms, " + ' '.join(re.findall(r'(packets=\d+|concealed_frames=\d+)', last)))
+else:
+    print("voice at the guest: no continuity log (needs a debug-assertions build and a live mic)")
 total = sum(ms for t, ms in stalls if collapse is None or t >= 0)
 print(f"total stalled time {unit}: {total} ms")
 PY

@@ -115,6 +115,9 @@ pub struct ConnectionQuality {
     /// Rate of the movie fragment being received right now (bits per second), or 0. Unlike
     /// `download_bps` it reacts within a second to a link that has just collapsed.
     pub active_bps: u64,
+    /// Range reads of the original file outstanding right now. Most of the read-ahead window
+    /// outstanding means the link is not keeping up with the player.
+    pub reads_in_flight: usize,
 }
 
 impl GuestSession {
@@ -351,6 +354,10 @@ impl GuestSession {
                 .remote_stats
                 .as_ref()
                 .map_or(0, |stats| stats.active_bps.load(Ordering::Relaxed)),
+            reads_in_flight: self
+                .remote_stats
+                .as_ref()
+                .map_or(0, |stats| stats.in_flight.load(Ordering::Relaxed)),
         }
     }
 
@@ -966,7 +973,9 @@ pub(crate) async fn read_counted(
                 && filled >= 32 * 1024
                 && elapsed >= Duration::from_millis(300)
             {
-                let rate = filled as f64 * 8.0 / elapsed.as_secs_f64();
+                // Overlapping range reads share the link: scale one block's rate by their number.
+                let sharing = stats.in_flight.load(Ordering::Relaxed).max(1) as f64;
+                let rate = filled as f64 * 8.0 / elapsed.as_secs_f64() * sharing;
                 stats.active_bps.store(rate as u64, Ordering::Relaxed);
             }
         }
@@ -993,7 +1002,7 @@ pub(crate) async fn fetch_range(
     dialect.write(&mut send, &message).await?;
     send.finish().map_err(Error::transport)?;
     let mut data = vec![0; range.len as usize];
-    if let Err(error) = read_counted(&mut recv, &mut data, stats, false).await {
+    if let Err(error) = read_counted(&mut recv, &mut data, stats, true).await {
         if error.kind() == io::ErrorKind::UnexpectedEof {
             return Err(ProtocolError::Invalid("truncated range response").into());
         }

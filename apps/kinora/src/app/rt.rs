@@ -2083,7 +2083,7 @@ impl App {
 
     /// Scripted states for screenshots (`KINORA_DEBUG_ACTIONS`), debug builds only.
     #[cfg(debug_assertions)]
-    /// Debug builds: `KINORA_DEBUG_SHOW=quality|quick|settings` opens that UI shortly before the
+    /// Debug builds: `KINORA_DEBUG_SHOW=quality|quick|toast|settings` opens that UI shortly before the
     /// screenshot (`KINORA_SCREENSHOT_AT`), after the room's own state changes have settled.
     #[cfg(debug_assertions)]
     fn debug_show(&mut self) {
@@ -2100,6 +2100,13 @@ impl App {
         match what.as_str() {
             "quality" => self.menu = Menu::Quality,
             "quick" => self.menu = Menu::Quick,
+            "toast" => {
+                // Held while the screenshot is taken, as a step-down toast would be.
+                self.toast = Some((
+                    "Lower quality to keep playing smoothly".into(),
+                    Instant::now(),
+                ));
+            }
             "settings" => {
                 self.together_open = true;
                 self.rt.settings_open = true;

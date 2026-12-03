@@ -67,6 +67,8 @@ pub struct AutoQuality {
     /// Climb straight to the supported tier after a short healthy window (join, until a step down).
     ramp: bool,
     starved: Duration,
+    /// Best goodput seen lately (bits per second), decaying: a collapse is a fall from it.
+    peak_bps: f64,
 }
 
 impl AutoQuality {
@@ -81,6 +83,12 @@ impl AutoQuality {
         source_bps: u64,
         sample: Option<(Duration, Duration)>,
     ) -> Option<Tier> {
+        let seconds = sample.map_or(0.0, |(elapsed, _)| elapsed.as_secs_f64());
+        self.peak_bps = (self.peak_bps * (1.0 - 0.1 * seconds)).max(goodput_bps as f64);
+        // The estimate right after a collapse still holds some of the good times, so what it
+        // says is too high: going down while it is falling goes all the way, and the ladder
+        // climbs back quickly if the link turns out to carry more.
+        let falling = goodput_bps > 0 && (goodput_bps as f64) < self.peak_bps * 0.6;
         let available = available(catalog, cap);
         let cap_changed = self.pending.is_some_and(|tier| !available.contains(&tier));
         if self.choice != Some(choice) || cap_changed {
@@ -150,9 +158,13 @@ impl AutoQuality {
                 if self.low < confirm {
                     return None;
                 }
-                self.ramp = false;
+                self.ramp = falling;
                 self.reason = Some(DOWN_REASON);
-                fit
+                if falling {
+                    *available.last().expect("quality ladder")
+                } else {
+                    fit
+                }
             } else if buffer < LOW && current_tier.is_transcoded() {
                 // The link looks fast enough, yet playback is running dry: the host's encoder
                 // or the decoder is the slow part. One tier lower relieves it.
@@ -372,7 +384,9 @@ mod tests {
             Some(Tier::Original)
         );
         abr.commit(Tier::Original);
-        // The link collapsed and little is buffered: straight down to what fits, no waiting.
+        // The link got slow (a decline, not a collapse: see the falling-estimate test) and little
+        // is buffered: straight down to what fits, no waiting.
+        abr.peak_bps = 0.0;
         assert_eq!(
             sample(&mut abr, Tier::Original, 1_000_000, 1, 2),
             Some(Tier::P360)
@@ -398,6 +412,32 @@ mod tests {
         assert_eq!(
             sample(&mut abr, Tier::Original, 10_000_000, 1, 4),
             Some(Tier::Original)
+        );
+    }
+
+    #[test]
+    fn a_falling_estimate_goes_all_the_way_down_and_climbs_back_fast() {
+        let catalog = catalog();
+        let mut abr = AutoQuality::default();
+        abr.observe(
+            &catalog,
+            Tier::Auto,
+            Tier::Original,
+            20_000_000,
+            5_000_000,
+            None,
+        );
+        abr.commit(Tier::Original);
+        // The estimate is on its way down from 20 Mbit/s: 2.5 Mbit/s would fit 480p, but it is
+        // not the bottom yet.
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 2_500_000, 400, 1),
+            Some(Tier::P360)
+        );
+        abr.commit(Tier::P360);
+        assert_eq!(
+            sample_at(&mut abr, &catalog, Tier::Original, 2_500_000, 4_000, 7),
+            Some(Tier::P480)
         );
     }
 
@@ -516,15 +556,15 @@ mod tests {
             Some(Tier::Original)
         );
         abr.commit(Tier::Original);
-        // A step down ends the ramp: back up is one tier per 20 s.
+        // A collapse goes all the way down, and if the link recovers the climb back is quick.
         assert_eq!(
             sample_at(&mut abr, &catalog, Tier::Original, 1_000_000, 400, 1),
             Some(Tier::P360)
         );
         abr.commit(Tier::P360);
         assert_eq!(
-            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 10_000, 8),
-            None
+            sample_at(&mut abr, &catalog, Tier::Original, 10_000_000, 4_000, 8),
+            Some(Tier::Original)
         );
     }
 

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -15,6 +16,28 @@ use crate::protocol::media::{
     VIDEO_HEADER_SIZE, decode_audio, decode_video_header, encode_video_header,
 };
 use crate::session::require_end;
+
+static VOICE_PACKETS: AtomicU64 = AtomicU64::new(0);
+static VOICE_MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
+
+/// Voice datagrams that reached this process, and the longest silence between two of them since
+/// the last call. Measured where they come off the wire, so a stalled player does not hide a gap.
+/// For the throttled-link checks; nothing leaves the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceArrivals {
+    /// Voice packets received so far.
+    pub packets: u64,
+    /// Longest gap between consecutive packets since the previous call, in milliseconds.
+    pub max_gap_ms: u64,
+}
+
+/// Read (and reset) the voice arrival gap.
+pub fn voice_arrivals() -> VoiceArrivals {
+    VoiceArrivals {
+        packets: VOICE_PACKETS.load(Ordering::Relaxed),
+        max_gap_ms: VOICE_MAX_GAP_US.swap(0, Ordering::Relaxed) / 1000,
+    }
+}
 
 const IN_FLIGHT_VIDEO: usize = 8;
 const VIDEO_QUEUE: usize = 8;
@@ -112,8 +135,15 @@ pub(crate) async fn run_media(
     let outbound = send_video(connection, &room, remote, io.keyframes_out, io.deltas_out);
     let inbound = receive_media(connection, &room, remote, movie);
     let voice = async {
+        let mut last: Option<Instant> = None;
         while let Ok(data) = connection.read_datagram().await {
             if let Ok(packet) = decode_audio(&data) {
+                let now = Instant::now();
+                if let Some(last) = last.replace(now) {
+                    let gap = now.duration_since(last).as_micros() as u64;
+                    VOICE_MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
+                }
+                VOICE_PACKETS.fetch_add(1, Ordering::Relaxed);
                 room.incoming_audio(remote, packet, data.len());
             }
         }

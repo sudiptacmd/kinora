@@ -329,8 +329,48 @@ impl Live {
         let _ = voice.select_device(DeviceKind::Input, input);
         let _ = output;
         self.voice = Some(Arc::clone(&voice));
+        #[cfg(debug_assertions)]
+        watch_voice(&voice);
         Ok(voice)
     }
+}
+
+/// Debug builds, `KINORA_DEBUG_VOICE=1`: log how continuous the voice that arrives is, measured
+/// where the datagrams come off the wire (a paused player cannot hide a gap). Once a second:
+/// packets so far, the longest gap between two voice packets in that second, the longest so far,
+/// and the player's concealed frames (`target: kinora::voice`), for the throttled-link scripts.
+#[cfg(debug_assertions)]
+fn watch_voice(voice: &Arc<RtVoiceEngine>) {
+    if std::env::var_os("KINORA_DEBUG_VOICE").is_none() {
+        return;
+    }
+    let weak = Arc::downgrade(voice);
+    let _ = std::thread::Builder::new()
+        .name("kinora-voice-watch".into())
+        .spawn(move || {
+            let (mut longest, mut flowing) = (0, false);
+            while let Some(voice) = weak.upgrade() {
+                let plc = voice.stats().plc_frames;
+                drop(voice);
+                std::thread::sleep(Duration::from_secs(1));
+                let arrivals = kinora_together::rt::voice_arrivals();
+                if arrivals.packets == 0 {
+                    continue;
+                }
+                // The first second only holds the time before the first packet.
+                if std::mem::replace(&mut flowing, true) {
+                    longest = longest.max(arrivals.max_gap_ms);
+                    tracing::info!(
+                        target: "kinora::voice",
+                        packets = arrivals.packets,
+                        max_gap_ms = arrivals.max_gap_ms,
+                        longest_gap_ms = longest,
+                        concealed_frames = plc,
+                        "voice continuity"
+                    );
+                }
+            }
+        });
 }
 
 fn pipe_loop(room: &Room, camera: &CameraEngineImpl, stop: &AtomicBool) {

@@ -397,7 +397,13 @@ enjoy in lower quality."* This overrides D8 ("Experimental, may slip"): the movi
   jumps straight to the tier that fits (no stepping) after 0 s (buffer < 3 s), 0.6 s (< 8 s) or 2 s (more), the
   replacement is fetched ahead of the old tier's prefetch and takes over once it has a few fragments in hand (the
   old tier's buffer pays for the wait). **Climbing:** after joining the ladder goes straight to the tier the link
-  carries after 4 s with >= 6 s buffered; once it has stepped down it moves up one tier per 20 s of healthy buffer.
+  carries after 4 s with >= 6 s buffered; a step down that follows a falling estimate (a collapse) goes to the
+  lowest tier and keeps that quick climb, any other step down ends it (then one tier per 20 s of healthy buffer).
+  Going up needs extra headroom so a link that only just carries a tier does not flap. **Original:** its read-ahead
+  cache says nothing about the link (it jitters between empty and full), so it counts only when range reads are
+  piling up unanswered. **Landing:** the replacement's keyframe boundary is the playhead plus the time the last
+  replacements took to arrive (so it lands ahead, not behind); fragments are requested one ahead of the last so a
+  slow link is never idle for a round trip.
 * **How (extends TL):** the host runs **one transcode session per tier in use** (not per viewer), shared by all
   viewers on that tier, following host playback; at most **2 concurrent transcoded tiers** (configurable), further
   requests snap to the nearest active tier. Bitrate ladder (H.264 / VP9), video only: 1080p 5 / 3.5 Mbps, 720p 2.8 / 1.8,

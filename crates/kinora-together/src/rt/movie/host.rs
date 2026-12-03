@@ -703,6 +703,9 @@ pub(crate) async fn serve_movie(
     // Low tiers are for slow links: keep more of them buffered, it costs little.
     let prefetch_us = qos::prefetch_us(bps);
     let tier_rate = rate;
+    // The previous fragment may still be on its way when the next is written: the guest asks one
+    // ahead, so on a slow link the pipe stays full across the round trip.
+    let mut unacked: Option<ChunkSend> = None;
     loop {
         let transfer = async {
             let starts_at = lease.start.start_us + (index - lease.index) * MOVIE_GOP_US;
@@ -716,7 +719,7 @@ pub(crate) async fn serve_movie(
             within(RANGE_TIMEOUT, "range response", async {
                 let (init, data) = match lease.session.fragment(index, index == lease.index).await {
                     Ok(fragment) => fragment,
-                    Err(end) => return Ok(Some(end)),
+                    Err(end) => return Ok(Err(end)),
                 };
                 // The opening fragment is small and the guest is waiting on it (a joining guest
                 // is also timing it to learn the link): send it at full speed.
@@ -731,19 +734,44 @@ pub(crate) async fn serve_movie(
                 } else {
                     tier_rate
                 };
-                write_chunk(&peer.connection, request, &init, &data, &peer.pacer, rate).await?;
-                Ok(None)
+                let seq = (index - lease.index) as u64;
+                let sent = write_chunk(
+                    &peer.connection,
+                    request,
+                    &init,
+                    &data,
+                    &peer.pacer,
+                    rate,
+                    seq,
+                )
+                .await?;
+                Ok(Ok(sent))
             })
             .await
         };
         let result = tokio::select! {
             biased;
-            end = &mut invalid => Some(end),
+            end = &mut invalid => Err(end),
             _ = send.stopped() => return Ok(()),
             result = transfer => result?,
         };
-        if let Some(end) = result {
-            return end_movie(&mut send, end).await;
+        let sent = match result {
+            Ok(sent) => sent,
+            Err(end) => {
+                // Everything sent so far must arrive before the status that ends the stream.
+                if let Some(previous) = unacked.take() {
+                    previous.acked().await?;
+                }
+                return end_movie(&mut send, end).await;
+            }
+        };
+        if let Some(previous) = unacked.replace(sent) {
+            tokio::select! {
+                biased;
+                end = &mut invalid => return end_movie(&mut send, end).await,
+                _ = send.stopped() => return Ok(()),
+                acked = previous.acked() => acked?,
+            }
         }
         index += 1;
         tokio::select! {
@@ -784,13 +812,16 @@ async fn write_chunk(
     data: &Bytes,
     pacer: &MoviePacer,
     rate: u64,
-) -> Result<()> {
+    seq: u64,
+) -> Result<ChunkSend> {
     if init.len() > MAX_MOVIE_INIT || data.is_empty() || data.len() > MAX_MOVIE_CHUNK {
         return Err(Error::Configuration("invalid encoder fragment length"));
     }
     let mut wire = [0; 17];
     wire[0] = MOVIE_CHUNK_TAG;
-    wire[1..9].copy_from_slice(&request.stream.to_be_bytes());
+    // The fragment's place in the stream rides in the top bits of the stream token: pipelined
+    // fragments travel on separate streams and may finish out of order.
+    wire[1..9].copy_from_slice(&(request.stream | (seq << super::SEQ_SHIFT)).to_be_bytes());
     wire[9..13].copy_from_slice(&(init.len() as u32).to_be_bytes());
     wire[13..17].copy_from_slice(&(data.len() as u32).to_be_bytes());
     let mut guard = ChunkSend(Some(connection.open_uni().await.map_err(Error::transport)?));
@@ -815,14 +846,23 @@ async fn write_chunk(
     }
     send.finish().map_err(Error::transport)?;
     drop(turn);
-    // Wait for the receiver before making this request’s next fragment eligible.
-    within(IO_TIMEOUT, "range response", async {
-        send.stopped().await.map_err(Error::transport)?;
+    Ok(guard)
+}
+
+impl ChunkSend {
+    /// Wait for the receiver to have all of the fragment. Dropping the guard before this discards
+    /// whatever is still queued.
+    async fn acked(mut self) -> Result<()> {
+        if let Some(send) = &mut self.0 {
+            within(IO_TIMEOUT, "range response", async {
+                send.stopped().await.map_err(Error::transport)?;
+                Ok(())
+            })
+            .await?;
+        }
+        drop(self.0.take());
         Ok(())
-    })
-    .await?;
-    drop(guard.0.take());
-    Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1069,7 +1109,7 @@ mod tests {
         assert_eq!(movie.state().unwrap().current, Tier::P480);
         // Going down with almost nothing buffered: the boundary leaves time for the replacement
         // to arrive, a whole number of GOPs ahead.
-        assert!(ready.start.start_us >= 7_000_000);
+        assert!(ready.start.start_us >= 4_000_000);
         assert_eq!(ready.start.start_us % MOVIE_GOP_US, 0);
         let boundary = clock + Duration::from_micros(ready.start.start_us as u64);
         assert!(Instant::now() <= boundary + Duration::from_millis(500));
