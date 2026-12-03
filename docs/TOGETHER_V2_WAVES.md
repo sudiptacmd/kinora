@@ -187,3 +187,22 @@ switch); **joining a room while the link is already slow never starts playback**
 7. Exe size is +3.15 MiB vs v0.1.0-beta (budget +2.5): find the biggest contributors (cargo bloat if installable from
    crates.io; else symbol sizes via `nm --size-sort`) and trim cheaply if possible (e.g. unused nokhwa backends/features,
    sonora features); report what's left.
+
+## W6d — last slow-link gaps (`tv2-smooth2`)
+W6c fixed slow joins and live-tier collapses (see its numbers in the commit/PR notes and
+`crates/kinora-together/src/rt/movie/smooth.rs`). Remaining, measured with `scripts/tv2-throttled-run.sh` +
+`tv2-stall-report.sh` and the `smooth` test:
+1. **Collapse while playing Original** (most common real case: Wi-Fi drops mid-movie): today it switches once to
+   360p but lands 6–8 s after the collapse and then stutters for ~16 s (stalls 4.7 s → 0.7 s). Target: no stall
+   > 500 ms after the first switch. Ideas: detect the collapse from Original's range-read throughput immediately and
+   request the tier urgently; keep a larger Original read-ahead (seconds, not bytes) so the old source keeps playing
+   while the tier warms up; start the tier at the playhead + expected warm-up time so it lands ahead, not behind;
+   let the tier's first fragment be sent at full speed; never let the replacement start behind the playhead.
+   Add this scenario to the automated `smooth` test.
+2. **No flapping on healthy links**: joining on a good link must stay on Original (or one tier) without stalls;
+   add hysteresis/confidence so short dips don't trigger downshifts; add an automated "healthy link, 4–20 Mbit/s,
+   no switches, no stalls over 60 s" test.
+3. **Voice stays clear under the throttle** (requirement from W6c not yet measured): run the throttled scenarios with
+   the fake mic tone at the host, record the guest's received voice (Goertzel level per 100 ms window and gaps) and
+   assert it stays continuous (no gap > 200 ms) while the movie downshifts; voice has priority over movie.
+4. Confirm the final toast position on screen (top-left of the video area when the panel is open; not over tiles).
