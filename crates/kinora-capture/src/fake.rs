@@ -411,9 +411,12 @@ fn y4m_mode<'a>(
     }
     let width = y4m_dimension(width, "width", 1920)?;
     let height = y4m_dimension(height, "height", 1080)?;
-    if !matches!(chroma, None | Some("420" | "420jpeg" | "420paldv")) {
+    if !matches!(
+        chroma,
+        None | Some("420" | "420jpeg" | "420paldv" | "420mpeg2")
+    ) {
         return Err(invalid_y4m(
-            "expected 8-bit 4:2:0 chroma (C420, C420jpeg, or C420paldv)",
+            "expected 8-bit 4:2:0 chroma (C420, C420jpeg, C420paldv or C420mpeg2)",
         ));
     }
     if !matches!(interlace, None | Some("?" | "p" | "t" | "b" | "m")) {
@@ -691,7 +694,7 @@ mod tests {
 
     #[test]
     fn y4m_accepts_supported_chroma_and_fps_override() {
-        for chroma in ["", " C420", " C420jpeg", " C420paldv"] {
+        for chroma in ["", " C420", " C420jpeg", " C420paldv", " C420mpeg2"] {
             let mut bytes = format!("YUV4MPEG2 W2 H2 F2:1{chroma}\nFRAME\n").into_bytes();
             bytes.extend([16; 6]);
             let file = Y4mFixture::new(&bytes);
