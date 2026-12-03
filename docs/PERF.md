@@ -81,6 +81,15 @@ used the same neighbour-cache timing code as the updated test so both runs exerc
 prefetch scenario. The measurements come from sequential reruns of the release timing binaries
 after compilation settled. The fit output was 720×1080 after EXIF rotation.
 
+JPEG fit decode follows two paths. When the fit target is at most 1/4 of the source in both
+dimensions, `jpeg-decoder` decodes with a 1/4 or 1/8 IDCT and the result is resized to the exact
+fit. Larger targets (such as 1920×1080 from 24 MP, which needs a 1/2 reduction) use zune-jpeg's
+full decode plus SIMD resize: an interleaved A/B on the 24 MP fixture showed zune about 25%
+faster than `jpeg-decoder`'s 1/2 scale, because both are bound by Huffman decoding and zune's
+entropy stage is faster. The 24 MP fit row above is therefore unchanged and still misses the
+80 ms target; it was not re-measured because the host was heavily loaded (load average above 14
+on 8 cores) during the follow-up pass.
+
 The sandboxed app path has one decoded frame in the packet queue and two in the output queue for
 4K or three at 1080p. Counting a pending frame each in demux and the pipeline decoder, one early
 frame and the latest frame gives seven app-side frames at 4K or eight at 1080p. A draw or poster
