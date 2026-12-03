@@ -206,6 +206,9 @@ pub struct App {
     screenshot: Option<PathBuf>,
     #[cfg(debug_assertions)]
     screenshot_view: Option<String>,
+    /// Debug aid: keep the playback controls visible (`KINORA_DEBUG_ACTIONS=hold`).
+    #[cfg(debug_assertions)]
+    pub debug_hold: bool,
 }
 
 #[derive(Debug)]
@@ -392,6 +395,8 @@ impl App {
             screenshot: std::env::var_os("KINORA_SCREENSHOT").map(PathBuf::from),
             #[cfg(debug_assertions)]
             screenshot_view: None,
+            #[cfg(debug_assertions)]
+            debug_hold: false,
         };
         #[cfg(debug_assertions)]
         if app.screenshot.is_some() {
@@ -436,6 +441,10 @@ impl App {
         ];
         if let Some(p) = std::env::args_os().nth(1) {
             tasks.push(Task::done(Message::Open(PathBuf::from(p))));
+        } else {
+            // Home-screen screenshots: scripted actions (settings tabs, toasts) run right away.
+            #[cfg(debug_assertions)]
+            tasks.push(self.run_debug_actions());
         }
         Task::batch(tasks)
     }
@@ -483,6 +492,10 @@ impl App {
     }
 
     fn chrome_hold_free(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.debug_hold {
+            return false;
+        }
         !(self.over_chrome
             || self.scrubbing
             || self.menu != Menu::None
@@ -664,6 +677,8 @@ impl App {
                     self.state = s;
                 }
                 CoreEvent::Error(m) => {
+                    tracing::warn!(error = %m, "playback error");
+                    let m = friendly_error(&m, self.current.as_deref());
                     self.home_error = Some(m.clone());
                     self.toast = Some((m, Instant::now()));
                 }
@@ -1526,4 +1541,24 @@ fn map_event(event: iced::Event, status: event::Status, _id: window::Id) -> Opti
         Event::Window(window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
         _ => None,
     }
+}
+
+/// Turns a decoder error such as `cannot open media: /path/file.mp4: Invalid data ...` into a
+/// sentence a person can act on. The raw text still goes to the log.
+fn friendly_error(raw: &str, current: Option<&std::path::Path>) -> String {
+    if raw.starts_with("cannot open media") {
+        let name = current
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        return match name {
+            Some(name) => format!(
+                "Can't play {name}. The file may be damaged or in a format Kinora doesn't support."
+            ),
+            None => {
+                "Can't play this file. It may be damaged or in a format Kinora doesn't support."
+                    .to_owned()
+            }
+        };
+    }
+    raw.to_owned()
 }
