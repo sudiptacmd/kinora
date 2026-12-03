@@ -180,7 +180,6 @@ pub struct Live {
     pub voice: Option<Arc<RtVoiceEngine>>,
     voice_generation: u64,
     started: Instant,
-    pub camera: Arc<CameraEngineImpl>,
     frames: Receiver<RemoteFrame>,
     decode_cmd: Sender<DecodeCmd>,
     last_media: Option<MediaState>,
@@ -226,7 +225,6 @@ impl Live {
             voice: None,
             voice_generation: 0,
             started: Instant::now(),
-            camera,
             frames,
             decode_cmd,
             last_media: None,
@@ -281,10 +279,8 @@ impl Live {
                 wanted: false,
             })
             .collect();
-        if items != self.last_subs {
-            if self.room.set_subscriptions(items.clone()).is_ok() {
-                self.last_subs = items;
-            }
+        if items != self.last_subs && self.room.set_subscriptions(items.clone()).is_ok() {
+            self.last_subs = items;
         }
     }
 
@@ -298,10 +294,6 @@ impl Live {
                     && crate::voicehub::has_output()
             }
         }
-    }
-
-    pub fn voice_waiting(&self) -> bool {
-        self.voice.is_none()
     }
 
     /// Start voice, or move it onto the player's newly opened output.
@@ -434,8 +426,4 @@ pub fn quality_of_route(rtt_ms: u32, loss: f32) -> u8 {
     } else {
         3
     }
-}
-
-pub fn tier_of(choice: Tier) -> Tier {
-    choice
 }

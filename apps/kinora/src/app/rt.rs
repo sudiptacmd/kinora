@@ -564,10 +564,6 @@ impl State {
     }
 
     /// Anything on screen moves without input (simulated speakers, meters, camera frames).
-    pub fn animating(&self) -> bool {
-        self.animating_fast() || self.live.is_some()
-    }
-
     /// Needs the 30 Hz pump: tiles, rings or meters are moving.
     pub fn animating_fast(&self) -> bool {
         self.fake
