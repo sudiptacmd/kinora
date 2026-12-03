@@ -6,6 +6,23 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+Watch Together v2 (targeting v0.2.0-beta).
+
+### Added
+- Voice chat in the room: microphone with echo cancellation, noise suppression and automatic gain, voice
+  activation, open mic or push to talk, per-person volume, and deafen. Voice plays through the movie's audio
+  device and callback, so the echo canceller hears the real mix.
+- Floating webcam tiles (VP8) relayed by the host, decoded inside the decoder sandbox, with a mirrored self view.
+- Real roster with mic, camera, speaking and connection state; host controls to lock the room, turn microphones
+  or cameras off for guests, cap camera quality, cap movie quality and remove people.
+- Per-viewer movie quality (Auto, Original, 1080p to 360p) with the host serving shared live tiers.
+- Microphone, speaker and camera pickers with hot swap, fallback to the system default when a device is
+  unplugged, and a "Test mic" loopback with a level meter.
+- `KINORA_FAKE_MIC`, `KINORA_FAKE_CAMERA` for headless runs; `KINORA_FAKE_ROOM` (debug builds only) for UI work.
+
+### Fixed
+- Room settings toggles were clipped by the scrollbar; quick menus now draw above camera tiles.
+
 ## [0.1.0-beta] - 2026-12-03
 
 First public beta.

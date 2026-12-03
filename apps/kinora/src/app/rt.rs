@@ -1404,6 +1404,7 @@ impl State {
         }
         match install {
             Some(Ok(voice)) => {
+                tracing::info!("voice engine installed on the player output");
                 if self.svc.voice.events().same_channel(&voice.events()) {
                     // Already installed: the output moved to the player's new device.
                 } else {
@@ -1419,7 +1420,10 @@ impl State {
                     self.svc.voice = voice;
                 }
             }
-            Some(Err(e)) => toasts.push(format!("Voice is unavailable. {e}")),
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "voice engine failed to start");
+                toasts.push(format!("Voice is unavailable. {e}"));
+            }
             None => {}
         }
         let _ = &self.hidden_sent;
@@ -1752,6 +1756,29 @@ impl App {
         {
             tracing::info!("this room has no real-time audio or video (older host)");
         }
+        #[cfg(debug_assertions)]
+        tracing::debug!(
+            voice = self.rt.live.as_ref().map(|l| l.voice.is_some()),
+            auto = ?std::env::var("KINORA_DEBUG_RT_AUTO"),
+            "rt auto check"
+        );
+        #[cfg(debug_assertions)]
+        if self.rt.live.as_ref().is_some_and(|l| l.voice.is_some())
+            && let Ok(auto) = std::env::var("KINORA_DEBUG_RT_AUTO")
+            && !AUTO_DONE.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            // Scripted two-instance runs: turn the mic and camera on once the room has its engines.
+            // Headphones answer is preset so the first-run card does not cover the screenshot.
+            if auto.contains("mic") {
+                tracing::info!(result = ?self.rt.toggle_mic(), "debug auto mic");
+            }
+            if auto.contains("cam") {
+                tracing::info!(result = ?self.rt.toggle_cam(), "debug auto cam");
+            }
+            if self.rt.headphones.is_none() {
+                self.rt.headphones = Some(true);
+            }
+        }
         if self.rt.ptt_held && !self.window_focused {
             let _ = self.rt.ptt(false);
         }
@@ -2025,6 +2052,10 @@ impl App {
         }
     }
 }
+
+/// `KINORA_DEBUG_RT_AUTO` fires once.
+#[cfg(debug_assertions)]
+static AUTO_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 mod tests {
