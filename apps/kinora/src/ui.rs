@@ -15,7 +15,7 @@ mod tracks;
 use iced::widget::{
     Space, button, column, container, mouse_area, row, scrollable, stack, text, tooltip,
 };
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 use crate::app::{App, Message, View, fmt_time};
 use crate::icons::{self, Icon};
@@ -87,6 +87,22 @@ fn icon_button<'a>(
 }
 
 fn action<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message) -> El<'a> {
+    action_on(t, icon, label, msg, None)
+}
+
+/// Like `action`, with a resting background so the button's edge lines up with the text above
+/// it in a left-aligned column (panels, settings).
+fn action_filled<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message, on: Color) -> El<'a> {
+    action_on(t, icon, label, msg, Some(on))
+}
+
+fn action_on<'a>(
+    t: Tokens,
+    icon: Icon,
+    label: &'a str,
+    msg: Message,
+    base: Option<Color>,
+) -> El<'a> {
     button(
         container(
             row![
@@ -100,9 +116,44 @@ fn action<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message) -> El<'a> {
     )
     .padding([0, 12])
     .height(t.ctl_h)
-    .style(style::ghost(t))
+    .style(style::action(t, base))
     .on_press(msg)
     .into()
+}
+
+/// A pill choice (segmented-control style): a hairline border, and an accent ring when selected.
+pub(super) fn chip<'a>(t: Tokens, label: &'a str, selected: bool, msg: Message) -> El<'a> {
+    chip_with(
+        t,
+        txt(label, t.md, if selected { t.accent } else { t.text }),
+        selected,
+        msg,
+    )
+}
+
+pub(super) fn chip_with<'a>(
+    t: Tokens,
+    label: iced::widget::Text<'a>,
+    selected: bool,
+    msg: Message,
+) -> El<'a> {
+    button(container(label).center_y(Length::Fill))
+        .padding([0, 16])
+        .height(t.ctl_h)
+        .style(move |th, status| {
+            let mut s = style::action(t, Some(t.surface))(th, status);
+            s.border = Border::default()
+                .rounded(t.r_sm)
+                .width(if selected { 2.0 } else { 1.0 })
+                .color(if selected {
+                    t.accent
+                } else {
+                    style::alpha(t.text, 0.12)
+                });
+            s
+        })
+        .on_press(msg)
+        .into()
 }
 
 fn pin_icon(pinned: bool) -> Icon {
@@ -414,17 +465,35 @@ impl App {
                 };
                 recent = recent.push(
                     button(
-                        row![
-                            media_thumb(t, self.posters.get(&entry.path), Icon::Film, 72.0, 40.5),
-                            txt(entry.title.as_str(), t.md, t.text)
-                                .font(style::semibold())
-                                .width(Length::Fill)
-                                .wrapping(text::Wrapping::None),
-                            txt(detail, t.sm, t.muted),
-                            Icon::ChevronRight.view(20.0, t.muted),
-                        ]
-                        .spacing(16)
-                        .align_y(Alignment::Center),
+                        container(
+                            row![
+                                media_thumb(
+                                    t,
+                                    self.posters.get(&entry.path),
+                                    Icon::Film,
+                                    72.0,
+                                    40.5
+                                ),
+                                with_tip(
+                                    t,
+                                    container(
+                                        txt(entry.title.as_str(), t.md, t.text)
+                                            .font(style::semibold())
+                                            .wrapping(text::Wrapping::None),
+                                    )
+                                    .width(Length::Fill)
+                                    .clip(true)
+                                    .into(),
+                                    entry.title.as_str(),
+                                    tooltip::Position::Top,
+                                ),
+                                txt(detail, t.sm, t.muted),
+                                Icon::ChevronRight.view(20.0, t.muted),
+                            ]
+                            .spacing(16)
+                            .align_y(Alignment::Center),
+                        )
+                        .center_y(Length::Fill),
                     )
                     .padding(Padding {
                         left: 0.0,

@@ -4,7 +4,7 @@ use iced::widget::{button, column, container, row, scrollable, stack};
 use iced::{Alignment, Color, Length, Padding};
 use kinora_theme::Placement;
 
-use super::{El, action, space, txt};
+use super::{El, action_filled, chip, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::{self, Icon};
 use crate::style::{self, Tokens};
@@ -15,24 +15,28 @@ impl App {
             (Tab::Appearance, "Appearance", Icon::Appearance),
             (Tab::Playback, "Playback", Icon::Play),
             (Tab::Subtitles, "Subtitles", Icon::Subtitles),
+            (Tab::Shortcuts, "Shortcuts", Icon::Keyboard),
             (Tab::Together, "Watch Together", Icon::Together),
             (Tab::Privacy, "Privacy", Icon::Privacy),
         ];
         let compact = self.win_size.width < 760.0;
         let tab_button = |(tab, label, icon): (Tab, &'static str, Icon)| {
-            let selected = self.tab == tab || (tab == Tab::Playback && self.tab == Tab::Shortcuts);
+            let selected = self.tab == tab;
             let color = if selected { t.accent } else { t.text };
             button(
-                row![
-                    icon.view(20.0, color),
-                    txt(label, t.md, color).font(if selected {
-                        style::bold()
-                    } else {
-                        style::font()
-                    }),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        icon.view(20.0, color),
+                        txt(label, t.md, color).font(if selected {
+                            style::bold()
+                        } else {
+                            style::font()
+                        }),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .center_y(Length::Fill),
             )
             .padding([0, 8])
             .height(40)
@@ -47,12 +51,24 @@ impl App {
             Tab::Together => settings_section(
                 t,
                 "Watch Together",
-                "Room and invite settings will be available with Watch Together.",
+                "Start or join a room from the Watch Together button. Video streams directly between devices, and nothing is uploaded to a server.",
+                None,
             ),
             Tab::Privacy => settings_section(
                 t,
                 "Privacy",
-                "Playback history is stored on this device. Use Clear history to remove saved entries.",
+                "Playback history and resume positions are stored on this device only.",
+                Some(
+                    button(
+                        container(txt("Clear history", t.md, t.text).font(style::bold()))
+                            .center_y(Length::Fill),
+                    )
+                    .padding([0, 12])
+                    .height(t.ctl_h)
+                    .style(style::action(t, Some(t.surface)))
+                    .on_press_maybe((!self.recents.is_empty()).then_some(Message::ClearRecent))
+                    .into(),
+                ),
             ),
         };
         let body: El<'_> = if compact {
@@ -113,8 +129,14 @@ impl App {
                     color_block(tokens.accent, 12),
                 ])
                 .width(Length::Fill)
-                .height(80)
-                .style(style::outline(tokens.border, 1.0, 0.0));
+                .height(80);
+                // A hairline in the current theme's border colour keeps a preview that matches
+                // the page background (Midnight on Midnight) visible.
+                let swatch = stack![
+                    swatch,
+                    container(space().width(Length::Fill).height(Length::Fill))
+                        .style(style::outline(style::alpha(t.text, 0.22), 1.0, 0.0))
+                ];
                 choices = choices.push(choice(
                     t,
                     swatch.into(),
@@ -152,12 +174,15 @@ impl App {
             layouts = layouts.push(choices);
         }
         let motion = button(
-            row![
-                txt(self.motion_label(), t.md, t.text).font(style::bold()),
-                Icon::ChevronDown.view(20.0, t.text),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            container(
+                row![
+                    txt(self.motion_label(), t.md, t.text).font(style::bold()),
+                    Icon::ChevronDown.view(20.0, t.text),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .center_y(Length::Fill),
         )
         .padding([0, 12])
         .height(t.ctl_h)
@@ -188,16 +213,8 @@ impl App {
     }
 
     fn playback_tab(&self, t: Tokens) -> El<'_> {
-        let quality = |label, selected, bicubic| {
-            button(
-                container(txt(label, t.md, if selected { t.accent } else { t.text }))
-                    .center_y(Length::Fill),
-            )
-            .padding([0, 12])
-            .height(t.ctl_h)
-            .style(style::ghost(t))
-            .on_press(Message::SetBicubic(bicubic))
-        };
+        let quality =
+            |label, selected, bicubic| chip(t, label, selected, Message::SetBicubic(bicubic));
         column![
             txt("Playback", t.xl, t.text).font(style::bold()),
             txt("Video scaling", t.lg, t.text).font(style::bold()),
@@ -211,11 +228,12 @@ impl App {
                 quality("Linear", !self.cfg.bicubic, false)
             ]
             .spacing(8),
-            action(
+            action_filled(
                 t,
-                Icon::ChevronRight,
+                Icon::Keyboard,
                 "Keyboard shortcuts",
-                Message::SettingsTab(Tab::Shortcuts)
+                Message::SettingsTab(Tab::Shortcuts),
+                t.surface
             ),
         ]
         .spacing(16)
@@ -223,13 +241,21 @@ impl App {
     }
 }
 
-fn settings_section<'a>(t: Tokens, heading: &'a str, description: &'a str) -> El<'a> {
-    column![
+fn settings_section<'a>(
+    t: Tokens,
+    heading: &'a str,
+    description: &'a str,
+    action: Option<El<'a>>,
+) -> El<'a> {
+    let mut section = column![
         txt(heading, t.xl, t.text).font(style::bold()),
         txt(description, t.md, t.muted)
     ]
-    .spacing(24)
-    .into()
+    .spacing(24);
+    if let Some(action) = action {
+        section = section.push(action);
+    }
+    section.into()
 }
 
 fn color_block(color: Color, portion: u16) -> El<'static> {
@@ -254,7 +280,17 @@ fn choice<'a>(
     if selected {
         name = name.push(txt("· Selected", t.xs, t.muted).font(style::semibold()));
     }
-    button(column![preview, name].spacing(8))
+    // The ring is always laid out (transparent when unselected) so selecting never shifts content.
+    let ring = if selected {
+        t.accent
+    } else {
+        Color::TRANSPARENT
+    };
+    let preview = container(preview)
+        .width(Length::Fill)
+        .padding(3)
+        .style(style::outline(ring, 2.0, 2.0));
+    button(column![preview, container(name).padding([0, 3])].spacing(5))
         .width(Length::FillPortion(1))
         .padding(0)
         .clip(true)
