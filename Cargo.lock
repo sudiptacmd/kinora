@@ -3331,7 +3331,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kinora"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "async-channel",
  "blake3",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-audio"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "cpal",
  "criterion",
@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-core"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "bytes",
  "serde",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-image"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "criterion",
  "fast_image_resize",
@@ -3396,7 +3396,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-media"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "bytes",
  "crossbeam-channel",
@@ -3417,7 +3417,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-render"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "bytemuck",
  "iced",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-subtitle"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "encoding_rs",
  "serde_json",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-theme"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3447,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-together"
-version = "1.0.0"
+version = "0.1.0-beta"
 dependencies = [
  "async-channel",
  "blake3",

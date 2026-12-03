@@ -6,7 +6,7 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0-beta] - Unreleased
+## [0.1.0-beta] - 2026-12-03
 
 First public beta.
 
