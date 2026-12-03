@@ -10,6 +10,11 @@ pub(super) fn configure(name: &str, encoder: &mut codec::encoder::video::Video) 
     if name != "h264_vaapi" {
         return Ok(());
     }
+    if !crate::ffmpeg::hw::vaapi_available() {
+        return Err(MediaError::Ffmpeg(
+            "VAAPI is unavailable (libva-drm.so.2 not found)".into(),
+        ));
+    }
     let mut device = ptr::null_mut();
     // SAFETY: libavutil initializes device through the output pointer. Once the
     // pool has been allocated it holds its own reference to the device.

@@ -16,9 +16,43 @@ pub fn preferred_device_type() -> Option<ffi::AVHWDeviceType> {
     } else if cfg!(target_os = "macos") {
         Some(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
     } else if cfg!(target_os = "linux") {
-        Some(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)
+        vaapi_available().then_some(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)
     } else {
         None
+    }
+}
+
+/// Whether VAAPI can be used at all. FFmpeg builds that load libva at runtime (such as the
+/// bundled BtbN builds) abort the whole process inside `av_hwdevice_ctx_create` when
+/// `libva-drm.so.2` is missing, so check for the library ourselves first. Cached.
+pub fn vaapi_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *AVAILABLE.get_or_init(|| {
+            // SAFETY: dlopen/dlclose with a valid NUL-terminated name; the handle is only
+            // used to close it again, and libva-drm has no load-time side effects we rely on.
+            let ok = unsafe {
+                let handle = libc::dlopen(
+                    c"libva-drm.so.2".as_ptr(),
+                    libc::RTLD_NOW | libc::RTLD_LOCAL,
+                );
+                if handle.is_null() {
+                    false
+                } else {
+                    libc::dlclose(handle);
+                    true
+                }
+            };
+            if !ok {
+                tracing::info!("libva-drm.so.2 not found; VAAPI hardware video disabled");
+            }
+            ok
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
     }
 }
 

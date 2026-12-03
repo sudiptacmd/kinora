@@ -48,6 +48,7 @@ const QUEUE: usize = 8;
 /// A packet that waited longer than this is stale for a live call and dropped unprocessed.
 const STALE: Duration = Duration::from_millis(300);
 /// The worker owes a reply within this long, or it is considered hung and replaced.
+#[cfg_attr(not(unix), allow(dead_code))] // the read timeout is only applied on Unix pipes
 const HANG: Duration = Duration::from_secs(2);
 /// Time allowed for the worker to start and lock itself down.
 const STARTUP: Duration = Duration::from_secs(10);
@@ -192,6 +193,8 @@ pub(super) fn run_worker(parent: u32) -> io::Result<()> {
                         _ => libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0),
                     };
                 }
+                #[cfg(not(unix))]
+                let _ = kind;
                 return Err(io::Error::other("sandbox allowed the probe"));
             }
             Command::Open { .. } => return Err(wire::invalid()),
