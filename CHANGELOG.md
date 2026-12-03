@@ -6,7 +6,7 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
-Watch Together v2 (targeting v0.2.0-beta).
+Watch Together v2: talk and see each other while you watch.
 
 ### Added
 - Voice chat in the room: microphone with echo cancellation, noise suppression and automatic gain, voice
@@ -27,10 +27,16 @@ Watch Together v2 (targeting v0.2.0-beta).
   everyone to Original with a message. Lower tiers are lighter (360p 450 kbps video, Opus 96 kbps).
 - Changing the speaker in Settings or the mic menu moves the movie's sound to that device immediately, and an
   unplugged output falls back to the system default.
+- Slow connections: a guest on Auto measures the link before playing and starts on the quality that fits
+  (first picture in about 2 s on a 1 Mbit/s link), steps straight down when the link collapses and back up to
+  Original seamlessly when it recovers. Each guest's bandwidth goes to voice first, then the movie, then cameras,
+  which step down to a lower resolution or pause (with a "Low bandwidth" tile) before the movie stalls.
 - Microphone and camera start in the background, so an operating system permission prompt cannot freeze the
   window; denied access shows how to allow it on your system.
 
 ### Fixed
+- Linux: Kinora no longer crashes when probing for VAAPI hardware video on systems without `libva-drm`; a
+  hardware decoder or encoder that fails falls back to software.
 - People in a room are named by their profile or "Guest 1", "Guest 2" and so on, never by a network id, in the
   roster, tiles, join requests and chat.
 - Room settings toggles were clipped by the scrollbar; quick menus now draw above camera tiles.

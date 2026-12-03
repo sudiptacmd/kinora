@@ -220,10 +220,17 @@ mod tests {
         let b = FakeMicBackend::new(FakeSignal::Sine(440.0));
         let mut m = b.open(None).unwrap();
         let mut v = Vec::new();
+        let start = std::time::Instant::now();
         m.read(&mut v);
         std::thread::sleep(std::time::Duration::from_millis(100));
         m.read(&mut v);
-        assert!((3000..8000).contains(&v.len()), "{}", v.len());
+        // Compare with the time that really passed: CI sleeps can overshoot a lot.
+        let expected = start.elapsed().as_secs_f64() * 48_000.0;
+        let got = v.len() as f64;
+        assert!(
+            got > expected * 0.5 && got < expected * 1.5 + 960.0,
+            "{got} vs {expected}"
+        );
         assert!(v.iter().any(|x| x.abs() > 0.2));
     }
 
