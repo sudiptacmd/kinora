@@ -285,6 +285,22 @@ pub struct LinkStats {
     pub rtt_ms: u32,
     pub loss: f32,
     pub relayed: bool,
+    /// How far the host holds back the cameras it sends to this person so the movie and voice
+    /// keep their share of the link (the host sets it; the person's tiles show it).
+    #[serde(default)]
+    pub cam_limit: CamLimit,
+}
+
+/// Cameras sent to one person, as limited by their link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CamLimit {
+    /// Whatever the senders produce.
+    #[default]
+    Full,
+    /// At most this tier.
+    Tier(CamTier),
+    /// None at all: the link has no room beyond voice and the movie.
+    Paused,
 }
 
 /// Errors from the engine traits.
@@ -513,6 +529,7 @@ mod tests {
             rtt_ms: 40,
             loss: 0.01,
             relayed: true,
+            cam_limit: CamLimit::Tier(CamTier::Low),
         });
         for t in Tier::ALL {
             rt(&t);

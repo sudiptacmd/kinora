@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use kinora_core::Micros;
 use kinora_core::PlaybackState;
-use kinora_core::rt::{MediaState, MicState, ParticipantId, Tier, VoiceEngine};
+use kinora_core::rt::{CamLimit, CamTier, MediaState, MicState, ParticipantId, Tier, VoiceEngine};
 use kinora_voice::testing::SimOutput;
 use kinora_voice::{FakeMicBackend, FakeSignal, RtVoiceEngine, VoiceConfig};
 
@@ -187,6 +187,10 @@ struct Report {
     voice_gap_ms: u64,
     /// Likewise reaching the host from the guest (0 when the guest is not talking).
     voice_gap_up_ms: u64,
+    /// The camera limit the guest was last told (the host's budget for its link).
+    cam_limit: CamLimit,
+    /// The tier the host's camera was last told to encode at.
+    host_cam_tier: Option<CamTier>,
 }
 
 impl Report {
@@ -530,6 +534,18 @@ async fn play(host: &HostSession, guest: GuestSession, scenario: Scenario) -> Re
         let now = Instant::now();
         run.advance(now, now - last);
         last = now;
+        if let Some(me) = run.guest.room().participant_id() {
+            run.report.cam_limit = run
+                .guest
+                .room()
+                .subscribe()
+                .borrow()
+                .participants
+                .iter()
+                .find(|p| p.id == me)
+                .map_or(CamLimit::Full, |p| p.route_quality.cam_limit);
+        }
+        run.report.host_cam_tier = host.room().camera_budget().map(|b| b.tier);
         let (down, up) = crate::rt::voice_arrivals_by_direction();
         if down.packets > 20 {
             run.report.voice_gap_ms = run.report.voice_gap_ms.max(down.max_gap_ms);
@@ -761,4 +777,47 @@ async fn voice_stays_continuous_both_ways_while_the_movie_switches_tiers() {
         report.voice_gap_up_ms > 0,
         "the guest's voice never arrived"
     );
+}
+
+/// The budget: on a 1 Mbit/s guest link voice and the movie come first and the host's camera is
+/// held back to what is left (the lowest tier) instead of pushing the movie into stalls. On a
+/// fast link it is not touched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_one_megabit_guest_gets_voice_and_the_movie_first_and_a_small_camera() {
+    let Some((_clip, host, guest, _voice)) = rig(LENGTH, "budget").await else {
+        eprintln!("ffmpeg CLI cannot make a fixture: skipping");
+        return;
+    };
+    let report = play(
+        &host,
+        guest,
+        Scenario {
+            secs: 30.0,
+            rates: &[(0.0, 1_000_000)],
+            choice: None,
+            auto_at: None,
+            guest_talks: true,
+        },
+    )
+    .await;
+    eprintln!(
+        "SMOOTH budget 1 Mbit/s: camera limit {:?}, host camera {:?}, tiers {:?}, stalls {:?}",
+        report.cam_limit, report.host_cam_tier, report.tiers, report.stalls
+    );
+    assert!(
+        report.start_ms <= 3_000,
+        "movie took {} ms to start",
+        report.start_ms
+    );
+    assert!(
+        report.longest_after(0.0) <= 500,
+        "stalls {:?}",
+        report.stalls
+    );
+    assert_eq!(
+        report.cam_limit,
+        CamLimit::Tier(CamTier::Low),
+        "camera not held back"
+    );
+    assert_eq!(report.host_cam_tier, Some(CamTier::Low));
 }

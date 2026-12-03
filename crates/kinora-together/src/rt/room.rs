@@ -8,14 +8,14 @@ use crossbeam_channel::{Receiver, Sender};
 use iroh::EndpointId;
 use kinora_core::rt::consts::{KEYFRAME_REQUEST_MIN_INTERVAL_MS, MAX_PARTICIPANTS};
 use kinora_core::rt::{
-    AudioPacket, CamBudget, CamState, CamTier, EncodedVideoFrame, KeyframeRequest, LinkStats,
-    MediaKind, MediaState, MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy, RtError,
-    RtResult, Subscription, Tier, VideoCodec, VideoFrameHeader,
+    AudioPacket, CamBudget, CamLimit, CamState, CamTier, EncodedVideoFrame, KeyframeRequest,
+    LinkStats, MediaKind, MediaState, MicState, ParticipantId, PeerPolicy, RoomControl, RoomPolicy,
+    RtError, RtResult, Subscription, Tier, VideoCodec, VideoFrameHeader,
 };
 use tokio::sync::{mpsc, watch};
 
 use super::media::PeerLink;
-use super::qos::Bucket;
+use super::qos::{self, Bucket, CamGovernor};
 use crate::protocol::{
     ClosedReason, Dialect, JoinMode, JoinRejectReason, Message, MovieStream, Participant, Profile,
     RoomState, RosterDelta, ViewerQuality, Welcome,
@@ -112,6 +112,10 @@ struct Peer {
     voice_frames: Bucket,
     video: Bucket,
     frames: Bucket,
+    /// Bitrate of the movie tier this guest plays now (0 until it says; then the room's movie).
+    movie_bps: u64,
+    /// How much camera this guest's link affords after voice and the movie.
+    cam: CamGovernor,
 }
 
 #[derive(Debug)]
@@ -312,6 +316,8 @@ impl Room {
                 voice_frames: Bucket::default(),
                 video: Bucket::default(),
                 frames: Bucket::default(),
+                movie_bps: 0,
+                cam: CamGovernor::default(),
             },
         );
         let mut roster = data.snapshot.participants.clone();
@@ -394,13 +400,41 @@ impl Room {
     }
 
     pub(crate) fn update_link(&self, id: ParticipantId, stats: LinkStats) {
+        let movie_default = self.0.movie_bps;
+        let participants = self.data().snapshot.participants.len();
         let mut data = self.data();
         if let Ok(host) = data.authority()
             && let Some(peer) = host.peers.get_mut(&id)
         {
-            peer.participant.route_quality = stats;
+            let movie = if peer.mode == JoinMode::Stream {
+                if peer.movie_bps > 0 {
+                    peer.movie_bps
+                } else {
+                    movie_default
+                }
+            } else {
+                0
+            };
+            let affordable = qos::video_tier(stats, movie, participants);
+            peer.cam.update(Instant::now(), affordable);
+            peer.participant.route_quality = LinkStats {
+                cam_limit: match peer.cam.level() {
+                    Some(CamTier::High) => CamLimit::Full,
+                    Some(tier) => CamLimit::Tier(tier),
+                    None => CamLimit::Paused,
+                },
+                ..stats
+            };
             data.update_roster();
             self.publish(&data);
+        }
+    }
+
+    /// The movie tier a guest plays now, so the camera budget counts what it really receives.
+    pub(crate) fn set_peer_movie_bps(&self, id: ParticipantId, bps: u64) {
+        let mut data = self.data();
+        if let Ok(peer) = data.peer_mut(id) {
+            peer.movie_bps = bps;
         }
     }
 
@@ -654,8 +688,20 @@ impl Data {
 
     fn cam_budget(&self, id: ParticipantId) -> CamBudget {
         if id.is_host() {
+            // The host sends one camera stream to everyone: it follows the guest whose link
+            // affords least (a guest with no room for a camera at all is simply sent none).
+            let tier = match &self.role {
+                Role::Host(host) => host
+                    .peers
+                    .values()
+                    .filter(|p| p.active)
+                    .filter_map(|p| p.cam.level())
+                    .min()
+                    .unwrap_or(CamTier::High),
+                Role::Guest(_) => CamTier::High,
+            };
             return CamBudget {
-                tier: CamTier::High,
+                tier,
                 max_kbps: None,
             };
         }

@@ -257,6 +257,8 @@ pub struct State {
     /// The viewer's own movie quality choice and what Auto resolved to.
     pub quality: Tier,
     pub quality_active: Tier,
+    /// How far the host holds back the cameras sent to me so the movie and voice keep their share.
+    pub cam_limit: kinora_core::rt::CamLimit,
     /// Menu items from the guest ABR (tier, why it cannot be picked); empty until the host has
     /// advertised its capabilities.
     pub quality_options: Vec<(Tier, Option<String>)>,
@@ -480,6 +482,7 @@ impl State {
             camera_device: rt.camera_device.clone(),
             quality: Tier::Auto,
             quality_active: Tier::P480,
+            cam_limit: kinora_core::rt::CamLimit::Full,
             quality_options: Vec::new(),
             policy: RoomPolicy::default(),
             settings_open: false,
@@ -1456,6 +1459,13 @@ impl State {
             }
         }
         self.parts = parts;
+        self.cam_limit = snap
+            .participants
+            .iter()
+            .find(|p| p.id == me)
+            .map_or(kinora_core::rt::CamLimit::Full, |p| {
+                p.route_quality.cam_limit
+            });
         self.policy = snap.state.policy;
         self.enforce_local_policy()
     }

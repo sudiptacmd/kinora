@@ -580,11 +580,11 @@ async fn read_guest_control(
                     Message::KeyframeRequest(req) => pass.room.keyframe(pass.id, req),
                     Message::ViewerChoice(choice) => pass.room.viewer_choice(pass.id, choice),
                     Message::MoviePlaying(tier) if pass.movie.is_some() => {
-                        pass.movie.expect("movie host").playing(
-                            pass.id,
-                            tier,
-                            pass.room.movie_cap(pass.id),
-                        );
+                        let movie = pass.movie.expect("movie host");
+                        movie.playing(pass.id, tier, pass.room.movie_cap(pass.id));
+                        // What the guest receives now counts against its link in the camera budget.
+                        pass.room
+                            .set_peer_movie_bps(pass.id, movie.bitrate_of(tier).unwrap_or(0));
                     }
                     Message::LinkReport(bps) => pass.goodput.store(bps, Ordering::Relaxed),
                     _ => return Err(ProtocolError::Unexpected("guest control message").into()),

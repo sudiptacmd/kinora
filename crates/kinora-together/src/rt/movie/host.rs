@@ -292,6 +292,11 @@ impl HostMovie {
         }
     }
 
+    /// Bitrate of a tier in the catalog; None for the original (the room knows its own).
+    pub(crate) fn bitrate_of(&self, tier: Tier) -> Option<u64> {
+        self.state().catalog.as_ref().and_then(|c| c.bitrate(tier))
+    }
+
     pub(crate) fn original_allowed(&self, cap: Tier) -> bool {
         original_allowed(&self.state(), cap)
     }

@@ -486,7 +486,11 @@ impl App {
                     blur_radius: 16.0,
                 })
         });
-        let video: El<'a> = match self.rt.frame(id) {
+        // The host holds cameras back from a link that has no room for them: say so, and when
+        // none are sent show the avatar rather than a frozen picture.
+        let limited = !p.you && self.rt.cam_limit != kinora_core::rt::CamLimit::Full;
+        let paused = !p.you && self.rt.cam_limit == kinora_core::rt::CamLimit::Paused;
+        let video: El<'a> = match self.rt.frame(id).filter(|_| !paused) {
             Some((frame, serial)) => shader(TileProgram {
                 id: u32::from(id),
                 frame: Some(frame.clone()),
@@ -522,6 +526,11 @@ impl App {
         }
         if !p.you && p.signal <= 1 {
             name = name.push(signal_icon(p.signal).view(13.0, t.danger));
+        }
+        if limited {
+            name = name.push(
+                txt("Low bandwidth", t.xs, t.muted).wrapping(iced::widget::text::Wrapping::None),
+            );
         }
         let scrim_radius = border::bottom(RADIUS);
         let scrim = container(

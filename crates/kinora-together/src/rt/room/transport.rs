@@ -9,8 +9,8 @@ use kinora_core::rt::{
 };
 
 use super::{Data, Role, Room, guest_message, legacy};
+use crate::protocol::Message;
 use crate::protocol::media::{encode_audio, encode_video_header};
-use crate::protocol::{JoinMode, Message};
 use crate::rt::media::{PeerLink, VideoSend};
 use crate::rt::{link_stats, qos};
 
@@ -139,17 +139,11 @@ impl Room {
         let Some(peer) = host.peers.get(&to) else {
             return false;
         };
+        // The host's budget for this guest's link (voice and the movie first) decides.
         data.accepts(to, header.sender, MediaKind::Camera)
-            && qos::video_tier(
-                peer.participant.route_quality,
-                if peer.mode == JoinMode::Stream {
-                    self.0.movie_bps
-                } else {
-                    0
-                },
-                data.snapshot.participants.len(),
-            )
-            .is_some_and(|tier| header.tier <= tier)
+            && !(peer.participant.route_quality.relayed
+                && peer.participant.route_quality.rtt_ms > 300)
+            && peer.cam.level().is_some_and(|tier| header.tier <= tier)
     }
 
     pub(crate) fn allow_inbound_video(&self, header: &VideoFrameHeader) -> bool {

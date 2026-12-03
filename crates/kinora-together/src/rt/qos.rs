@@ -43,6 +43,15 @@ pub(crate) fn range_priority(urgent: bool) -> PriorityClass {
     }
 }
 
+/// Voice reserved per incoming voice stream on a guest's downlink (Opus plus overhead).
+const VOICE_RESERVE_BPS: u64 = 48_000;
+/// Share of the measured goodput the budget plans with: the rest absorbs overhead and swings.
+const BUDGET_SHARE_PERCENT: u64 = 90;
+
+/// The highest camera tier that fits one guest's downlink after voice and the movie have their
+/// share, or `None` when not even the lowest does (the cameras pause for that guest). Voice is
+/// reserved first, then the movie tier the guest plays (`movie_bps`, its own tier's bitrate, not
+/// the original's), then cameras share what is left. Unknown goodput does not limit.
 pub(crate) fn video_tier(stats: LinkStats, movie_bps: u64, participants: usize) -> Option<CamTier> {
     if stats.relayed && stats.rtt_ms > 300 {
         return None;
@@ -51,12 +60,65 @@ pub(crate) fn video_tier(stats: LinkStats, movie_bps: u64, participants: usize) 
         return Some(CamTier::High);
     }
     let streams = participants.saturating_sub(1).max(1) as u64;
-    let reserved = movie_bps.saturating_mul(12) / 10 + 48_000 * streams;
-    let per_camera = stats.goodput_bps.saturating_sub(reserved) / streams;
+    let capacity = stats.goodput_bps / 100 * BUDGET_SHARE_PERCENT;
+    let reserved = movie_bps.saturating_mul(107) / 100 + VOICE_RESERVE_BPS * streams;
+    let per_camera = capacity.saturating_sub(reserved) / streams;
     CamTier::ALL
         .into_iter()
         .rev()
         .find(|tier| u64::from(tier.wire_kbps()) * 1000 <= per_camera)
+}
+
+/// How long a better camera tier must be affordable before the cameras step back up.
+const CAM_UP_AFTER: Duration = Duration::from_secs(8);
+
+/// Camera level for one guest: down at once, up one tier at a time after a sustained margin.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CamGovernor {
+    level: Option<CamTier>,
+    better_since: Option<Instant>,
+}
+
+impl Default for CamGovernor {
+    fn default() -> Self {
+        Self {
+            level: Some(CamTier::High),
+            better_since: None,
+        }
+    }
+}
+
+fn rank(tier: Option<CamTier>) -> u8 {
+    tier.map_or(0, |tier| 1 + tier as u8)
+}
+
+impl CamGovernor {
+    pub(crate) fn level(&self) -> Option<CamTier> {
+        self.level
+    }
+
+    /// Feed what the budget affords now. Returns true when the level changed.
+    pub(crate) fn update(&mut self, now: Instant, affordable: Option<CamTier>) -> bool {
+        let before = self.level;
+        if rank(affordable) < rank(self.level) {
+            self.level = affordable;
+            self.better_since = None;
+        } else if rank(affordable) > rank(self.level) {
+            let since = *self.better_since.get_or_insert(now);
+            if now.duration_since(since) >= CAM_UP_AFTER {
+                self.level = match self.level {
+                    None => Some(CamTier::Low),
+                    Some(CamTier::Low) => Some(CamTier::Standard),
+                    Some(_) => Some(CamTier::High),
+                }
+                .filter(|next| rank(Some(*next)) <= rank(affordable));
+                self.better_since = None;
+            }
+        } else {
+            self.better_since = None;
+        }
+        self.level != before
+    }
 }
 
 pub(crate) fn video_deadline(keyframe: bool) -> tokio::time::Instant {
@@ -129,12 +191,49 @@ mod tests {
     }
 
     #[test]
+    fn one_megabit_guest_gets_voice_and_the_movie_first_then_a_small_camera() {
+        let stats = |goodput_bps| LinkStats {
+            goodput_bps,
+            ..LinkStats::default()
+        };
+        // 360p tier (about 0.55 Mbit/s), voice from the host, one camera: 1 Mbit/s only fits the
+        // lowest camera tier; 0.8 Mbit/s fits none (the camera pauses, the movie plays on).
+        assert_eq!(video_tier(stats(1_000_000), 546_000, 2), Some(CamTier::Low));
+        assert_eq!(video_tier(stats(800_000), 546_000, 2), None);
+        assert_eq!(
+            video_tier(stats(2_000_000), 546_000, 2),
+            Some(CamTier::High)
+        );
+    }
+
+    #[test]
+    fn cameras_step_down_at_once_and_up_one_tier_after_a_sustained_margin() {
+        let start = Instant::now();
+        let mut gov = CamGovernor::default();
+        assert_eq!(gov.level(), Some(CamTier::High));
+        assert!(gov.update(start, Some(CamTier::Low)));
+        assert_eq!(gov.level(), Some(CamTier::Low));
+        // A brief improvement does nothing; a sustained one climbs a tier at a time.
+        assert!(!gov.update(start + Duration::from_secs(1), Some(CamTier::High)));
+        assert!(!gov.update(start + Duration::from_secs(8), Some(CamTier::High)));
+        assert!(gov.update(start + Duration::from_secs(9), Some(CamTier::High)));
+        assert_eq!(gov.level(), Some(CamTier::Standard));
+        // A dip resets the wait.
+        assert!(gov.update(start + Duration::from_secs(10), None));
+        assert_eq!(gov.level(), None);
+        assert!(!gov.update(start + Duration::from_secs(11), Some(CamTier::Low)));
+        assert!(gov.update(start + Duration::from_secs(19), Some(CamTier::Low)));
+        assert_eq!(gov.level(), Some(CamTier::Low));
+    }
+
+    #[test]
     fn governor_keeps_voice_on_slow_paths_and_prefers_lower_camera_tiers() {
         let stats = LinkStats {
             goodput_bps: 10_000_000,
             ..LinkStats::default()
         };
-        assert_eq!(video_tier(stats, 4_000_000, 8), Some(CamTier::High));
+        assert_eq!(video_tier(stats, 3_000_000, 8), Some(CamTier::High));
+        assert_eq!(video_tier(stats, 4_000_000, 8), Some(CamTier::Standard));
         assert_eq!(video_tier(stats, 7_300_000, 8), Some(CamTier::Low));
         assert_eq!(video_tier(stats, 8_000_000, 8), None);
         assert_eq!(
