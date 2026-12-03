@@ -881,8 +881,11 @@ impl State {
     /// Choices in the quality chip: tiers not above the source and not above the host's cap.
     pub fn quality_choices(&self, source_height: u32) -> Vec<Tier> {
         if !self.quality_options.is_empty() {
-            let mut out = vec![Tier::Auto];
-            out.extend(self.quality_options.iter().map(|(t, _)| *t));
+            // The ladder's own list already starts with Auto.
+            let mut out: Vec<Tier> = self.quality_options.iter().map(|(t, _)| *t).collect();
+            if !out.contains(&Tier::Auto) {
+                out.insert(0, Tier::Auto);
+            }
             return out;
         }
         let mut out = vec![Tier::Auto];
