@@ -25,6 +25,7 @@ use kinora_voice::{CpalOutputBackend, MicTest};
 
 use super::live::{self, Live};
 use super::{App, Menu, Message, View};
+use crate::bg;
 use crate::config::RtConfig;
 use crate::fakert::{self, FakeCamera, FakeRoom, FakeVoice};
 use crate::keymap::Action;
@@ -174,6 +175,12 @@ pub enum TileAct {
     HideSelf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    Mic,
+    Cam,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PolicyEdit {
     Lock(bool),
@@ -188,6 +195,9 @@ pub enum Msg {
     Pump(Instant),
     Mic,
     Cam,
+    /// The microphone or camera finished starting (it runs off the UI thread: the first start
+    /// can wait on an operating system permission prompt).
+    Started(Capture, Result<(), RtError>),
     Deafen,
     PttDown,
     PttUp,
@@ -259,6 +269,11 @@ pub struct State {
     /// Synthetic role; real rooms read it from the room phase.
     pub fake_host: bool,
     booted: bool,
+    /// A microphone or camera start is running in the background.
+    pub starting_mic: bool,
+    pub starting_cam: bool,
+    /// A camera pick stopped the camera; restart it on the new device in the background.
+    pub restart_cam: bool,
     /// Width of a docked side panel; new tiles are placed beside it.
     pub reserved_right: f32,
     frames: HashMap<u8, (Arc<VideoFrame>, u64)>,
@@ -304,6 +319,72 @@ pub fn mode_label(mode: MicMode) -> &'static str {
         MicMode::VoiceActivation => "Voice activation",
         MicMode::PushToTalk => "Push to talk",
     }
+}
+
+/// The camera engine and device to start in the background.
+pub type CamStart = (Arc<dyn CameraEngine>, Option<String>);
+
+/// Where to allow a device in the operating system's own settings.
+fn permission_hint(device: &str) -> String {
+    let (os_path, label) = if cfg!(target_os = "macos") {
+        (
+            format!("Open System Settings > Privacy & Security > {device} and turn Kinora on."),
+            "macOS",
+        )
+    } else if cfg!(target_os = "windows") {
+        (
+            format!(
+                "Open Settings > Privacy & security > {device} and allow desktop apps to use it."
+            ),
+            "Windows",
+        )
+    } else {
+        (
+            format!(
+                "Check your system's privacy settings, and that your user can use the {} (for a Flatpak or Snap, allow it in the app's permissions).",
+                device.to_lowercase()
+            ),
+            "Linux",
+        )
+    };
+    tracing::debug!(os = label, "permission hint");
+    os_path
+}
+
+/// Toast for a microphone that could not start.
+pub fn mic_error(error: RtError) -> String {
+    match error {
+        RtError::PermissionDenied => format!(
+            "Microphone access was denied. {}",
+            permission_hint("Microphone")
+        ),
+        RtError::NoDevice(_) => {
+            "No microphone found. Plug one in or pick another from the mic menu.".to_owned()
+        }
+        other => format!("Could not start the microphone: {other}"),
+    }
+}
+
+/// Toast for a camera that could not start.
+pub fn cam_error(error: RtError) -> String {
+    match error {
+        RtError::PermissionDenied => {
+            format!("Camera access was denied. {}", permission_hint("Camera"))
+        }
+        RtError::NoDevice(_) => {
+            "No camera found. Plug one in or pick another from the camera menu.".to_owned()
+        }
+        other => format!("Could not start the camera: {other}"),
+    }
+}
+
+fn start_camera(camera: Arc<dyn CameraEngine>, device: Option<String>) -> Task<Message> {
+    Task::perform(bg::run(move || camera.start(device)), |r| {
+        Message::Rt(Msg::Started(
+            Capture::Cam,
+            r.unwrap_or(Err(RtError::Closed)),
+        ))
+    })
 }
 
 pub fn tier_label(tier: Tier) -> &'static str {
@@ -407,6 +488,9 @@ impl State {
             headphones: rt.headphones,
             fake_host,
             booted: false,
+            starting_mic: false,
+            starting_cam: false,
+            restart_cam: false,
             reserved_right: 0.0,
             frames: HashMap::new(),
             frame_serial: 0,
@@ -576,31 +660,58 @@ impl State {
 
     // ---- microphone ----------------------------------------------------------------------
 
-    /// Toggle the mic. `Err` is a toast.
-    pub fn toggle_mic(&mut self) -> Result<(), String> {
+    fn check_mic_allowed(&self) -> Result<(), String> {
         if !self.you_host() && !self.policy.allow_mic {
             return Err("The host has turned microphones off.".into());
         }
         if !self.me().mic_allowed {
             return Err("The host has turned your microphone off.".into());
         }
+        Ok(())
+    }
+
+    /// Toggle the mic, starting capture on this thread. `Err` is a toast. The app uses
+    /// [`Self::begin_mic`] so a permission prompt cannot freeze the window.
+    pub fn toggle_mic(&mut self) -> Result<(), String> {
+        self.check_mic_allowed()?;
         let next = match self.mic() {
             MicState::Live => MicState::Muted,
             MicState::Muted => MicState::Live,
             MicState::Off => {
-                self.svc.voice.start_capture().map_err(|e| match e {
-                    RtError::PermissionDenied => "Microphone access was denied. Allow Kinora in your system privacy settings.".to_owned(),
-                    RtError::NoDevice(_) => "No microphone found.".to_owned(),
-                    other => format!("Could not start the microphone: {other}"),
-                })?;
+                self.svc.voice.start_capture().map_err(mic_error)?;
                 MicState::Live
             }
         };
+        self.set_mic_live(next);
+        Ok(())
+    }
+
+    fn set_mic_live(&mut self, next: MicState) {
         self.svc.voice.set_mic_state(next);
         self.me_mut().media.mic = next;
         if next != MicState::Live {
             self.me_mut().media.speaking = false;
         }
+    }
+
+    /// Mute or unmute at once; or, when the mic is off, return the engine to start in the
+    /// background (answer with [`Self::finish_mic`]).
+    pub fn begin_mic(&mut self) -> Result<Option<Arc<dyn VoiceEngine>>, String> {
+        self.check_mic_allowed()?;
+        if self.mic() != MicState::Off {
+            return self.toggle_mic().map(|()| None);
+        }
+        if self.starting_mic {
+            return Ok(None);
+        }
+        self.starting_mic = true;
+        Ok(Some(Arc::clone(&self.svc.voice)))
+    }
+
+    pub fn finish_mic(&mut self, started: Result<(), RtError>) -> Result<(), String> {
+        self.starting_mic = false;
+        started.map_err(mic_error)?;
+        self.set_mic_live(MicState::Live);
         Ok(())
     }
 
@@ -637,13 +748,20 @@ impl State {
 
     // ---- camera --------------------------------------------------------------------------
 
-    pub fn toggle_cam(&mut self) -> Result<(), String> {
+    fn check_cam_allowed(&self) -> Result<(), String> {
         if !self.you_host() && !self.policy.allow_cam {
             return Err("The host has turned cameras off.".into());
         }
         if !self.me().cam_allowed {
             return Err("The host has turned your camera off.".into());
         }
+        Ok(())
+    }
+
+    /// Toggle the camera, starting it on this thread (tests, scripted runs). The app uses
+    /// [`Self::begin_cam`].
+    pub fn toggle_cam(&mut self) -> Result<(), String> {
+        self.check_cam_allowed()?;
         if self.cam() == CamState::On {
             self.svc.camera.stop();
             self.me_mut().media.cam = CamState::Off;
@@ -652,14 +770,30 @@ impl State {
         self.svc
             .camera
             .start(self.camera_device.clone())
-            .map_err(|e| match e {
-                RtError::PermissionDenied => {
-                    "Camera access was denied. Allow Kinora in your system privacy settings."
-                        .to_owned()
-                }
-                RtError::NoDevice(_) => "No camera found.".to_owned(),
-                other => format!("Could not start the camera: {other}"),
-            })?;
+            .map_err(cam_error)?;
+        self.finish_cam(Ok(()))
+    }
+
+    /// Turn the camera off at once; or return the engine and device to start in the background
+    /// (answer with [`Self::finish_cam`]).
+    pub fn begin_cam(&mut self) -> Result<Option<CamStart>, String> {
+        self.check_cam_allowed()?;
+        if self.cam() == CamState::On {
+            return self.toggle_cam().map(|()| None);
+        }
+        if self.starting_cam {
+            return Ok(None);
+        }
+        self.starting_cam = true;
+        Ok(Some((
+            Arc::clone(&self.svc.camera),
+            self.camera_device.clone(),
+        )))
+    }
+
+    pub fn finish_cam(&mut self, started: Result<(), RtError>) -> Result<(), String> {
+        self.starting_cam = false;
+        started.map_err(cam_error)?;
         self.me_mut().media.cam = CamState::On;
         self.hide_self = false;
         Ok(())
@@ -693,11 +827,10 @@ impl State {
                 .map_err(|e| format!("Could not switch device: {e}"))?,
             DeviceKind::Camera => {
                 if self.cam() == CamState::On {
+                    // The new device starts in the background (`restart_cam`).
                     self.svc.camera.stop();
-                    self.svc
-                        .camera
-                        .start(id.clone())
-                        .map_err(|e| format!("Could not switch camera: {e}"))?;
+                    self.me_mut().media.cam = CamState::Off;
+                    self.restart_cam = true;
                 }
             }
         }
@@ -736,8 +869,13 @@ impl State {
             .iter()
             .map(|o| (o.tier, o.disabled_reason.clone()))
             .collect();
-        (st.choice == Tier::Auto && st.current < before && st.reason.is_some())
-            .then(|| st.reason.unwrap_or_default().to_owned())
+        let stepped_down = st.choice == Tier::Auto && st.current < before && st.reason.is_some();
+        let encoder_failed = st.current == Tier::Original
+            && before.is_transcoded()
+            && st
+                .reason
+                .is_some_and(|reason| reason.starts_with("Host encoder"));
+        (stepped_down || encoder_failed).then(|| st.reason.unwrap_or_default().to_owned())
     }
 
     /// Choices in the quality chip: tiers not above the source and not above the host's cap.
@@ -1256,10 +1394,13 @@ impl State {
         for p in &snap.participants {
             let prev = old.iter().find(|o| o.id == p.id);
             let you = p.id == me;
+            let guest;
             let name = if you {
                 "You"
             } else if p.profile.name.is_empty() {
-                "Guest"
+                // Never a raw network id: the room-local number is stable for the session.
+                guest = format!("Guest {}", p.id.0);
+                guest.as_str()
             } else {
                 p.profile.name.as_str()
             };
@@ -1516,18 +1657,37 @@ impl App {
         let area = self.rt_area();
         match msg {
             Msg::Pump(at) => {
+                #[cfg(debug_assertions)]
+                self.debug_show();
                 let toasts = self.rt.pump(at);
                 if let Some(t) = toasts.into_iter().next() {
                     self.rt_toast(t);
                 }
             }
-            Msg::Mic => {
-                let r = self.rt.toggle_mic();
+            Msg::Mic => match self.rt.begin_mic() {
+                Ok(Some(voice)) => {
+                    return Task::perform(bg::run(move || voice.start_capture()), |r| {
+                        Message::Rt(Msg::Started(
+                            Capture::Mic,
+                            r.unwrap_or(Err(RtError::Closed)),
+                        ))
+                    });
+                }
+                Ok(None) => self.rt_first_run(),
+                Err(e) => self.rt_toast(e),
+            },
+            Msg::Cam => match self.rt.begin_cam() {
+                Ok(Some((camera, device))) => return start_camera(camera, device),
+                Ok(None) => self.rt.sync_tiles(area),
+                Err(e) => self.rt_toast(e),
+            },
+            Msg::Started(Capture::Mic, result) => {
+                let r = self.rt.finish_mic(result);
                 self.rt_try(r);
                 self.rt_first_run();
             }
-            Msg::Cam => {
-                let r = self.rt.toggle_cam();
+            Msg::Started(Capture::Cam, result) => {
+                let r = self.rt.finish_cam(result);
                 self.rt_try(r);
                 self.rt.sync_tiles(area);
             }
@@ -1567,14 +1727,28 @@ impl App {
             }
             Msg::Pick(kind, id) => {
                 let r = self.rt.pick(kind, id.clone());
+                let mut restart = None;
                 if r.is_ok() {
                     match kind {
                         DeviceKind::Input => self.cfg.rt.mic_device = id,
-                        DeviceKind::Output => self.cfg.rt.speaker_device = id,
-                        DeviceKind::Camera => self.cfg.rt.camera_device = id,
+                        DeviceKind::Output => {
+                            self.cfg.rt.speaker_device = id;
+                            // The movie's own output moves now; voice follows it.
+                            self.engine.reopen_audio();
+                        }
+                        DeviceKind::Camera => {
+                            self.cfg.rt.camera_device = id;
+                            if std::mem::take(&mut self.rt.restart_cam) {
+                                restart = self.rt.begin_cam().ok().flatten();
+                            }
+                        }
                     }
                     self.rt_try(r);
-                    return self.save_config();
+                    let save = self.save_config();
+                    return match restart {
+                        Some((camera, device)) => Task::batch([save, start_camera(camera, device)]),
+                        None => save,
+                    };
                 }
                 self.rt_try(r);
             }
@@ -1903,6 +2077,31 @@ impl App {
 
     /// Scripted states for screenshots (`KINORA_DEBUG_ACTIONS`), debug builds only.
     #[cfg(debug_assertions)]
+    /// Debug builds: `KINORA_DEBUG_SHOW=quality|quick|settings` opens that UI shortly before the
+    /// screenshot (`KINORA_SCREENSHOT_AT`), after the room's own state changes have settled.
+    #[cfg(debug_assertions)]
+    fn debug_show(&mut self) {
+        let Ok(what) = std::env::var("KINORA_DEBUG_SHOW") else {
+            return;
+        };
+        let at = std::env::var("KINORA_SCREENSHOT_AT")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if self.view != View::Player || (self.position as f64) < (at - 3.0) * 1e6 {
+            return;
+        }
+        match what.as_str() {
+            "quality" => self.menu = Menu::Quality,
+            "quick" => self.menu = Menu::Quick,
+            "settings" => {
+                self.together_open = true;
+                self.rt.settings_open = true;
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn rt_debug_action(&mut self, name: &str, value: &str) -> Option<Task<Message>> {
         let area = self.rt_area();
         let m = |s: &mut Self, m: Msg| Some(s.update(Message::Rt(m)));

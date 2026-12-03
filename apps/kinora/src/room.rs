@@ -50,6 +50,8 @@ pub struct Person {
 pub struct JoinPrompt {
     pub id: String,
     pub short: String,
+    /// The name this guest will have in the room ("Guest 2"). Never the raw network id.
+    pub label: String,
     /// The guest already has the file.
     pub sync_only: bool,
 }
@@ -103,6 +105,8 @@ pub struct Room {
     /// Guest only: playback currently matches the host.
     pub in_sync: bool,
     seq: u32,
+    /// Stable "Guest N" numbers by peer id for this session.
+    ordinals: std::collections::HashMap<String, u32>,
 }
 
 /// The first `CHAT_MAX` characters of `text`.
@@ -126,8 +130,8 @@ pub fn initials(name: &str) -> String {
 }
 
 /// Short label for a remote peer.
-pub fn guest_label(short: &str) -> String {
-    format!("Guest {}", short.chars().take(5).collect::<String>())
+pub fn guest_label(n: u32) -> String {
+    format!("Guest {n}")
 }
 
 /// Elapsed time as "now", "3m", "2h".
@@ -196,11 +200,19 @@ impl Room {
     /// A guest asks to join. A repeated request from the same peer replaces the old prompt.
     pub fn request(&mut self, id: String, short: String, sync_only: bool) {
         self.prompts.retain(|p| p.id != id);
+        let label = guest_label(self.ordinal(&id));
         self.prompts.push(JoinPrompt {
             id,
             short,
+            label,
             sync_only,
         });
+    }
+
+    /// "Guest N" number for a peer: assigned in order of first contact, kept for the session.
+    fn ordinal(&mut self, id: &str) -> u32 {
+        let next = self.ordinals.len() as u32 + 1;
+        *self.ordinals.entry(id.to_owned()).or_insert(next)
     }
 
     /// Dismiss a prompt (answered, or the guest went away). Returns it if it existed.
@@ -209,11 +221,12 @@ impl Room {
         Some(self.prompts.remove(at))
     }
 
-    pub fn guest_in(&mut self, id: String, short: &str, sync_only: bool) {
+    pub fn guest_in(&mut self, id: String, _short: &str, sync_only: bool) {
         self.take_prompt(&id);
         self.people.retain(|p| p.id != id);
+        let label = guest_label(self.ordinal(&id));
         self.people.push(Person {
-            label: guest_label(short),
+            label,
             id,
             role: Role::Guest,
             you: false,
@@ -228,11 +241,15 @@ impl Room {
         Some(self.people.remove(at).label)
     }
 
-    pub fn label_of(&self, id: &str, short: &str) -> String {
-        self.people
-            .iter()
-            .find(|p| p.id == id)
-            .map_or_else(|| guest_label(short), |p| p.label.clone())
+    pub fn label_of(&self, id: &str, _short: &str) -> String {
+        self.people.iter().find(|p| p.id == id).map_or_else(
+            || {
+                self.ordinals
+                    .get(id)
+                    .map_or_else(|| "Guest".to_owned(), |n| guest_label(*n))
+            },
+            |p| p.label.clone(),
+        )
     }
 
     /// Validate outgoing chat text. Returns the trimmed text to send.
@@ -404,14 +421,14 @@ mod tests {
         room.guest_in("peer-a".into(), "aaaaa11111", true);
         assert!(room.prompts.is_empty());
         assert_eq!(room.people.len(), 1);
-        assert_eq!(room.people[0].label, "Guest aaaaa");
+        assert_eq!(room.people[0].label, "Guest 1");
 
         // Cancelled prompts disappear, unknown ones are ignored.
         room.request("peer-b".into(), "bbbbb".into(), false);
         assert!(room.take_prompt("peer-b").is_some());
         assert!(room.take_prompt("peer-b").is_none());
 
-        assert_eq!(room.guest_out("peer-a").as_deref(), Some("Guest aaaaa"));
+        assert_eq!(room.guest_out("peer-a").as_deref(), Some("Guest 1"));
         assert!(room.people.is_empty());
         room.reset();
         assert_eq!(room.phase, Phase::Idle);
@@ -537,7 +554,7 @@ mod tests {
 
     #[test]
     fn small_helpers() {
-        assert_eq!(initials("Guest a1b"), "GU");
+        assert_eq!(initials("Guest 1"), "GU");
         assert_eq!(initials("  "), "?");
         let now = Instant::now();
         assert_eq!(ago(now, now), "now");

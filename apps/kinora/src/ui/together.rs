@@ -233,13 +233,9 @@ impl App {
             };
             col = col.push(space().height(12)).push(
                 container(column![
-                    txt(
-                        format!("{} wants to join", room::guest_label(&prompt.short)),
-                        t.md,
-                        t.text
-                    )
-                    .font(style::bold()),
-                    txt(format!("ID {} · {note}", prompt.short), t.xs, t.muted),
+                    txt(format!("{} wants to join", prompt.label), t.md, t.text)
+                        .font(style::bold()),
+                    txt(note, t.xs, t.muted),
                     space().height(10),
                     row![
                         button(
