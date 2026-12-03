@@ -8,9 +8,11 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use kinora_core::{MasterClock, SharedAudioParams};
 
+use crate::devices;
 use crate::dsp::DspControls;
 use crate::engine::{
-    AudioProducer, DEFAULT_BUFFER_MS, EngineHandle, OutputEngine, Shared, engine_pair,
+    AudioProducer, DEFAULT_BUFFER_MS, EngineHandle, OutputEngine, Shared, VoiceIo,
+    engine_pair_voice,
 };
 use crate::error::{AudioError, Result};
 
@@ -21,6 +23,10 @@ pub struct OutputOptions {
     pub buffer_ms: u32,
     /// Shared DSP settings; a fresh set is created when `None`.
     pub dsp: Option<Arc<DspControls>>,
+    /// Output device id (as listed by [`devices::list_output_devices`]) or name. `None` follows
+    /// the system default. A device that cannot be found is an error
+    /// ([`crate::AudioError::DeviceNotFound`]); the caller decides whether to fall back.
+    pub device: Option<String>,
 }
 
 impl Default for OutputOptions {
@@ -28,6 +34,7 @@ impl Default for OutputOptions {
         Self {
             buffer_ms: DEFAULT_BUFFER_MS,
             dsp: None,
+            device: None,
         }
     }
 }
@@ -44,6 +51,8 @@ pub struct AudioOutput {
     sample_rate: u32,
     channels: u16,
     device_name: String,
+    device_id: Option<String>,
+    voice: std::sync::Mutex<Option<VoiceIo>>,
 }
 
 impl std::fmt::Debug for AudioOutput {
@@ -145,15 +154,20 @@ impl AudioOutput {
         options: OutputOptions,
         paused: bool,
     ) -> Result<(Self, AudioProducer)> {
-        let host = cpal::default_host();
-        let device = host.default_output_device().ok_or(AudioError::NoDevice)?;
+        let device = match options.device.as_deref() {
+            Some(wanted) => devices::find_output_device(wanted)?,
+            None => cpal::default_host()
+                .default_output_device()
+                .ok_or(AudioError::NoDevice)?,
+        };
         let device_name = device
             .description()
             .map(|d| d.name().to_string())
             .unwrap_or_default();
+        let device_id = device.id().ok().map(|i| i.to_string());
         let (config, format) = choose_config(&device)?;
         let controls = options.dsp.unwrap_or_default();
-        let (producer, engine, shared) = engine_pair(
+        let (producer, engine, shared, voice) = engine_pair_voice(
             config.sample_rate,
             config.channels,
             options.buffer_ms,
@@ -189,6 +203,8 @@ impl AudioOutput {
                 sample_rate: config.sample_rate,
                 channels: config.channels,
                 device_name,
+                device_id,
+                voice: std::sync::Mutex::new(Some(voice)),
             },
             producer,
         ))
@@ -205,6 +221,26 @@ impl AudioOutput {
     pub fn device_name(&self) -> &str {
         &self.device_name
     }
+    /// Stable id of the opened device (round-trips through [`OutputOptions::device`]).
+    pub fn device_id(&self) -> Option<&str> {
+        self.device_id.as_deref()
+    }
+
+    /// Take the voice ends (aux input and render tap) of this output. Returns `None` after the
+    /// first call. Pair with [`EngineHandle::set_voice_active`] via [`Self::handle`].
+    pub fn take_voice_io(&self) -> Option<VoiceIo> {
+        self.voice.lock().ok().and_then(|mut v| v.take())
+    }
+
+    /// Restart a suspended stream (after [`Self::suspend_if_silent`]) so voice can play.
+    pub fn ensure_running(&self) {
+        if self.suspended.swap(false, Ordering::Relaxed)
+            && let Err(error) = self.stream.play()
+        {
+            self.handle.shared.set_failed();
+            tracing::warn!(%error, "could not resume audio output");
+        }
+    }
 
     /// Fade to silence without consuming queued audio (click-free).
     pub fn pause(&self) {
@@ -215,6 +251,7 @@ impl AudioOutput {
     /// suspend keep using the engine's silent callback.
     pub fn suspend_if_silent(&self) {
         if self.is_paused()
+            && !self.handle.voice_active()
             && self.handle.shared.pause_silent.load(Ordering::Acquire)
             && self.stream.pause().is_ok()
         {

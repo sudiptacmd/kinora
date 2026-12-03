@@ -30,6 +30,9 @@ crossbeam-channel = "0.5"
 ringbuf = "0.6"
 cpal = "0.18"
 rubato = "5"
+ropus = "0.12"
+sonora = "0.3"
+earshot = "2"
 iced = { version = "0.14", default-features = false, features = ["smol"] }
 wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 iroh = "1.5"
@@ -71,3 +74,6 @@ opt-level = 2   # WSOLA stretcher is too slow unoptimised for tests
 
 [profile.dev.package.kinora-capture]
 opt-level = 2   # per-frame colour conversion/scaling is too slow unoptimised for the camera tests
+
+[profile.dev.package.kinora-voice]
+opt-level = 2   # Opus + AEC loops are too slow unoptimised for tests
