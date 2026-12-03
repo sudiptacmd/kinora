@@ -1,12 +1,12 @@
 <#
-Build Kinora's Windows packages: a portable zip and an MSI (WiX v4).
+Build Kinora's Windows packages: a portable zip and an MSI (WiX v5).
 
   pwsh packaging/windows/build-windows.ps1 [-Arch x64|arm64] [-Version 1.0.0] [-SkipBuild]
 
 Needs: Rust MSVC toolchain for the same architecture (build on a native x64 or arm64 machine),
 FFMPEG_DIR pointing at the matching BtbN win64-lgpl-shared / winarm64-lgpl-shared tree,
-LLVM (LIBCLANG_PATH), and for the MSI the WiX CLI:  dotnet tool install --global wix --version 4.0.5
-followed by  wix extension add -g WixToolset.UI.wixext/4.0.5
+LLVM (LIBCLANG_PATH), and for the MSI the WiX CLI:  dotnet tool install --global wix --version 5.0.2
+followed by  wix extension add -g WixToolset.UI.wixext/5.0.2
 Output goes to target\dist.
 #>
 param(

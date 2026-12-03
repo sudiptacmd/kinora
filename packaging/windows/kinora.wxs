@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  WiX v4 source for the Kinora MSI. Build with packaging/windows/build-windows.ps1, or:
+  WiX v5 source for the Kinora MSI. Build with packaging/windows/build-windows.ps1, or:
     wix build -arch x64 -ext WixToolset.UI.wixext -d Version=1.0.0 -d Payload=<dir> -d License=<rtf> `
        -d Icon=apps\kinora\assets\kinora.ico -o Kinora.msi packaging\windows\kinora.wxs
   <Payload> holds kinora.exe, the FFmpeg DLLs and the license documents.

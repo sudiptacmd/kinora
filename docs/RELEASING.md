@@ -35,7 +35,7 @@ made from that build. Asset names are `Kinora-<version>-<os>-<arch>.<ext>`.
 |---|---|---|---|
 | Linux x86_64 | `ubuntu-24.04` | `-linux-x86_64`: `.AppImage`, `.tar.gz`, `.deb`, `.rpm` | `packaging/linux/build-appimage.sh`, then `build-native-packages.sh` |
 | Linux aarch64 | `ubuntu-24.04-arm` | `-linux-aarch64`: `.AppImage`, `.tar.gz`, `.deb`, `.rpm` | same |
-| Windows x64 | `windows-2022` | `-windows-x64`: `.msi`, `.zip` | `packaging/windows/build-windows.ps1 -Arch x64` (WiX v4, `kinora.wxs`) |
+| Windows x64 | `windows-2022` | `-windows-x64`: `.msi`, `.zip` | `packaging/windows/build-windows.ps1 -Arch x64` (WiX v5, `kinora.wxs`) |
 | Windows ARM64 | `windows-11-arm` | `-windows-arm64`: `.msi`, `.zip` | `build-windows.ps1 -Arch arm64` |
 | macOS (Apple Silicon + Intel) | `macos-15` and `macos-15-intel`, merged on `macos-15` | `-macos-universal.dmg` | `packaging/macos/build-macos.sh --app-only` per arch, then `--universal` |
 

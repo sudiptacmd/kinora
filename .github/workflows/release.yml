@@ -298,10 +298,10 @@ jobs:
           $ref = if ($m.Success) { $m.Groups[1].Value } else { 'n9.1' }
           Invoke-WebRequest -Uri "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ref" -OutFile "target/ffmpeg-compliance/ffmpeg-source-$ref.tar.gz"
 
-      - name: Install WiX v4
+      - name: Install WiX v5
         run: |
-          dotnet tool install --global wix --version 4.0.5
-          wix extension add -g WixToolset.UI.wixext/4.0.5
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
 
       - name: Build zip and MSI
         shell: pwsh
@@ -372,7 +372,7 @@ jobs:
         with:
           path: third_party
           # Bump the suffix when the configure flags below change. The key includes the architecture.
-          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-v2
+          key: ffmpeg-n9.1-lgpl-macos-${{ matrix.arch }}-v3
 
       - name: Build an LGPL-only FFmpeg 9.1 from source
         env:
@@ -390,7 +390,7 @@ jobs:
           # No --enable-gpl / --enable-nonfree and no external codec libraries: stays LGPL-2.1+.
           ./configure --prefix="$PWD/../ffmpeg" --enable-shared --disable-static --disable-programs \
             --disable-doc --disable-debug --disable-autodetect \
-            --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox
+            --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox
           make -j"$(sysctl -n hw.ncpu)"
           make install
           cp COPYING.LGPLv2.1 ../ffmpeg/
@@ -399,7 +399,7 @@ jobs:
           fi
           mkdir -p target/ffmpeg-compliance
           { echo "FFmpeg n9.1 built from upstream source by the release workflow ($ARCH, native build)"; \
-            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --enable-videotoolbox --enable-audiotoolbox"; \
+            echo "configure: --enable-shared --disable-static --disable-programs --disable-doc --disable-debug --disable-autodetect --enable-zlib --enable-bzlib --enable-iconv --extra-libs=-liconv --enable-videotoolbox --enable-audiotoolbox"; \
             echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz"; } > "target/ffmpeg-compliance/FFMPEG-BUILD-INFO-macos-$ARCH.txt"
           # The source tarball is identical for both architectures: attach it once.
           if [ "$ARCH" = aarch64 ]; then cp third_party/ffmpeg-src.tar.gz target/ffmpeg-compliance/ffmpeg-source-n9.1.tar.gz; fi
