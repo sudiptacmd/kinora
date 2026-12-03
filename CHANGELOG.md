@@ -10,6 +10,9 @@ All notable changes to Kinora are documented here. The format follows
 - Settings, Appearance: custom accent colour (eight presets or any `#RRGGBB`; the hover, focus ring, seek-bar fill and
   text-on-accent colours are derived, and the accent is adjusted for readable contrast on each theme) and a font
   choice: Manrope (default), Inter, or the system font. Both apply live, app wide.
+- Customizable keyboard shortcuts: Settings, Keyboard shortcuts lists every action by category with a search box,
+  records new keys, detects conflicts, and resets one or all to the defaults. Only changes are stored in `config.toml`;
+  tooltips show the current key.
 
 ## [1.0.0] - Unreleased
 

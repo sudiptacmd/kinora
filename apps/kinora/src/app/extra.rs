@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, key::Named};
 use iced::{Subscription, Task};
 use kinora_core::{Command, Micros};
 
 use super::{App, Message, View};
 use crate::abloop::{AbLoop, Step};
+use crate::keymap::Action;
 use crate::resume::{self, ResumeStore};
 use crate::thumbs::Thumbs;
 use crate::{bg, capture, config, playlist, thumbs, urls};
@@ -384,7 +385,7 @@ impl App {
 
     // ---- keys ----------------------------------------------------------------------------------
 
-    pub(super) fn extra_key(&mut self, key: &Key, mods: Modifiers) -> Option<Task<Message>> {
+    pub(super) fn extra_key(&mut self, key: &Key, action: Option<Action>) -> Option<Task<Message>> {
         if self.ex.url_dialog.is_some() {
             if *key == Key::Named(Named::Escape) {
                 self.ex.url_dialog = None;
@@ -393,35 +394,14 @@ impl App {
         }
         let player = self.view == View::Player && !self.settings_open;
         let send = |m: Msg| Some(Task::done(Message::Extra(m)));
-        match key.as_ref() {
-            Key::Character(s) if mods.command() && s.eq_ignore_ascii_case("u") => {
-                send(Msg::ShowUrl)
-            }
-            Key::Named(Named::PageDown) if player => {
-                if mods.shift() {
-                    send(Msg::ChapterNext)
-                } else {
-                    Some(Task::done(Message::Next))
-                }
-            }
-            Key::Named(Named::PageUp) if player => {
-                if mods.shift() {
-                    send(Msg::ChapterPrev)
-                } else {
-                    Some(Task::done(Message::Prev))
-                }
-            }
-            Key::Named(Named::ArrowRight) if player && mods.command() => send(Msg::ChapterNext),
-            Key::Named(Named::ArrowLeft) if player && mods.command() => send(Msg::ChapterPrev),
-            Key::Character(s) if player && !mods.command() && !mods.alt() => {
-                match s.to_ascii_lowercase().as_str() {
-                    "n" => Some(Task::done(Message::Next)),
-                    "p" => Some(Task::done(Message::Prev)),
-                    "l" => send(Msg::AbLoop),
-                    "s" => send(Msg::Screenshot),
-                    _ => None,
-                }
-            }
+        match action? {
+            Action::OpenUrl => send(Msg::ShowUrl),
+            Action::Next if player => Some(Task::done(Message::Next)),
+            Action::Prev if player => Some(Task::done(Message::Prev)),
+            Action::ChapterNext if player => send(Msg::ChapterNext),
+            Action::ChapterPrev if player => send(Msg::ChapterPrev),
+            Action::AbLoop if player => send(Msg::AbLoop),
+            Action::Screenshot if player => send(Msg::Screenshot),
             _ => None,
         }
     }

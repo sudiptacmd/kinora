@@ -9,6 +9,7 @@ mod capture;
 mod config;
 mod engine;
 mod icons;
+mod keymap;
 mod photo;
 mod playlist;
 mod poster;

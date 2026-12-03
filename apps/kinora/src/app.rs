@@ -12,6 +12,7 @@ use kinora_theme::{Catalog, Layout, TitleBar};
 
 use crate::config::{self, Config, Geometry, Recent};
 use crate::engine::{Engine, RealEngine, Wake};
+use crate::keymap::{Action, Keymap, Scope};
 use crate::photo::PhotoState;
 use crate::style::Tokens;
 
@@ -60,6 +61,7 @@ pub enum Message {
     FontLoaded(bool),
     Tick(Instant),
     Key(Key, Modifiers),
+    Keybinds(crate::ui::keybinds::Msg),
     CursorMoved(Point),
     WinResized(Size),
     WinMoved(Point),
@@ -197,6 +199,8 @@ pub struct App {
     pub posters: crate::poster::PosterCache,
     pub ap: appearance::State,
     pub ex: extra::State,
+    pub keymap: Keymap,
+    pub kb: crate::ui::keybinds::Editor,
     pub tg: together::State,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
@@ -306,6 +310,7 @@ impl App {
             .clone();
         let ws = window_settings(&cfg, &layout);
         let now = Instant::now();
+        let keymap = Keymap::from_overrides(&cfg.keybinds);
         let (wake_tx, wake_rx) = async_channel::bounded(1);
         let mut engine = Box::new(RealEngine::new(wake_tx.clone()));
         engine.command(Command::SetVolume(cfg.volume));
@@ -344,6 +349,8 @@ impl App {
             wake: Wake(wake_rx),
             ap,
             ex: extra::State::new(wake_tx.clone()),
+            keymap,
+            kb: Default::default(),
             tg: together::State::new(),
             wake_tx,
             startup,
@@ -674,7 +681,7 @@ impl App {
         self.refresh_timecode();
     }
 
-    fn save_config(&self) -> Task<Message> {
+    pub(crate) fn save_config(&self) -> Task<Message> {
         let cfg = self.cfg.clone();
         Task::perform(async move { cfg.save() }, |_| Message::Noop)
     }
@@ -914,8 +921,21 @@ impl App {
         )
     }
 
+    /// Which shortcut scope the current view uses.
+    pub(crate) fn key_scope(&self) -> Scope {
+        match self.view {
+            View::Home => Scope::Home,
+            View::Player => Scope::Player,
+            View::Photo => Scope::Photo,
+        }
+    }
+
     fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
         self.poke();
+        // Recording a new shortcut: the key belongs to the editor, nothing else fires.
+        if self.kb_recording() {
+            return self.kb_key(&key, mods);
+        }
         if key == Key::Named(Named::Tab) {
             self.seek_focus = !mods.shift()
                 && self.view == View::Player
@@ -927,50 +947,47 @@ impl App {
                 iced::widget::operation::focus_next()
             };
         }
-        // Escape hatch for the frameless Mini layout: works in every layout and view.
-        if mods.command()
-            && let Key::Character(c) = key.as_ref()
-            && c.eq_ignore_ascii_case("l")
-        {
-            return self.update(Message::CycleLayout);
-        }
-        if let Some(task) = self.subs_key(&key, mods) {
+        let action = self.keymap.lookup(self.key_scope(), &key, mods);
+        if let Some(task) = self.subs_key(action) {
             return task;
         }
-        if let Some(task) = self.extra_key(&key, mods) {
+        if let Some(task) = self.extra_key(&key, action) {
             return task;
         }
-        if let Some(task) = self.photo_key(&key, mods) {
+        if let Some(task) = self.photo_key(&key, action) {
             return task;
         }
-        let big = mods.shift();
-        match key.as_ref() {
-            Key::Named(Named::Space) if self.view == View::Player => {
-                self.cmd(Command::TogglePause);
-            }
-            Key::Named(Named::ArrowLeft) if self.view == View::Player => {
-                self.cmd(Command::SeekRelative(if big {
-                    -60_000_000
-                } else {
-                    -5_000_000
-                }));
-            }
-            Key::Named(Named::ArrowRight) if self.view == View::Player => {
-                self.cmd(Command::SeekRelative(if big {
-                    60_000_000
-                } else {
-                    5_000_000
-                }));
-            }
-            Key::Named(Named::ArrowUp) => {
+        let Some(action) = action else {
+            return Task::none();
+        };
+        let player = self.view == View::Player;
+        match action {
+            Action::PlayPause if player => self.cmd(Command::TogglePause),
+            Action::SeekBack if player => self.cmd(Command::SeekRelative(-5_000_000)),
+            Action::SeekForward if player => self.cmd(Command::SeekRelative(5_000_000)),
+            Action::SeekBackLarge if player => self.cmd(Command::SeekRelative(-60_000_000)),
+            Action::SeekForwardLarge if player => self.cmd(Command::SeekRelative(60_000_000)),
+            Action::FrameBack if player => self.cmd(Command::FrameStep { forward: false }),
+            Action::FrameForward if player => self.cmd(Command::FrameStep { forward: true }),
+            Action::VolumeUp => {
                 let v = self.cfg.volume + 0.05;
                 self.set_volume(v);
             }
-            Key::Named(Named::ArrowDown) => {
+            Action::VolumeDown => {
                 let v = self.cfg.volume - 0.05;
                 self.set_volume(v);
             }
-            Key::Named(Named::Escape) => {
+            Action::Mute => {
+                self.cfg.muted = !self.cfg.muted;
+                self.engine.command(Command::SetMuted(self.cfg.muted));
+            }
+            Action::Fullscreen => return self.toggle_fullscreen(),
+            Action::AlwaysOnTop => return self.update(Message::TogglePin),
+            Action::OpenFile => return self.update(Message::PickFile),
+            Action::OpenSettings => return self.update(Message::OpenSettings(!self.settings_open)),
+            Action::ToggleTogether => return self.update(Message::ToggleTogether),
+            Action::CycleLayout => return self.update(Message::CycleLayout),
+            Action::Back => {
                 if self.settings_open {
                     self.settings_open = false;
                 } else if self.subs.search.open {
@@ -983,24 +1000,6 @@ impl App {
                     self.ph.info_open = false;
                 } else if self.fullscreen {
                     return self.toggle_fullscreen();
-                }
-            }
-            Key::Character(s) => {
-                let s = s.to_ascii_lowercase();
-                match s.as_str() {
-                    "t" if mods.command() => return self.update(Message::TogglePin),
-                    "f" => return self.toggle_fullscreen(),
-                    "m" => {
-                        self.cfg.muted = !self.cfg.muted;
-                        self.engine.command(Command::SetMuted(self.cfg.muted));
-                    }
-                    "," if self.view == View::Player => {
-                        self.cmd(Command::FrameStep { forward: false })
-                    }
-                    "." if self.view == View::Player => {
-                        self.cmd(Command::FrameStep { forward: true })
-                    }
-                    _ => {}
                 }
             }
             _ => {}
@@ -1079,6 +1078,7 @@ impl App {
                 }
             }
             Message::Key(k, m) => return self.key(k, m),
+            Message::Keybinds(m) => return self.update_keybinds(m),
             Message::WinResized(s) => {
                 self.win_size = s;
                 self.photo_resized();
@@ -1315,12 +1315,14 @@ impl App {
             }
             Message::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Message::OpenSettings(o) => {
+                self.kb.cancel();
                 self.poke();
                 self.seek_focus = false;
                 self.settings_open = o;
                 self.menu = Menu::None;
             }
             Message::SettingsTab(t) => {
+                self.kb.cancel();
                 self.tab = t;
                 self.settings_open = true;
                 self.menu = Menu::None;

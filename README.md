@@ -94,7 +94,9 @@ release process is described in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Keyboard shortcuts
 
-Use `Cmd` instead of `Ctrl` on macOS. The same list is in Settings, Keyboard shortcuts.
+Use `Cmd` instead of `Ctrl` on macOS. Every shortcut can be changed in Settings, Keyboard shortcuts: search the list,
+click a key to record a new one (`Esc` cancels, `Backspace` clears), add several keys per action, and reset one or
+all to the defaults below. Only your changes are saved, in the `[keybinds]` table of `config.toml`.
 
 **Player**
 

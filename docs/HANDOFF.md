@@ -166,3 +166,6 @@ Codex implemented it, then hit its usage limit right after taking screenshots, s
   The player validates frame slots before mapping them and offers Retry when the worker exits unexpectedly.
   See ARCHITECTURE §4 for platform policy and transport details.
 - 2026-12-03 (branch `mini-frameless`): Mini reworked from a 400x225 PiP into a frameless, freely resizable window (custom min/max/close + resize grips in `ui/frame.rs`, drag-to-move, own remembered geometry `mini_window`, full Cinema-style controls). Ctrl/Cmd+L cycles layouts in every view (listed in Settings, Shortcuts). Removed forced snap-to-corner and forced always-on-top. Verified by debug screenshots on Linux; interactive resize/drag not exercised on a real WM, Windows/macOS unverified.
+- 2026-12-03 (keybinds) — Editable shortcuts: `keymap.rs` (Action enum, scopes Global/Player/Photo, defaults, parse/format, overrides,
+  conflicts), `ui/keybinds.rs` (Settings, Keyboard shortcuts editor + recorder), `[keybinds]` in config.toml, tooltips use current keys.
+  `CycleLayout` (Primary+L) is bound but a no-op until the layout cycler lands: hook it up in `App::key` (`Action::CycleLayout`).

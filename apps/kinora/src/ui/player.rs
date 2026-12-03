@@ -17,6 +17,7 @@ use super::{El, PANEL_W, ibtn, icon_button, media_thumb, space, txt};
 use crate::app::{App, ExtraMsg, Menu, Message, fmt_time};
 use crate::engine::FrameFeed;
 use crate::icons::Icon;
+use crate::keymap::Action;
 use crate::seek::Seek;
 use crate::style::{self, Tokens};
 
@@ -285,9 +286,9 @@ impl App {
     fn transport(&self, t: Tokens, width: f32, inset: f32, docked: bool) -> El<'_> {
         let wide = width >= 720.0 && !self.layout().controls.compact;
         let (play, tip) = if self.playing() {
-            (Icon::Pause, "Pause (Space)")
+            (Icon::Pause, self.keymap.tip("Pause", Action::PlayPause))
         } else {
-            (Icon::Play, "Play (Space)")
+            (Icon::Play, self.keymap.tip("Play", Action::PlayPause))
         };
         let volume = if self.cfg.muted {
             Icon::Mute
@@ -333,11 +334,8 @@ impl App {
         let speaker = mouse_area(ibtn(
             t,
             volume,
-            if self.cfg.muted {
-                "Unmute (M)"
-            } else {
-                "Mute (M)"
-            },
+            self.keymap
+                .tip(if self.cfg.muted { "Unmute" } else { "Mute" }, Action::Mute),
             Message::ToggleMute,
             false,
         ))
@@ -418,7 +416,7 @@ impl App {
             ibtn(
                 t,
                 Icon::ExitFullscreen,
-                "Exit full screen (F)",
+                self.keymap.tip("Exit full screen", Action::Fullscreen),
                 Message::ToggleFullscreen,
                 false,
             )
@@ -426,7 +424,7 @@ impl App {
             ibtn(
                 t,
                 Icon::Fullscreen,
-                "Full screen (F)",
+                self.keymap.tip("Full screen", Action::Fullscreen),
                 Message::ToggleFullscreen,
                 false,
             )
@@ -511,7 +509,7 @@ impl App {
                     .push(menu_row(
                         t,
                         Some(Icon::Camera),
-                        "Screenshot (S)",
+                        self.keymap.tip("Screenshot", Action::Screenshot),
                         "",
                         false,
                         false,
@@ -520,7 +518,7 @@ impl App {
                     .push(menu_row(
                         t,
                         Some(Icon::Loop),
-                        "A-B loop (L)",
+                        self.keymap.tip("A-B loop", Action::AbLoop),
                         ab_label(&self.ex.ab),
                         false,
                         self.ex.ab.a.is_some(),
@@ -529,7 +527,7 @@ impl App {
                     .push(menu_row(
                         t,
                         Some(Icon::Url),
-                        "Open URL (Ctrl+U)",
+                        self.keymap.tip("Open URL", Action::OpenUrl),
                         "",
                         false,
                         false,
@@ -811,7 +809,7 @@ fn ab_label(ab: &crate::abloop::AbLoop) -> String {
 fn menu_row<'a>(
     t: Tokens,
     icon: Option<Icon>,
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     value: impl text::IntoFragment<'a>,
     submenu: bool,
     selected: bool,
