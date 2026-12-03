@@ -44,7 +44,7 @@
     <ComponentGroup Id="VideoAssociations" Directory="INSTALLFOLDER">
       <Component Id="VideoAssociationsComponent" Guid="2A96F0D8-41C7-4B3E-9D85-E6B1730CA4F2">
         <RegistryValue Root="HKCU" Key="Software\Kinora" Name="VideoAssociations" Type="integer" Value="1" KeyPath="yes" />
-        <ProgId Id="Kinora.Media" Description="Kinora media file" Icon="KinoraIcon">
+        <ProgId Id="Kinora.Media" Description="Kinora media file" Icon="KinoraExe" IconIndex="0">
           <Extension Id="mkv" ContentType="video/x-matroska"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
           <Extension Id="mp4" ContentType="video/mp4"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
           <Extension Id="m4v" ContentType="video/x-m4v"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
@@ -68,7 +68,7 @@
     <ComponentGroup Id="PhotoAssociations" Directory="INSTALLFOLDER">
       <Component Id="PhotoAssociationsComponent" Guid="9E3B57C1-0A84-4D29-8F6A-D2C15B7E3480">
         <RegistryValue Root="HKCU" Key="Software\Kinora" Name="PhotoAssociations" Type="integer" Value="1" KeyPath="yes" />
-        <ProgId Id="Kinora.Photo" Description="Kinora photo" Icon="KinoraIcon">
+        <ProgId Id="Kinora.Photo" Description="Kinora photo" Icon="KinoraExe" IconIndex="0">
           <Extension Id="jpg" ContentType="image/jpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
           <Extension Id="jpeg" ContentType="image/jpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
           <Extension Id="png" ContentType="image/png"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
