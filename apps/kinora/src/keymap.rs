@@ -162,10 +162,11 @@ actions! {
     TogetherArrange, "together.arrange_tiles", "Arrange video tiles", WatchTogether, Global, ["Shift+H"];
     TogetherMuteAll, "together.mute_all", "Mute everyone", WatchTogether, Global, ["Shift+D"];
     TogetherPanel, "together.toggle_panel", "Show or hide the Watch Together panel", WatchTogether, Global, ["W"];
+    TogetherNextTile, "together.next_tile", "Select the next video tile (Alt+arrows move it)", WatchTogether, Global, ["Shift+T"];
 }
 
 /// Set to true when the Watch Together v2 shortcuts are wired up.
-pub const TOGETHER_V2_READY: bool = false;
+pub const TOGETHER_V2_READY: bool = true;
 
 impl Action {
     fn index(self) -> usize {
@@ -186,6 +187,7 @@ impl Action {
                     | Action::TogetherArrange
                     | Action::TogetherMuteAll
                     | Action::TogetherPanel
+                    | Action::TogetherNextTile
             )
     }
 
@@ -830,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn together_v2_actions_are_reserved_but_inert() {
+    fn together_v2_actions_are_live_and_do_not_collide() {
         let map = Keymap::default();
         for id in [
             "together.toggle_mic",
@@ -840,20 +842,66 @@ mod tests {
             "together.arrange_tiles",
             "together.mute_all",
             "together.toggle_panel",
+            "together.next_tile",
         ] {
             let a = Action::from_id(id).unwrap();
-            assert!(a.hidden() && !a.defaults().is_empty());
+            assert!(!a.hidden() && !a.defaults().is_empty(), "{id}");
         }
-        // Shift+M still mutes until the microphone shortcut ships.
-        let k = ch("m");
+        let shift = Modifiers::SHIFT;
+        let none = Modifiers::empty();
+        // Plain M stays playback mute; Shift+M is the microphone.
         assert_eq!(
-            press(&map, Scope::Player, k, Modifiers::SHIFT),
+            press(&map, Scope::Player, ch("m"), none),
             Some(Action::Mute)
         );
         assert_eq!(
-            press(&map, Scope::Player, ch("w"), Modifiers::empty()),
-            None
+            press(&map, Scope::Player, ch("m"), shift),
+            Some(Action::TogetherMic)
         );
+        assert_eq!(
+            press(&map, Scope::Player, ch("c"), shift),
+            Some(Action::TogetherCam)
+        );
+        assert_eq!(
+            press(&map, Scope::Player, ch("t"), none),
+            Some(Action::TogetherPushToTalk)
+        );
+        assert_eq!(
+            press(&map, Scope::Player, ch("h"), none),
+            Some(Action::TogetherTiles)
+        );
+        assert_eq!(
+            press(&map, Scope::Player, ch("h"), shift),
+            Some(Action::TogetherArrange)
+        );
+        assert_eq!(
+            press(&map, Scope::Player, ch("d"), shift),
+            Some(Action::TogetherMuteAll)
+        );
+        assert_eq!(
+            press(&map, Scope::Player, ch("w"), none),
+            Some(Action::TogetherPanel)
+        );
+        // Ctrl/Cmd+T stays Always on top, not push to talk.
+        assert_eq!(
+            press(&map, Scope::Player, ch("t"), PRIMARY),
+            Some(Action::AlwaysOnTop)
+        );
+        // No two default bindings of different actions are the same key in the same scope.
+        let mut seen: Vec<(Scope, String, Action)> = Vec::new();
+        for &a in Action::ALL {
+            for d in a.defaults() {
+                for (scope, key, other) in &seen {
+                    let overlap = (*scope == a.scope()
+                        || *scope == Scope::Global
+                        || a.scope() == Scope::Global)
+                        && key == d
+                        && *other != a;
+                    assert!(!overlap, "{d} is bound to both {a:?} and {other:?}");
+                }
+                seen.push((a.scope(), (*d).to_owned(), a));
+            }
+        }
     }
 
     #[test]
@@ -937,10 +985,10 @@ mod tests {
     fn overrides_only_store_differences() {
         assert!(Keymap::default().to_overrides().is_empty());
         let mut map = Keymap::default();
-        map.set(Action::Mute, None, Combo::parse("Shift+M").unwrap());
+        map.set(Action::Mute, None, Combo::parse("Shift+Q").unwrap());
         let o = map.to_overrides();
         assert_eq!(o.len(), 1);
-        assert_eq!(o["global.mute"], vec!["M", "Shift+M"]);
+        assert_eq!(o["global.mute"], vec!["M", "Shift+Q"]);
         assert_eq!(Keymap::from_overrides(&o), map);
         map.reset(Action::Mute);
         assert!(map.to_overrides().is_empty());

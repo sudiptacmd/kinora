@@ -500,6 +500,26 @@ impl VideoRenderer {
         scaling: Scaling,
         corner_radius_px: f32,
     ) {
+        self.prepare_mirrored(
+            queue,
+            view_logical,
+            view_physical,
+            scaling,
+            corner_radius_px,
+            false,
+        );
+    }
+
+    /// [`prepare`](Self::prepare) with an optional horizontal mirror (self-view camera tiles).
+    pub fn prepare_mirrored(
+        &self,
+        queue: &wgpu::Queue,
+        view_logical: (f32, f32),
+        view_physical: (f32, f32),
+        scaling: Scaling,
+        corner_radius_px: f32,
+        mirror: bool,
+    ) {
         let Some(t) = &self.targets else { return };
         let (w, h) = (t.width as f32, t.height as f32);
         let dest = letterbox(w, h, view_logical.0, view_logical.1);
@@ -513,7 +533,12 @@ impl VideoRenderer {
             yuv: self.yuv.yuv,
             coef: self.yuv.coef,
             view: [view_physical.0, view_physical.1, corner_radius_px, 0.0],
-            flags: [self.mode, cubic as u32, self.srgb_target as u32, 0],
+            flags: [
+                self.mode,
+                cubic as u32,
+                self.srgb_target as u32,
+                mirror as u32,
+            ],
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
     }

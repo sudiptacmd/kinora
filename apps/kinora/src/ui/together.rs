@@ -1,10 +1,16 @@
 //! Watch Together side panel and the reactions that float over the video.
 
-use iced::widget::{button, column, container, row, scrollable, text_input, tooltip};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, slider, text_input, toggler, tooltip,
+};
 use iced::{Alignment, Length, Padding};
+use kinora_core::rt::{CamState, CamTier, MicState, Tier};
 
 use super::{El, PANEL_W, action_filled, icon_button, space, txt};
-use crate::app::{App, Message, TogetherMsg};
+use crate::app::{
+    App, Message, Participant, PolicyEdit, RtMsg, TogetherMsg, cam_tier_label,
+    projected_upload_kbps, tier_label,
+};
 use crate::icons::Icon;
 use crate::room::{self, Phase, Quality, Role};
 use crate::style::{self, Tokens};
@@ -53,6 +59,9 @@ fn megabytes(bytes: u64) -> String {
 
 impl App {
     pub(super) fn together_panel(&self, t: Tokens) -> El<'_> {
+        if self.rt.settings_open && self.rt.you_host() && self.rt_live() {
+            return self.room_settings(t);
+        }
         let room = &self.tg.room;
         let (status, dot) = match room.phase {
             Phase::Idle => ("No active room".to_owned(), t.muted),
@@ -108,11 +117,25 @@ impl App {
         if matches!(room.phase, Phase::Hosting | Phase::Guest) {
             body = body
                 .push(space().height(24))
-                .push(self.people_list(t))
+                .push(if self.rt.fake {
+                    self.rt_roster(t)
+                } else {
+                    self.people_list(t)
+                })
                 .push(space().height(24))
                 .push(self.chat(t));
         } else {
             body = body.push(space().height(Length::Fill));
+        }
+        if room.hosting() {
+            body = body.push(action_filled(
+                t,
+                Icon::Settings,
+                "Room settings",
+                Message::Rt(RtMsg::Settings(true)),
+                t.surface_alt,
+            ));
+            body = body.push(space().height(8));
         }
         body = match room.phase {
             Phase::Hosting => body.push(self.bottom_button(t, "End session")),
@@ -387,5 +410,349 @@ impl App {
                     .into()
             })
             .collect()
+    }
+}
+
+fn small_toggle<'a>(
+    t: Tokens,
+    label: &'static str,
+    note: &'static str,
+    on: bool,
+    f: impl Fn(bool) -> Message + 'a,
+) -> El<'a> {
+    row![
+        (match label {
+            "Lock room" if on => Icon::Lock,
+            "Lock room" => Icon::Unlock,
+            "Allow microphones" => Icon::Mic,
+            _ => Icon::Cam,
+        })
+        .view(20.0, t.muted),
+        column![
+            txt(label, t.md, t.text).font(style::semibold()),
+            txt(note, t.xs, t.muted)
+        ]
+        .width(Length::Fill)
+        .spacing(2),
+        toggler(on).on_toggle(f).size(20),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn mini_chip<'a>(t: Tokens, label: &'a str, selected: bool, msg: Message) -> El<'a> {
+    button(
+        container(txt(label, t.sm, if selected { t.accent } else { t.text }))
+            .center_y(Length::Fill),
+    )
+    .padding([0, 10])
+    .height(32)
+    .style(move |th, st| {
+        let mut s = style::action(t, Some(t.surface))(th, st);
+        s.border = iced::Border::default()
+            .rounded(t.r_sm)
+            .width(if selected { 2.0 } else { 1.0 })
+            .color(if selected {
+                t.accent
+            } else {
+                style::alpha(t.text, 0.12)
+            });
+        s
+    })
+    .on_press(msg)
+    .into()
+}
+
+impl App {
+    /// The roster: one row per person with mic and camera glyphs, signal, speaking dot and, on
+    /// hover, volume and the per-person menu.
+    fn rt_roster(&self, t: Tokens) -> El<'_> {
+        let mut list = column![txt("In this room", t.md, t.text).font(style::bold())].spacing(6);
+        for p in &self.rt.parts {
+            list = list.push(self.roster_row(t, p));
+        }
+        let mut head = row![list.width(Length::Fill)];
+        if self.rt.deafened {
+            head = head.push(Icon::Headphones.view(18.0, t.muted));
+        }
+        container(
+            scrollable(container(head).padding(Padding {
+                right: 12.0,
+                ..Padding::ZERO
+            }))
+            .height(Length::Shrink),
+        )
+        .max_height((self.win_size.height - 380.0).max(140.0))
+        .into()
+    }
+
+    fn roster_row<'a>(&'a self, t: Tokens, p: &'a Participant) -> El<'a> {
+        let id = p.id.0;
+        let expanded = self.rt.row_hover == Some(id) && !p.you;
+        let mut glyphs = row![].spacing(6).align_y(Alignment::Center);
+        if self.rt.you_host() && !p.you {
+            glyphs = glyphs.push(txt(tier_label(p.tier), t.xs, t.muted));
+        }
+        glyphs = glyphs.push(match (p.mic_allowed, p.media.mic) {
+            (false, _) => Icon::Lock.view(16.0, t.muted),
+            (_, MicState::Live) => Icon::Mic.view(16.0, t.text),
+            _ => Icon::MicOff.view(16.0, t.muted),
+        });
+        glyphs = glyphs.push(match (p.cam_allowed, p.media.cam) {
+            (false, _) => Icon::Lock.view(16.0, t.muted),
+            (_, CamState::On) => Icon::Cam.view(16.0, t.text),
+            _ => Icon::CamOff.view(16.0, t.muted),
+        });
+        let signal = match p.signal {
+            0 | 1 => Icon::Signal1,
+            2 => Icon::Signal2,
+            _ => Icon::Signal3,
+        };
+        glyphs = glyphs.push(signal.view(16.0, if p.signal <= 1 { t.danger } else { t.muted }));
+        if p.host {
+            glyphs = glyphs.push(Icon::Crown.view(16.0, t.accent));
+        }
+        let name = if p.you {
+            "You".to_owned()
+        } else {
+            p.name.clone()
+        };
+        let role = if p.host { "Host" } else { "" };
+        let mut line = row![
+            container(avatar(t, &p.name))
+                .style(move |_| {
+                    let c = style::alpha(t.accent, p.ring);
+                    container::Style::default().border(
+                        iced::Border::default()
+                            .color(c)
+                            .width(2.0 * p.ring)
+                            .rounded(17.0),
+                    )
+                })
+                .padding(2),
+            column![
+                txt(name, t.sm, t.text).font(style::semibold()),
+                txt(role, t.xs, t.muted),
+            ]
+            .width(Length::Fill),
+            glyphs,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if p.media.speaking {
+            line =
+                line.push(container(space().width(6).height(6)).style(style::fill(t.accent, 3.0)));
+        }
+        let mut col = column![line].spacing(4);
+        if expanded {
+            col = col.push(
+                row![
+                    Icon::Speaker.view(16.0, t.muted),
+                    slider(0.0..=2.0, p.gain, move |g| Message::Rt(RtMsg::Gain(id, g)))
+                        .step(0.01_f32)
+                        .width(Length::Fill)
+                        .style(style::volume(t)),
+                    txt(format!("{:.0}%", p.gain * 100.0), t.xs, t.muted)
+                        .width(36)
+                        .align_x(Alignment::End),
+                    icon_button(
+                        t,
+                        if p.hide_cam { Icon::Eye } else { Icon::EyeOff },
+                        if p.hide_cam {
+                            "Show camera"
+                        } else {
+                            "Hide camera for me"
+                        },
+                        Some(Message::Rt(RtMsg::TileAct(
+                            id,
+                            crate::app::TileAct::HideCam
+                        ))),
+                        p.hide_cam,
+                        tooltip::Position::Top
+                    ),
+                    icon_button(
+                        t,
+                        Icon::More,
+                        "More",
+                        Some(Message::Rt(RtMsg::Tile(crate::ui::tiles::TileEvent::Menu(
+                            id
+                        )))),
+                        false,
+                        tooltip::Position::Top
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        mouse_area(container(col).padding([2, 0]))
+            .on_enter(Message::Rt(RtMsg::RowHover(Some(id))))
+            .on_exit(Message::Rt(RtMsg::RowHover(None)))
+            .into()
+    }
+
+    /// Host-only inline sheet replacing the panel body (no modal).
+    fn room_settings(&self, t: Tokens) -> El<'_> {
+        let p = self.rt.policy;
+        let cams: Vec<bool> = self
+            .rt
+            .parts
+            .iter()
+            .map(|x| x.media.cam == CamState::On || x.you)
+            .collect();
+        let people = self.rt.parts.len();
+        let kbps = projected_upload_kbps(people, &cams, p.guest_cam_cap);
+        let mut cap_row = row![].spacing(6);
+        for cap in [
+            None,
+            Some(CamTier::Low),
+            Some(CamTier::Standard),
+            Some(CamTier::High),
+        ] {
+            cap_row = cap_row.push(mini_chip(
+                t,
+                cam_tier_label(cap),
+                p.guest_cam_cap == cap,
+                Message::Rt(RtMsg::Policy(PolicyEdit::CamCap(cap))),
+            ));
+        }
+        let mut max_row = row![].spacing(6);
+        for tier in [Tier::Original, Tier::P1080, Tier::P720, Tier::P480] {
+            let sel = p.max_guest_quality == tier;
+            max_row = max_row.push(mini_chip(
+                t,
+                tier_label(tier),
+                sel,
+                Message::Rt(RtMsg::Policy(PolicyEdit::MaxQuality(tier))),
+            ));
+        }
+        let mut people_col =
+            column![txt("Participants", t.md, t.text).font(style::bold())].spacing(8);
+        for x in self.rt.parts.iter().filter(|x| !x.you) {
+            let id = x.id.0;
+            people_col = people_col.push(
+                row![
+                    avatar(t, &x.name),
+                    txt(x.name.as_str(), t.sm, t.text).width(Length::Fill),
+                    icon_button(
+                        t,
+                        if x.mic_allowed {
+                            Icon::Mic
+                        } else {
+                            Icon::MicOff
+                        },
+                        if x.mic_allowed {
+                            "Disable microphone"
+                        } else {
+                            "Allow microphone"
+                        },
+                        Some(Message::Rt(RtMsg::PeerMic(id))),
+                        !x.mic_allowed,
+                        tooltip::Position::Top
+                    ),
+                    icon_button(
+                        t,
+                        if x.cam_allowed {
+                            Icon::Cam
+                        } else {
+                            Icon::CamOff
+                        },
+                        if x.cam_allowed {
+                            "Disable camera"
+                        } else {
+                            "Allow camera"
+                        },
+                        Some(Message::Rt(RtMsg::PeerCam(id))),
+                        !x.cam_allowed,
+                        tooltip::Position::Top
+                    ),
+                    icon_button(
+                        t,
+                        Icon::UserX,
+                        "Remove from room",
+                        Some(Message::Rt(RtMsg::Kick(id))),
+                        false,
+                        tooltip::Position::Top
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
+        }
+        let body = column![
+            row![
+                icon_button(
+                    t,
+                    Icon::ChevronRight,
+                    "Back to the room",
+                    Some(Message::Rt(RtMsg::Settings(false))),
+                    false,
+                    tooltip::Position::Bottom
+                ),
+                txt("Room settings", t.xl, t.text).font(style::bold()),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+            space().height(8),
+            small_toggle(
+                t,
+                "Lock room",
+                "No one new can join until you unlock it.",
+                p.locked,
+                |v| Message::Rt(RtMsg::Policy(PolicyEdit::Lock(v)))
+            ),
+            small_toggle(
+                t,
+                "Allow microphones",
+                "Guests can speak.",
+                p.allow_mic,
+                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AllowMic(v)))
+            ),
+            small_toggle(
+                t,
+                "Allow cameras",
+                "Guests can share video.",
+                p.allow_cam,
+                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AllowCam(v)))
+            ),
+            column![
+                txt("Guest camera quality", t.md, t.text).font(style::semibold()),
+                cap_row,
+                txt(
+                    format!(
+                        "Projected camera upload: {:.1} Mbit/s",
+                        kbps as f32 / 1000.0
+                    ),
+                    t.xs,
+                    t.muted
+                ),
+            ]
+            .spacing(6),
+            column![
+                txt("Max movie quality for guests", t.md, t.text).font(style::semibold()),
+                max_row,
+                txt(
+                    "Each guest can also pick a lower quality for themselves.",
+                    t.xs,
+                    t.muted
+                ),
+            ]
+            .spacing(6),
+            people_col,
+        ]
+        .spacing(18);
+        container(
+            scrollable(container(body).padding(Padding {
+                right: 14.0,
+                ..Padding::ZERO
+            }))
+            .height(Length::Fill),
+        )
+        .width(PANEL_W)
+        .height(Length::Fill)
+        .padding([20, 24])
+        .style(style::fill(t.surface, 0.0))
+        .into()
     }
 }

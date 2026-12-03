@@ -74,6 +74,40 @@ pub struct Config {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub keybinds: BTreeMap<String, Vec<String>>,
+    /// Watch Together v2 audio, camera and tile preferences (`[rt]` table).
+    pub rt: RtConfig,
+}
+
+/// Watch Together v2 preferences. Device choices are stored by id (the platform's stable id
+/// where there is one, else the name); `None` follows the system default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RtConfig {
+    pub mic_device: Option<String>,
+    pub speaker_device: Option<String>,
+    pub camera_device: Option<String>,
+    /// `open`, `voice` or `ptt`.
+    pub mic_mode: String,
+    /// Mirror the self view.
+    pub mirror_self: bool,
+    /// Last tile arrangement preset (`dock-right`, `dock-bottom`, `grid`).
+    pub tile_preset: String,
+    /// First-run prompt answer: `Some(true)` headphones, `Some(false)` speakers, `None` not asked yet.
+    pub headphones: Option<bool>,
+}
+
+impl Default for RtConfig {
+    fn default() -> Self {
+        Self {
+            mic_device: None,
+            speaker_device: None,
+            camera_device: None,
+            mic_mode: "voice".into(),
+            mirror_self: true,
+            tile_preset: "dock-right".into(),
+            headphones: None,
+        }
+    }
 }
 
 /// Accepts a list or a single string per action and skips anything else, so a hand-edited
@@ -139,6 +173,7 @@ impl Default for Config {
             subdl_key: Secret::default(),
             together_upload_mbps: None,
             keybinds: BTreeMap::new(),
+            rt: RtConfig::default(),
         }
     }
 }
