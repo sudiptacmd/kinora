@@ -14,7 +14,7 @@ First public release: `v0.1.0-beta`. [Build from source](https://sudiptacmd.gith
 
 ### Watch Together
 
-Open a video, send a room invite and watch in sync. Kinora streams the parts your friend watches from your computer over an encrypted connection.
+Open a video, send a room invite and watch in sync. The upcoming v0.2 (beta) update brings voice chat and floating webcam tiles into the player.
 
 [See how Watch Together works](https://sudiptacmd.github.io/kinora/watch-together/)
 
@@ -102,7 +102,7 @@ Common player shortcuts
 
 ### Watch Together
 
-Start a room and approve each guest. Playback follows the host, with chat and reactions inside the player.
+Follow the host’s playback with in-room text chat and reactions. In v0.2 (beta), the room roster shows who’s connected or speaking and whose mic or camera is on.
 
 [Read the Watch Together guide](https://sudiptacmd.github.io/kinora/watch-together/)
 
@@ -122,26 +122,46 @@ Screenshot media comes from the [*Sintel* trailer](https://durian.blender.org/) 
 
 https://sudiptacmd.github.io/kinora/watch-together/
 
-Watch a local video with a friend in Kinora. Invite them into a room, approve their request and control the playback from your computer.
+Watch a local video in sync with friends. The upcoming v0.2 (beta) update adds voice chat, webcams and movie quality each guest can choose.
 
 ### Watch from the host’s file
 
-Kinora sends the video in byte ranges as the guest watches. If the guest has the same file, Kinora can sync the two local copies. Chat and reactions are available in the room panel.
+Open a video and invite your friends. Kinora streams the movie from your computer and keeps everyone in sync when you pause or seek. Guests who already have the file can watch from their own copies. The room panel has text chat and reactions.
+
+In v0.2 (beta), a room supports 2–8 people, including the host.
+
+### Talk and see each other
+
+Turn your mic and camera on or off from the player controls in v0.2 (beta). Choose open mic, voice activation or push-to-talk. Echo cancellation and noise suppression help keep voices clear while the movie plays.
+
+Drag and resize floating camera tiles anywhere in the app, including in fullscreen. You can adjust each person’s voice volume or hide their camera in your own view.
+
+Choose your microphone and speaker for the whole app in Settings → Audio, or switch devices from the mic menu during a call.
+
+### Quality on slower connections
+
+In v0.2 (beta), each guest can choose a lower movie quality from the player’s quality menu. Auto adjusts to the guest’s connection by default. Guests can also choose Original or an available resolution from 1080p, 720p, 480p and 360p. The host can set a maximum movie quality for guests.
+
+The lower tiers use 900 kbps for 480p video and 450 kbps for 360p video, plus 96 kbps for movie audio in either tier. The host shares a live stream among viewers on the same tier. Playback depends on the host’s upload speed and each guest’s download speed.
+
+### You stay in control
+
+The host approves each guest and shares only the file opened for the room. In v0.2 (beta), the host can also lock the room to new guests, disable guest microphones or cameras, and remove people from the room.
+
+Your mic and camera start off. Kinora captures from each device only when you turn it on. Incoming camera streams are decoded in the [decoder sandbox](https://sudiptacmd.github.io/kinora/security/).
+
+Guests connect to the host over end-to-end encrypted peer-to-peer connections using iroh. The host relays voice and camera streams between guests. If a direct connection is unavailable, a network relay can carry the encrypted traffic without seeing its contents.
 
 ### Start a room
 
-Install [Kinora](https://sudiptacmd.github.io/kinora/download/) on both computers before opening the video.
+Everyone needs the [Kinora desktop app](https://sudiptacmd.github.io/kinora/download/). The last two steps are optional and require v0.2 (beta).
 
 1. Open the video Open a local video in Kinora on your desktop computer.
 2. Start a room Select the people icon in the player and start a Watch Together room.
-3. Send the invite Copy the room invite and send it to your friend. In their copy of Kinora, they select Join a room on Home and paste the invite.
-4. Approve your guest Approve the join request in the Watch Together panel. Start playback when you’re ready.
-
-### Connection and privacy
-
-Watch Together uses iroh for end-to-end encrypted connections. Kinora shares only the open file and the host approves each guest. Discovery and relay servers can connect peers without seeing the contents of the stream.
-
-A relay can carry the encrypted traffic when a direct connection is unavailable. Your upload speed still limits how quickly a guest can receive the video.
+3. Send the invite Send the room invite to your guests. Each guest selects Join a room on Kinora’s Home screen and pastes the invite.
+4. Approve your guests Approve each join request in the Watch Together panel. Start playback when you’re ready.
+5. Turn on your microphone In v0.2 (beta), select the mic button in the player controls when you want to talk. Use the mic menu to choose open mic, voice activation or push-to-talk.
+6. Turn on your camera In v0.2 (beta), select the camera button in the player controls when you want others to see you. Select it again to turn your camera off.
 
 ### Common questions
 
@@ -152,6 +172,26 @@ Kinora streams the parts your friend watches. If they already have the same file
 #### Who controls playback?
 
 The host controls playback. Guest players follow the host’s pauses and seeks and adjust automatically if they drift.
+
+#### Can we talk while watching?
+
+Yes. In v0.2 (beta), you can turn on your mic and talk in the room while the movie plays. The camera is optional.
+
+#### Does it work if my friend has slow internet?
+
+In v0.2 (beta), your friend can choose a lower movie quality, such as 360p, or leave it on Auto. Playback still depends on the host’s upload speed and your friend’s download speed.
+
+#### How many people can join?
+
+A v0.2 (beta) room supports 2–8 people, including the host.
+
+#### Can I turn off cameras for everyone?
+
+In v0.2 (beta), the host can turn off cameras for all guests in Room settings. The host controls their own camera separately.
+
+#### Is my camera/mic on by default?
+
+No. Both start off when you join or host a room. Kinora starts capturing from each device only when you turn it on.
 
 #### Can I join from a browser or phone?
 
@@ -391,7 +431,11 @@ Your friend can stream the parts they watch from your computer. If they already 
 
 #### Does my friend also need Kinora?
 
-Yes. Both people use the Kinora desktop app.
+Yes. The host and every guest use the Kinora desktop app.
+
+#### Where does the host manage guests?
+
+In v0.2 (beta), open the Watch Together panel and select Room settings. See the [guide to room controls](https://sudiptacmd.github.io/kinora/watch-together/#privacy).
 
 #### Is Watch Together encrypted?
 
@@ -469,6 +513,8 @@ Use Kinora’s Watch Together to share playback of a movie file with a friend. B
 ### Before you press play
 
 Your upload connection carries the stream. If both of you have the same file, Kinora can sync playback using the two local copies. If a guest can’t connect directly, the app can use an encrypted relay.
+
+If your friend has a slower connection, they can choose a lighter stream from the [movie quality menu](https://sudiptacmd.github.io/kinora/watch-together/#quality) in v0.2 (beta).
 
 [Read the Watch Together guide](https://sudiptacmd.github.io/kinora/watch-together/)
 

@@ -7,17 +7,17 @@ Kinora is written in Rust and licensed under MPL-2.0. The first public release i
 ## Product
 
 - [Kinora home](https://sudiptacmd.github.io/kinora/): Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux.
-- [Features](https://sudiptacmd.github.io/kinora/features/): See Kinora’s playback controls, subtitle support, photo viewer, layouts, appearance settings and keyboard shortcuts.
-- [Watch Together](https://sudiptacmd.github.io/kinora/watch-together/): Watch a local video with a friend using Kinora. Approve their invite request and sync playback over an encrypted peer-to-peer connection.
+- [Features](https://sudiptacmd.github.io/kinora/features/): See Kinora’s playback controls, subtitle support, photo viewer, appearance settings and Watch Together rooms.
+- [Watch Together](https://sudiptacmd.github.io/kinora/watch-together/): Watch a local video in sync with friends. Learn how voice chat, webcams, per-viewer movie quality and host controls work in the upcoming v0.2 (beta) update.
 - [Security](https://sudiptacmd.github.io/kinora/security/): Learn how Kinora separates media decoding from the player, limits network access and handles your data and vulnerability reports.
 - [Download](https://sudiptacmd.github.io/kinora/download/): Get Kinora for Windows x64 or ARM64, Intel or Apple silicon Macs, and Linux x86_64 or aarch64. Find installation and verification steps.
 
 ## Guides
 
 - [Compare](https://sudiptacmd.github.io/kinora/compare/): Compare five open-source media players by platform, license, decoding, subtitles, and whether you can watch together remotely.
-- [FAQ](https://sudiptacmd.github.io/kinora/faq/): Answers about Kinora formats, installation, subtitles, privacy, and watching together with friends.
+- [FAQ](https://sudiptacmd.github.io/kinora/faq/): Answers about Kinora formats, installation, subtitles, privacy, and managing guests in Watch Together.
 - [VLC alternative](https://sudiptacmd.github.io/kinora/vlc-alternative/): Compare Kinora and VLC for local playback, watching together, photo viewing, and supported platforms.
-- [Watch movies with friends](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/): Use two desktop copies of Kinora and a room invite to watch a movie file together without uploading it first.
+- [Watch movies with friends](https://sudiptacmd.github.io/kinora/watch-movies-with-friends/): Start a movie night from a local file and find the guest quality menu for slower connections in v0.2 (beta).
 - [Playback performance](https://sudiptacmd.github.io/kinora/lightweight-video-player/): Read measured Linux startup, playback and memory results for Kinora, with test conditions and the trade-off of sandboxed decoding.
 
 ## Project documentation
