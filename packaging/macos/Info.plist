@@ -14,6 +14,8 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSCameraUsageDescription</key><string>Kinora uses your camera only while you have it turned on in Watch Together.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Kinora uses your microphone only while you have it turned on in Watch Together.</string>
   <key>NSHumanReadableCopyright</key><string>Kinora contributors. Licensed under MPL-2.0.</string>
   <key>CFBundleDocumentTypes</key>
   <array>

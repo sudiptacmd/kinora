@@ -105,7 +105,8 @@ identity="${SIGN_IDENTITY:--}"
 for lib in "$frameworks"/*.dylib; do codesign --force --sign "$identity" "$lib"; done
 # Hardened runtime is only added for real identities (needed for notarization); with the ad-hoc
 # identity it would make library validation reject the bundled dylibs.
-runtime=(); [ "$identity" = "-" ] || runtime=(--options runtime --timestamp)
+# The entitlements let the hardened runtime open the camera/microphone (Watch Together, only on user action).
+runtime=(); [ "$identity" = "-" ] || runtime=(--options runtime --timestamp --entitlements "$root/packaging/macos/Kinora.entitlements")
 codesign --force --sign "$identity" ${runtime[@]+"${runtime[@]}"} "$app/Contents/MacOS/kinora"
 codesign --force --sign "$identity" ${runtime[@]+"${runtime[@]}"} "$app"
 codesign --verify --deep --strict "$app"
