@@ -146,10 +146,49 @@ under 1 MB and the engine, audio and decoder state are already lazy. RssFile (45
 Vulkan driver, FFmpeg and system libraries) is unchanged. The `kinora-image` timing tests run under
 the system allocator already, so they are unaffected.
 
-## Watch Together v2 integration (W6)
+## Watch Together v2 integration (W6, finished in W6b)
 
-Not yet measured on a release build: CPU/RAM for host plus 7 guests at 360p15 with voice and a 1080p movie,
-voice mouth-to-ear, and the app binary size delta (budget +2.5 MiB). Measured so far (debug build, one host and
-one guest, fake mic and camera): the end-to-end test suite `cargo test -p kinora-together --features
-ffmpeg-tests --test rt_e2e` runs both scenarios (voice, mute, push to talk, policy, lock, kick, viewer quality;
-camera frames in order) in about 5 s.
+Machine: Intel Core i7-8665U (4 cores, 8 threads), Linux, Wayland, Mesa Vulkan, FFmpeg 9.1, Rust 1.100.1.
+
+### Binary size (stripped Linux release exe, fat LTO)
+
+| Build | Bytes | MiB |
+|---|---:|---:|
+| v0.1.0-beta (built from the tag on this machine) | 34,354,288 | 32.76 |
+| this branch (voice, camera, rt engines, transcode, tier switching) | 37,652,584 | 35.91 |
+| delta | +3,298,296 | +3.15 (budget +2.5 MiB: over by 0.65 MiB) |
+
+Not trimmed yet. The new code is ropus, sonora, nokhwa and the transcoder; trimming would start with
+the sonora features that are not used (AGC2 variants) and the nokhwa backends.
+
+### Host + 7 guests (release code, debug assertions on, no LTO)
+
+`scripts/tv2-perf.sh`: eight real Kinora processes on one machine, fake mic (sine) and fake 360p15 camera
+on every one, a 1080p H.264 movie (5.5 Mbit/s) on the host, 20 s sample after 25 s of warm-up, loopback
+network. The scripted join is a debug aid, so this build keeps debug assertions; it is otherwise a release
+build (opt-level 3, 16 codegen units), so absolute numbers are a little pessimistic.
+
+| Process | CPU (share of one core) | RSS incl. decoder children |
+|---|---:|---:|
+| host (movie decode and render, 2 tier encodes for guests, 7 camera relays, voice) | 254% | 542 MiB |
+| 7 guests (each: own window, render, decode of the host stream, camera decode and encode, voice) | 36% to 106%, mean 80% | 228 to 297 MiB, mean 277 MiB |
+| total | 811% | about 2.5 GiB |
+
+Every guest here is a full application with its own window and GPU renderer, which a real room does not
+have on one machine, so the total over-states the per-person cost. Two of the guests were picked by Auto
+for a transcoded tier; the host kept two tier encoders busy (hardware encoders, `h264_vaapi`).
+
+Not measured: voice mouth-to-ear latency from timestamps, and the camera scaler hot spot (the scaler is
+the pure-Rust bilinear in `kinora-capture`; moving it to swscale would make that crate depend on FFmpeg,
+so it was left alone).
+
+### Quality switching on a throttled link (`scripts/tv2-throttled-run.sh`)
+
+Host and guest, real iroh over loopback inside a user and network namespace; `tc tbf` on `lo` is applied
+14 s into playback. The guest steps Original, then a lower tier, then 360p, with the old decoder playing
+until the new one has its first keyframe. On 1 Mbit/s: the first switch to 480p or 360p takes over 2 to 3 s
+after the link collapses. Afterwards the video runs several seconds behind the clock while the link
+recovers (up to 6 s at the worst, caught up by about 40 s), so the "no stall over 500 ms after the first
+switch" target is not met at 1 Mbit/s for a sudden collapse; on a steady 1.5 Mbit/s link the 360p stream
+settles with zero lag and no stalls once caught up. Joining while the link is already at 1 Mbit/s does not
+open at all within a minute, because the player opens the original file first.
