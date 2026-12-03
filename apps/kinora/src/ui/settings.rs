@@ -7,7 +7,7 @@ use kinora_theme::Placement;
 use super::{El, action, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::{self, Icon};
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::style::{self, Tokens};
 
 impl App {
     pub(super) fn settings_view(&self, t: Tokens) -> El<'_> {
@@ -25,7 +25,11 @@ impl App {
             button(
                 row![
                     icon.view(20.0, color),
-                    txt(label, t.md, color).font(if selected { BOLD } else { style::FONT }),
+                    txt(label, t.md, color).font(if selected {
+                        style::bold()
+                    } else {
+                        style::font()
+                    }),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -101,7 +105,7 @@ impl App {
         for chunk in self.catalog.themes.chunks(theme_columns) {
             let mut choices = row![].spacing(16).width(Length::Fill);
             for theme in chunk {
-                let tokens = Tokens::new(theme);
+                let tokens = crate::appearance::tokens(theme, &self.cfg);
                 let selected = theme.meta.id == self.cfg.theme;
                 let swatch = container(row![
                     color_block(tokens.bg, 67),
@@ -149,7 +153,7 @@ impl App {
         }
         let motion = button(
             row![
-                txt(self.motion_label(), t.md, t.text).font(BOLD),
+                txt(self.motion_label(), t.md, t.text).font(style::bold()),
                 Icon::ChevronDown.view(20.0, t.text),
             ]
             .spacing(8)
@@ -160,15 +164,17 @@ impl App {
         .style(style::action(t, Some(t.surface)))
         .on_press(Message::ToggleReducedMotion);
         column![
-            txt("Appearance", t.xl, t.text).font(BOLD),
+            txt("Appearance", t.xl, t.text).font(style::bold()),
             space().height(32),
-            txt("Theme", t.lg, t.text).font(BOLD),
+            txt("Theme", t.lg, t.text).font(style::bold()),
             space().height(16),
             themes,
             space().height(32),
-            txt("Layout", t.lg, t.text).font(BOLD),
+            txt("Layout", t.lg, t.text).font(style::bold()),
             space().height(16),
             layouts,
+            space().height(32),
+            self.appearance_controls(t),
             space().height(40),
             row![
                 txt("Reduced motion", t.md, t.text).width(Length::Fill),
@@ -183,15 +189,18 @@ impl App {
 
     fn playback_tab(&self, t: Tokens) -> El<'_> {
         let quality = |label, selected, bicubic| {
-            button(txt(label, t.md, if selected { t.accent } else { t.text }))
-                .padding([0, 12])
-                .height(t.ctl_h)
-                .style(style::ghost(t))
-                .on_press(Message::SetBicubic(bicubic))
+            button(
+                container(txt(label, t.md, if selected { t.accent } else { t.text }))
+                    .center_y(Length::Fill),
+            )
+            .padding([0, 12])
+            .height(t.ctl_h)
+            .style(style::ghost(t))
+            .on_press(Message::SetBicubic(bicubic))
         };
         column![
-            txt("Playback", t.xl, t.text).font(BOLD),
-            txt("Video scaling", t.lg, t.text).font(BOLD),
+            txt("Playback", t.xl, t.text).font(style::bold()),
+            txt("Video scaling", t.lg, t.text).font(style::bold()),
             txt(
                 "Bicubic sharpens scaled video. Linear uses less GPU time.",
                 t.sm,
@@ -216,7 +225,7 @@ impl App {
 
 fn settings_section<'a>(t: Tokens, heading: &'a str, description: &'a str) -> El<'a> {
     column![
-        txt(heading, t.xl, t.text).font(BOLD),
+        txt(heading, t.xl, t.text).font(style::bold()),
         txt(description, t.md, t.muted)
     ]
     .spacing(24)
@@ -238,11 +247,12 @@ fn choice<'a>(
     selected: bool,
     message: Message,
 ) -> El<'a> {
-    let mut name = row![txt(name, t.md, if selected { t.accent } else { t.text }).font(BOLD)]
-        .align_y(Alignment::Center)
-        .spacing(4);
+    let mut name =
+        row![txt(name, t.md, if selected { t.accent } else { t.text }).font(style::bold())]
+            .align_y(Alignment::Center)
+            .spacing(4);
     if selected {
-        name = name.push(txt("· Selected", t.xs, t.muted).font(SEMIBOLD));
+        name = name.push(txt("· Selected", t.xs, t.muted).font(style::semibold()));
     }
     button(column![preview, name].spacing(8))
         .width(Length::FillPortion(1))

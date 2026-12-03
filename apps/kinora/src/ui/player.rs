@@ -19,7 +19,7 @@ use crate::engine::FrameFeed;
 use crate::icons::Icon;
 use crate::keymap::Action;
 use crate::seek::Seek;
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::style::{self, Tokens};
 
 impl App {
     fn video(&self) -> El<'_> {
@@ -247,7 +247,7 @@ impl App {
         }
         .min(width - 16.0);
         let left = (x - max_width / 2.0).clamp(8.0, width - max_width - 8.0);
-        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(BOLD)]
+        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(style::bold())]
             .spacing(2)
             .align_x(Alignment::Center);
         if let Some(chapter) = self.chapter(at) {
@@ -350,12 +350,15 @@ impl App {
             };
             left = left.push(
                 button(
-                    row![
-                        txt(self.timecode[0].as_str(), t.sm, t.text).font(BOLD),
-                        txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
-                        txt(suffix, t.sm, t.muted),
-                    ]
-                    .align_y(Alignment::Center),
+                    container(
+                        row![
+                            txt(self.timecode[0].as_str(), t.sm, t.text).font(style::bold()),
+                            txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
+                            txt(suffix, t.sm, t.muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .center_y(Length::Fill),
                 )
                 .padding([0, 8])
                 .height(t.ctl_h)
@@ -672,7 +675,7 @@ impl App {
             };
             let mut label = column![
                 txt(name, t.md, if current { t.accent } else { t.text })
-                    .font(SEMIBOLD)
+                    .font(style::semibold())
                     .wrapping(text::Wrapping::None)
             ]
             .spacing(2)
@@ -727,7 +730,9 @@ impl App {
         let count = self.queue.len();
         container(column![
             row![
-                txt("Playlist", t.lg, t.text).font(BOLD).width(Length::Fill),
+                txt("Playlist", t.lg, t.text)
+                    .font(style::bold())
+                    .width(Length::Fill),
                 ibtn(t, Icon::Plus, "Add files", Message::AddFiles, false),
                 ibtn(
                     t,
@@ -823,7 +828,7 @@ fn menu_row<'a>(
     if submenu {
         body = body.push(Icon::ChevronRight.view(16.0, t.muted));
     }
-    button(body)
+    button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
         .padding([0, 10])

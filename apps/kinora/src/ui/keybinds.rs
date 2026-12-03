@@ -9,7 +9,7 @@ use iced::{Alignment, Length, Task};
 use super::{El, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::keymap::{Action, Category, Combo, KeyName, MAX_BINDINGS};
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 
 /// Which binding is being recorded: `index` is the chip being replaced, `None` adds a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +193,10 @@ impl App {
 
     pub(super) fn keybinds_tab(&self, t: Tokens) -> El<'_> {
         let filter = self.kb.filter.trim().to_lowercase();
-        let reset_all = button(txt("Reset all to defaults", t.md, t.text).font(BOLD))
+        let reset_all = button(
+            container(txt("Reset all to defaults", t.md, t.text).font(style::bold()))
+                .center_y(Length::Fill),
+        )
             .padding([0, 12])
             .height(t.ctl_h)
             .style(style::action(t, Some(t.surface)))
@@ -206,7 +209,7 @@ impl App {
         let mut list = column![
             row![
                 txt("Keyboard shortcuts", t.xl, t.text)
-                    .font(BOLD)
+                    .font(style::bold())
                     .width(Length::Fill),
                 reset_all
             ]
@@ -243,7 +246,7 @@ impl App {
             if any {
                 list = list
                     .push(space().height(8))
-                    .push(txt(category.label(), t.lg, t.text).font(BOLD))
+                    .push(txt(category.label(), t.lg, t.text).font(style::bold()))
                     .push(section);
             }
         }
@@ -252,7 +255,7 @@ impl App {
         }
         list = list
             .push(space().height(16))
-            .push(txt("Always available", t.lg, t.text).font(BOLD))
+            .push(txt("Always available", t.lg, t.text).font(style::bold()))
             .push(
                 column![
                     fixed(
@@ -337,7 +340,7 @@ impl App {
                 kb(Msg::Record(action, None)),
             ));
         }
-        let reset = button(txt("Reset", t.sm, t.muted))
+        let reset = button(container(txt("Reset", t.sm, t.muted)).center_y(Length::Fill))
             .padding([0, 8])
             .height(32)
             .style(style::ghost(t))
@@ -368,12 +371,15 @@ impl App {
                             t.sm,
                             t.danger
                         ),
-                        button(txt("Replace", t.sm, t.accent_text).font(BOLD))
+                        button(
+                            container(txt("Replace", t.sm, t.accent_text).font(style::bold()))
+                                .center_y(Length::Fill),
+                        )
                             .padding([0, 10])
                             .height(28)
                             .style(style::primary(t))
                             .on_press(kb(Msg::Replace)),
-                        button(txt("Cancel", t.sm, t.text))
+                        button(container(txt("Cancel", t.sm, t.text)).center_y(Length::Fill))
                             .padding([0, 10])
                             .height(28)
                             .style(style::action(t, Some(t.surface_alt)))

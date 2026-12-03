@@ -26,6 +26,12 @@ The UI font Manrope is Copyright 2018 The Manrope Project Authors
 (<https://github.com/googlefonts/manrope>), licensed under the SIL Open Font License 1.1.
 The license is in `apps/kinora/assets/fonts/OFL.txt` and shipped as `OFL-Manrope.txt`.
 
+## Inter font (SIL OFL 1.1)
+
+The optional UI font Inter (Latin, Greek and Cyrillic subset of the Medium, SemiBold and Bold weights) is
+Copyright (c) 2016 The Inter Project Authors (<https://github.com/rsms/inter>), licensed under the SIL Open
+Font License 1.1. The license is in `apps/kinora/assets/fonts/OFL-Inter.txt` and shipped as `OFL-Inter.txt`.
+
 ## Rust crates
 
 Kinora is built from Rust crates published on crates.io, all under licenses accepted by

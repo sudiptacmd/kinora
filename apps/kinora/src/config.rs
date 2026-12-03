@@ -41,6 +41,10 @@ pub struct Geometry {
 pub struct Config {
     pub theme: String,
     pub layout: String,
+    /// Accent colour override as `#RRGGBB`; absent or invalid keeps the theme's own accent.
+    pub accent: Option<String>,
+    /// UI font id: `manrope` (default), `inter` or `system`.
+    pub font: String,
     pub volume: f32,
     pub muted: bool,
     /// Always-on-top (the pin toggle), in every layout. Off by default.
@@ -115,6 +119,8 @@ impl Default for Config {
         Self {
             theme: kinora_theme::DEFAULT_THEME.into(),
             layout: kinora_theme::DEFAULT_LAYOUT.into(),
+            accent: None,
+            font: "manrope".into(),
             volume: 1.0,
             muted: false,
             always_on_top: false,

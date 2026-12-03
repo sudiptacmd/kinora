@@ -8,7 +8,7 @@ use super::{El, ibtn, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::Icon;
 use crate::keymap::Action;
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 use crate::subs::{self, AUDIO_DELAY_STEP, SUB_DELAY_STEP, Selection, SubMsg, track_label};
 
 fn sub(msg: SubMsg) -> Message {
@@ -16,7 +16,7 @@ fn sub(msg: SubMsg) -> Message {
 }
 
 fn heading<'a>(t: Tokens, label: &'static str) -> El<'a> {
-    container(txt(label, t.xs, t.muted).font(BOLD))
+    container(txt(label, t.xs, t.muted).font(style::bold()))
         .padding([10, 10])
         .into()
 }
@@ -43,7 +43,7 @@ fn row_item<'a>(
     if selected {
         body = body.push(Icon::Check.view(16.0, t.accent));
     }
-    button(body)
+    button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
         .padding([0, 10])

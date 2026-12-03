@@ -16,8 +16,10 @@ use crate::keymap::{Action, Keymap, Scope};
 use crate::photo::PhotoState;
 use crate::style::Tokens;
 
+mod appearance;
 mod extra;
 mod together;
+pub use appearance::Msg as AppearanceMsg;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
 pub use together::Msg as TogetherMsg;
 
@@ -119,6 +121,7 @@ pub enum Message {
     Toast(String),
     Noop,
     Sub(crate::subs::SubMsg),
+    Appearance(appearance::Msg),
     Extra(extra::Msg),
     Together(together::Msg),
     #[cfg(debug_assertions)]
@@ -194,6 +197,7 @@ pub struct App {
     recents_ready: bool,
     posters_ready: bool,
     pub posters: crate::poster::PosterCache,
+    pub ap: appearance::State,
     pub ex: extra::State,
     pub keymap: Keymap,
     pub kb: crate::ui::keybinds::Editor,
@@ -299,7 +303,7 @@ pub fn fmt_time(us: Micros) -> String {
 impl App {
     pub fn boot(cfg: Config, catalog: Catalog, startup: crate::Startup) -> (Self, Task<Message>) {
         let theme = catalog.theme(&cfg.theme).unwrap_or(&catalog.themes[0]);
-        let tokens = Tokens::new(theme);
+        let tokens = crate::appearance::tokens(theme, &cfg);
         let layout = catalog
             .layout(&cfg.layout)
             .unwrap_or(&catalog.layouts[0])
@@ -311,6 +315,7 @@ impl App {
         let mut engine = Box::new(RealEngine::new(wake_tx.clone()));
         engine.command(Command::SetVolume(cfg.volume));
         engine.command(Command::SetMuted(cfg.muted));
+        let ap = appearance::State::new(&cfg);
         let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
@@ -342,6 +347,7 @@ impl App {
             pending_resume: None,
             events: Vec::new(),
             wake: Wake(wake_rx),
+            ap,
             ex: extra::State::new(wake_tx.clone()),
             keymap,
             kb: Default::default(),
@@ -1109,7 +1115,7 @@ impl App {
                 let (cat, _warnings) = *b;
                 self.catalog = cat;
                 if let Some(t) = self.catalog.theme(&self.cfg.theme) {
-                    self.tokens = Tokens::new(t);
+                    self.tokens = crate::appearance::tokens(t, &self.cfg);
                     self.iced_theme = self.tokens.iced_theme();
                 }
             }
@@ -1272,7 +1278,7 @@ impl App {
             Message::CloseMenus => self.menu = Menu::None,
             Message::SetTheme(id) => {
                 if let Some(t) = self.catalog.theme(&id) {
-                    self.tokens = Tokens::new(t);
+                    self.tokens = crate::appearance::tokens(t, &self.cfg);
                     self.iced_theme = self.tokens.iced_theme();
                     self.cfg.theme = id;
                     return self.save_config();
@@ -1381,6 +1387,7 @@ impl App {
             }
             Message::Toast(s) => self.toast = (!s.is_empty()).then(|| (s, Instant::now())),
             Message::Noop => {}
+            Message::Appearance(m) => return self.update_appearance(m),
             Message::Extra(m) => return self.update_extra(m),
             Message::Together(m) => return self.update_together(m),
             #[cfg(debug_assertions)]

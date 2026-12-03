@@ -10,7 +10,7 @@ use kinora_subtitle::online::SubtitleResult;
 use super::{El, ibtn, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::Icon;
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::style::{self, Tokens};
 use crate::subs::online::{provider_title, quota_line};
 use crate::subs::{Busy, LANGS, SubMsg, language_name};
 
@@ -40,7 +40,7 @@ fn menu_style(t: Tokens) -> impl Fn(&Theme) -> menu::Style {
 }
 
 fn badge<'a>(t: Tokens, label: &'static str, color: Color) -> El<'a> {
-    container(txt(label, t.xs, color).font(BOLD))
+    container(txt(label, t.xs, color).font(style::bold()))
         .padding([2, 6])
         .style(style::outline(color, 1.0, t.r_sm))
         .into()
@@ -76,7 +76,7 @@ impl App {
         let content = row![
             column![
                 txt(name, t.sm, t.text)
-                    .font(SEMIBOLD)
+                    .font(style::semibold())
                     .wrapping(text::Wrapping::None),
                 txt(meta, t.xs, t.muted).wrapping(text::Wrapping::None),
             ]
@@ -87,7 +87,7 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        button(content)
+        button(container(content).center_y(Length::Fill))
             .width(Length::Fill)
             .height(52)
             .padding([0, 10])
@@ -109,7 +109,7 @@ impl App {
 
         let mut body = column![
             row![
-                txt("Find subtitles online", t.lg, t.text).font(BOLD).width(Length::Fill),
+                txt("Find subtitles online", t.lg, t.text).font(style::bold()).width(Length::Fill),
                 ibtn(t, Icon::Close, "Close", sub(SubMsg::CloseSearch), false),
             ].align_y(Alignment::Center),
             txt(
@@ -140,6 +140,7 @@ impl App {
         }
 
         let query = text_input("Title", &search.query)
+            .font(style::font())
             .on_input(|q| sub(SubMsg::Query(q)))
             .on_submit_maybe(can_search.then(|| sub(SubMsg::RunSearch)))
             .size(t.sm)
@@ -161,7 +162,7 @@ impl App {
                 t.sm,
                 t.accent_text,
             )
-            .font(BOLD),
+            .font(style::bold()),
         )
         .padding([0, 16])
         .height(40)

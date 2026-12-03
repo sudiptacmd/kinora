@@ -4,18 +4,26 @@ use iced::widget::{button, container, slider, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 use kinora_theme::{Rgba, Theme as KTheme};
 
+/// Manrope, used where the UI font choice must not apply (subtitle text).
 pub const FONT: iced::Font = iced::Font {
     weight: iced::font::Weight::Medium,
     ..iced::Font::with_name("Manrope")
-};
-pub const SEMIBOLD: iced::Font = iced::Font {
-    weight: iced::font::Weight::Semibold,
-    ..FONT
 };
 pub const BOLD: iced::Font = iced::Font {
     weight: iced::font::Weight::Bold,
     ..FONT
 };
+
+/// Current UI font (see `appearance`), at the regular, semibold and bold weights.
+pub fn font() -> iced::Font {
+    crate::appearance::font_choice().font(iced::font::Weight::Medium)
+}
+pub fn semibold() -> iced::Font {
+    crate::appearance::font_choice().font(iced::font::Weight::Semibold)
+}
+pub fn bold() -> iced::Font {
+    crate::appearance::font_choice().font(iced::font::Weight::Bold)
+}
 
 fn c(r: Rgba) -> Color {
     let [r, g, b, a] = r.to_f32();
