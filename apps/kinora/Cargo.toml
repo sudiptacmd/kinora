@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["mimalloc", "ffmpeg"]
+default = ["ffmpeg"]
 ffmpeg = ["kinora-media/ffmpeg"]
 
 [dependencies]
@@ -22,7 +22,6 @@ kinora-together.workspace = true
 # The app supplies its own image codecs and theme. Preserve iced's default colour blending.
 iced = { workspace = true, features = ["svg", "advanced", "image-without-codecs", "tiny-skia", "crisp", "web-colors"] }
 image = { workspace = true, features = ["png"] }
-mimalloc = { workspace = true, optional = true }
 serde.workspace = true
 toml.workspace = true
 rfd.workspace = true
@@ -33,6 +32,11 @@ blake3.workspace = true
 crossbeam-channel.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Linux uses the system allocator: mimalloc kept ~20 MB of start-up garbage resident on the
+# home screen (81 MB vs 60 MB RSS) with no measurable playback CPU benefit. See docs/PERF.md.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+mimalloc.workspace = true
 
 [build-dependencies]
 resvg = { version = "0.45", default-features = false }

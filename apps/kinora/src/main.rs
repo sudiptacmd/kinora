@@ -26,7 +26,7 @@ use config::Config;
 use iced::Color;
 use std::time::Instant;
 
-#[cfg(feature = "mimalloc")]
+#[cfg(not(target_os = "linux"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
