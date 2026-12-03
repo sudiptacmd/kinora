@@ -69,7 +69,10 @@ pub struct Config {
     /// Upload speed in Mbit/s, used to warn a Watch Together host whose link is too slow. Unset: no warning.
     pub together_upload_mbps: Option<f64>,
     /// Shortcut overrides (`"player.play_pause" = ["Space", "K"]`); everything else keeps its default.
-    #[serde(deserialize_with = "lenient_keybinds")]
+    #[serde(
+        deserialize_with = "lenient_keybinds",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub keybinds: BTreeMap<String, Vec<String>>,
 }
 

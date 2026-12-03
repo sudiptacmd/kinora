@@ -197,10 +197,10 @@ impl App {
             container(txt("Reset all to defaults", t.md, t.text).font(style::bold()))
                 .center_y(Length::Fill),
         )
-            .padding([0, 12])
-            .height(t.ctl_h)
-            .style(style::action(t, Some(t.surface)))
-            .on_press_maybe((!self.keymap.to_overrides().is_empty()).then_some(kb(Msg::ResetAll)));
+        .padding([0, 12])
+        .height(t.ctl_h)
+        .style(style::action(t, Some(t.surface)))
+        .on_press_maybe((!self.keymap.to_overrides().is_empty()).then_some(kb(Msg::ResetAll)));
         let search = text_input("Search shortcuts", &self.kb.filter)
             .on_input(|s| kb(Msg::Filter(s)))
             .size(t.md)
@@ -375,10 +375,10 @@ impl App {
                             container(txt("Replace", t.sm, t.accent_text).font(style::bold()))
                                 .center_y(Length::Fill),
                         )
-                            .padding([0, 10])
-                            .height(28)
-                            .style(style::primary(t))
-                            .on_press(kb(Msg::Replace)),
+                        .padding([0, 10])
+                        .height(28)
+                        .style(style::primary(t))
+                        .on_press(kb(Msg::Replace)),
                         button(container(txt("Cancel", t.sm, t.text)).center_y(Length::Fill))
                             .padding([0, 10])
                             .height(28)
