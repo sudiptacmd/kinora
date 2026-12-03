@@ -15,7 +15,7 @@ use kinora_core::rt::{ParticipantId, PriorityClass};
 use kinora_core::{Micros, PlaybackState};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -24,7 +24,7 @@ use crate::protocol::{
     AuthoredSocial, ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, Message, Profile,
     ProtocolError, RosterDelta, SocialMessage, Sync,
 };
-use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePeer, serve_movie};
+use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePacer, MoviePeer, serve_movie};
 use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
 use crate::runtime;
 use crate::session::{
@@ -753,7 +753,7 @@ async fn write_room_changes(
 
 struct RangeLimiter {
     requests: Mutex<Instant>,
-    bytes: Arc<AsyncMutex<qos::Pacer>>,
+    bytes: Arc<MoviePacer>,
 }
 
 async fn serve_ranges(
@@ -767,7 +767,7 @@ async fn serve_ranges(
     let burst_start = now.checked_sub(BURST_WINDOW).unwrap_or(now);
     let limiter = Arc::new(RangeLimiter {
         requests: Mutex::new(burst_start),
-        bytes: Arc::new(AsyncMutex::new(qos::Pacer(now))),
+        bytes: Arc::new(MoviePacer::new(now)),
     });
     let mut tasks = JoinSet::new();
     let size = meta.size;
@@ -876,12 +876,7 @@ async fn serve_stream(
                 Ok(chunk)
             })
             .await??;
-            let ready = limiter
-                .bytes
-                .lock()
-                .await
-                .reserve(Instant::now(), len, rate);
-            sleep_until(ready).await;
+            limiter.bytes.pace_background(len, rate).await;
             AsyncWriteExt::write_all(&mut send, &chunk)
                 .await
                 .map_err(Error::transport)?;

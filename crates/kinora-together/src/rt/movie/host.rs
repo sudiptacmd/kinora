@@ -12,17 +12,17 @@ use kinora_core::rt::movie::{
 };
 use kinora_core::rt::{ParticipantId, Tier};
 use kinora_core::{Micros, PlaybackState, SubtitleEvent, SubtitlePayload};
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore, broadcast, watch};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
-    MAX_MOVIE_INIT, MAX_TIME, MOVIE_CHUNK_TAG, MovieCatalog, MovieEnd, MovieRequest, MovieStart, MovieSubtitle,
-    PREFETCH_US, abr,
+    MAX_MOVIE_INIT, MAX_TIME, MOVIE_CHUNK_TAG, MovieCatalog, MovieEnd, MovieRequest, MovieStart,
+    MovieSubtitle, PREFETCH_US, abr,
 };
 use crate::protocol::{Dialect, Message, ProtocolError, Sync};
-use crate::rt::qos;
+use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, within, write_control};
-use crate::{Error, Result, Room, local_time_us};
+use crate::{Error, Result, local_time_us};
 
 const KEEP_FRAGMENTS: usize = 6;
 const MAX_STREAMS: usize = 2;
@@ -48,7 +48,6 @@ struct Inner {
     subtitles: broadcast::Sender<MovieSubtitle>,
     playback_changed: watch::Sender<()>,
     viewers: watch::Sender<Viewers>,
-    slots: Arc<Semaphore>,
     #[cfg(test)]
     test_rate: std::sync::atomic::AtomicU64,
 }
@@ -64,11 +63,11 @@ struct State {
     users: HashMap<ParticipantId, Vec<Tier>>,
     stopped: bool,
     limit: usize,
+    slots: Option<Arc<Semaphore>>,
 }
 
 impl HostMovie {
     pub(crate) fn new(path: PathBuf) -> Self {
-        let limit = MAX_CONCURRENT_TRANSCODE_TIERS;
         Self(Arc::new(Inner {
             path,
             state: Mutex::default(),
@@ -76,7 +75,6 @@ impl HostMovie {
             subtitles: broadcast::channel(64).0,
             playback_changed: watch::channel(()).0,
             viewers: watch::channel(HashMap::new()).0,
-            slots: Arc::new(Semaphore::new(limit)),
             #[cfg(test)]
             test_rate: std::sync::atomic::AtomicU64::new(0),
         }))
@@ -125,6 +123,7 @@ impl HostMovie {
         catalog.validate()?;
         state.backend = Some(backend);
         state.limit = limit;
+        state.slots = Some(Arc::new(Semaphore::new(limit)));
         state.catalog = Some(catalog.clone());
         self.0.catalog.send_replace(Some(catalog));
         Ok(())
@@ -233,11 +232,20 @@ impl HostMovie {
         for (session, _) in state.tiers.drain().map(|(_, value)| value) {
             session.stop();
         }
-        self.0.slots.close();
+        if let Some(slots) = &state.slots {
+            slots.close();
+        }
     }
 
-    fn failed(&self, epoch: u64) {
+    fn failed(&self, epoch: u64, tier: Tier, failed_session: &Arc<Session>) {
         let mut state = self.state();
+        if !state
+            .tiers
+            .get(&tier)
+            .is_some_and(|(session, _)| Arc::ptr_eq(session, failed_session))
+        {
+            return;
+        }
         let Some(mut catalog) = state
             .catalog
             .clone()
@@ -332,6 +340,7 @@ impl HostMovie {
         let index = (requested_start - origin) / MOVIE_GOP_US;
         let tracks = state.tracks;
         let backend = state.backend.clone().ok_or(MovieEnd::Unavailable)?;
+        let slots = state.slots.clone().ok_or(MovieEnd::Unavailable)?;
         let (session, count) = state.tiers.entry(tier).or_insert_with(|| {
             let start_us = origin + index * MOVIE_GOP_US;
             let session = Session::new(index);
@@ -339,6 +348,7 @@ impl HostMovie {
                 self.clone(),
                 request.epoch,
                 backend,
+                slots,
                 MovieEncode {
                     tier,
                     start_us,
@@ -470,12 +480,19 @@ impl Session {
         host: HostMovie,
         epoch: u64,
         backend: Arc<dyn MovieEncoder>,
+        slots: Arc<Semaphore>,
         request: MovieEncode,
     ) {
         let session = Arc::clone(self);
         tokio::spawn(async move {
-            let Ok(permit) = host.0.slots.clone().acquire_owned().await else {
-                return;
+            let mut changes = session.update.subscribe();
+            let permit = tokio::select! {
+                biased;
+                _ = changes.wait_for(|_| session.stop.load(Ordering::Relaxed)) => return,
+                permit = slots.acquire_owned() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                },
             };
             if session.stop.load(Ordering::Relaxed) {
                 return;
@@ -488,8 +505,12 @@ impl Session {
                 let mut initialized = false;
                 let result = backend.encode(&path, request, &worker.stop, &mut |chunk| {
                     malformed = match &chunk {
-                        MovieChunk::Init(bytes) => initialized || !(1..=MAX_MOVIE_INIT).contains(&bytes.len()),
-                        MovieChunk::Fragment(bytes) => !initialized || !(1..=MAX_MOVIE_CHUNK).contains(&bytes.len()),
+                        MovieChunk::Init(bytes) => {
+                            initialized || !(1..=MAX_MOVIE_INIT).contains(&bytes.len())
+                        }
+                        MovieChunk::Fragment(bytes) => {
+                            !initialized || !(1..=MAX_MOVIE_CHUNK).contains(&bytes.len())
+                        }
                     };
                     if malformed {
                         return false;
@@ -509,7 +530,7 @@ impl Session {
                     Ok(Ok(())) => MovieEnd::Eof,
                     error => {
                         tracing::warn!(?error, ?request.tier, "Together movie encoder failed");
-                        host.failed(epoch);
+                        host.failed(epoch, request.tier, &session);
                         MovieEnd::EncoderFailed
                     }
                 };
@@ -578,7 +599,33 @@ pub(crate) struct MoviePeer {
     pub room: Room,
     pub id: ParticipantId,
     pub connection: Connection,
-    pub pacer: Arc<AsyncMutex<qos::Pacer>>,
+    pub pacer: Arc<MoviePacer>,
+}
+
+/// Per-viewer pacing shared by range and tier streams. An urgent opening fragment
+/// takes precedence over prefetch, which can resume after the switch is ready.
+pub(crate) struct MoviePacer {
+    bytes: AsyncMutex<qos::Pacer>,
+    switch: RwLock<()>,
+}
+
+impl MoviePacer {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            bytes: AsyncMutex::new(qos::Pacer(now)),
+            switch: RwLock::new(()),
+        }
+    }
+
+    async fn pace(&self, len: usize, rate: u64) {
+        let ready = self.bytes.lock().await.reserve(Instant::now(), len, rate);
+        sleep_until(ready).await;
+    }
+
+    pub(crate) async fn pace_background(&self, len: usize, rate: u64) {
+        let _turn = self.switch.read().await;
+        self.pace(len, rate).await;
+    }
 }
 
 impl MoviePeer {
@@ -708,7 +755,7 @@ async fn write_chunk(
     request: MovieRequest,
     init: &Bytes,
     data: &Bytes,
-    pacer: &AsyncMutex<qos::Pacer>,
+    pacer: &MoviePacer,
     rate: u64,
 ) -> Result<()> {
     if init.len() > MAX_MOVIE_INIT || data.is_empty() || data.len() > MAX_MOVIE_CHUNK {
@@ -721,20 +768,26 @@ async fn write_chunk(
     wire[13..17].copy_from_slice(&(data.len() as u32).to_be_bytes());
     let mut guard = ChunkSend(Some(connection.open_uni().await.map_err(Error::transport)?));
     let send = guard.0.as_mut().expect("movie data stream");
-    let switch_priority = i32::from(request.urgent && !init.is_empty());
-    let _ = send.set_priority(qos::range_priority(request.urgent).value() + switch_priority);
+    let switch = request.urgent && !init.is_empty();
+    let turn = if switch {
+        Some(pacer.switch.write().await)
+    } else {
+        None
+    };
+    let _ = send.set_priority(qos::range_priority(request.urgent).value() + i32::from(switch));
     send.write_all(&wire).await.map_err(Error::transport)?;
     for payload in [init, data] {
         for bytes in payload.chunks(qos::RANGE_CHUNK_BYTES) {
-            let ready = pacer
-                .lock()
-                .await
-                .reserve(Instant::now(), bytes.len(), rate);
-            sleep_until(ready).await;
+            if switch {
+                pacer.pace(bytes.len(), rate).await;
+            } else {
+                pacer.pace_background(bytes.len(), rate).await;
+            }
             send.write_all(bytes).await.map_err(Error::transport)?;
         }
     }
     send.finish().map_err(Error::transport)?;
+    drop(turn);
     // Wait for the receiver before making this request’s next fragment eligible.
     within(IO_TIMEOUT, "range response", async {
         send.stopped().await.map_err(Error::transport)?;
@@ -836,6 +889,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn urgent_switch_paces_before_background_reads() {
+        let pacer = MoviePacer::new(Instant::now());
+        let first_fragment = pacer.switch.write().await;
+        let mut background = std::pin::pin!(pacer.pace_background(0, 1_000_000));
+        tokio::select! {
+            biased;
+            () = &mut background => panic!("background traffic overtook the switch"),
+            () = pacer.pace(0, 1_000_000) => {}
+        }
+        drop(first_fragment);
+        background.await;
+    }
+
+    #[tokio::test]
     async fn tiers_share_encoders_and_restart_on_seek_and_track_change() {
         let host = HostMovie::new(PathBuf::from("unused"));
         let backend = FakeEncoder::new();
@@ -888,6 +955,18 @@ mod tests {
         let last = *backend.started.lock().unwrap().last().unwrap();
         assert_eq!(last.start_us, 11_250_000);
         assert_eq!(last.tracks.audio, MovieAudio::Track(2));
+
+        let retired = Arc::clone(&next.session);
+        drop(next);
+        let _next = host
+            .acquire(
+                ParticipantId(1),
+                request(2, Tier::P360, 11_250_000),
+                Tier::Original,
+            )
+            .unwrap();
+        host.failed(2, Tier::P360, &retired);
+        assert!(!host.original_allowed(Tier::P360));
     }
 
     #[tokio::test]

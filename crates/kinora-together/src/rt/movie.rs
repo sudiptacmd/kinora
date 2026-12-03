@@ -9,7 +9,7 @@ pub use guest::{GuestMovie, LiveMovieReader, MovieSwitch, PendingMovie};
 pub use host::HostMovie;
 
 pub(crate) use guest::read_movie_chunk;
-pub(crate) use host::{MoviePeer, serve_movie};
+pub(crate) use host::{MoviePacer, MoviePeer, serve_movie};
 
 use kinora_core::Micros;
 use kinora_core::rt::Tier;
@@ -27,9 +27,13 @@ const MAX_TIME: Micros = 366 * 24 * 60 * 60 * 1_000_000;
 /// Host-probed movie options and the position at which the current epoch began.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovieCatalog {
+    /// Identifies an uninterrupted run of the host's current track selection.
     pub epoch: u64,
+    /// First GOP boundary for this epoch, in movie microseconds.
     pub origin_us: Micros,
+    /// Source video height, used to hide tiers that would upscale it.
     pub source_height: u32,
+    /// Probed tiers in ascending quality order, including unavailability reasons.
     pub tiers: Vec<MovieTier>,
     /// Original becomes available to everyone when the host encoder fails.
     pub failed: bool,
@@ -61,18 +65,24 @@ impl MovieCatalog {
             .iter()
             .find(|item| item.tier == tier)?
             .bitrate_bps
-            .clone()
+            .as_ref()
             .ok()
+            .copied()
     }
 }
 
 /// Text subtitle on the host movie timeline. Guests discard cues from previous epochs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovieSubtitle {
+    /// Epoch that produced this cue.
     pub epoch: u64,
+    /// Cue start on the shared timeline in microseconds.
     pub start_us: Micros,
+    /// Cue end on the shared timeline in microseconds.
     pub end_us: Micros,
+    /// Subtitle contents.
     pub text: String,
+    /// Whether the text uses ASS syntax.
     pub is_ass: bool,
 }
 
@@ -93,9 +103,13 @@ impl MovieSubtitle {
 /// Requested starting point for an independent tier reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovieRequest {
+    /// Catalog epoch the guest is requesting.
     pub epoch: u64,
+    /// Preferred transcoded tier.
     pub tier: Tier,
+    /// Requested keyframe boundary in movie microseconds.
     pub start_us: Micros,
+    /// Whether playback needs the fragment ahead of background prefetch.
     pub urgent: bool,
     pub(crate) stream: u64,
 }
@@ -113,8 +127,11 @@ impl MovieRequest {
 /// Accepted tier and initial keyframe timestamp on the unchanged host movie timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovieStart {
+    /// Epoch of the chosen reader.
     pub epoch: u64,
+    /// Concrete tier assigned by the host.
     pub tier: Tier,
+    /// First keyframe on the shared timeline in microseconds.
     pub start_us: Micros,
 }
 
@@ -131,10 +148,15 @@ impl MovieStart {
     }
 }
 
+/// Terminal status for a live tier reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MovieEnd {
+    /// The movie ended.
     Eof,
+    /// A new epoch or policy change invalidated this reader.
     Restarted,
+    /// The request could not be assigned to an eligible session.
     Unavailable,
+    /// Encoding failed and the host restored access to Original.
     EncoderFailed,
 }

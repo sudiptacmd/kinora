@@ -493,10 +493,19 @@ pub(crate) fn open_video(
     time_base: Rational,
     try_hw: bool,
 ) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
+    open_video_with_threads(params, time_base, try_hw, video_threads())
+}
+
+pub(crate) fn open_video_with_threads(
+    params: &codec::Parameters,
+    time_base: Rational,
+    try_hw: bool,
+    threads: usize,
+) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
     let mut ctx = codec::Context::from_parameters(params.clone()).map_err(ff)?;
     // Frame threads each hold their own reference surfaces and delay the first output.
     let mut threading = codec::threading::Config::kind(codec::threading::Type::Frame);
-    threading.count = video_threads();
+    threading.count = threads;
     ctx.set_threading(threading);
     let hw_fmt = if try_hw {
         hw::attach(&mut ctx, params.id())
@@ -509,7 +518,7 @@ pub(crate) fn open_video(
         Ok(v) => Ok((v, hw_fmt)),
         Err(e) if hw_fmt.is_some() => {
             tracing::warn!("hardware decoder failed to open ({e}); falling back to software");
-            open_video(params, time_base, false)
+            open_video_with_threads(params, time_base, false, threads)
         }
         Err(e) => Err(MediaError::Open(format!("video decoder: {e}"))),
     }

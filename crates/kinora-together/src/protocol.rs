@@ -335,12 +335,19 @@ pub enum Message {
     ViewerChoice(Tier),
     /// Guest-to-host measured range goodput in bits per second.
     LinkReport(u64),
+    /// Host to guest: available movie tiers and the current epoch.
     MovieCatalog(MovieCatalog),
+    /// Guest to host: open a reader at a tier's keyframe boundary.
     MovieOpen(MovieRequest),
+    /// Host to guest: the assigned tier and starting boundary.
     MovieStart(MovieStart),
+    /// Guest to host: request the next fragment, with its playback urgency.
     MovieNext(bool),
+    /// Host to guest: terminal status for this tier reader.
     MovieEnd(MovieEnd),
+    /// Guest to host: the tier that is now playing.
     MoviePlaying(Tier),
+    /// Host to guest: subtitle text on the movie timeline.
     MovieSubtitle(MovieSubtitle),
 }
 

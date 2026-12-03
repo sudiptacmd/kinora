@@ -15,13 +15,14 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 
 use super::{
-    AutoQuality, MAX_MOVIE_INIT, MovieCatalog, MovieEnd, MovieRequest, MovieStart, MovieSubtitle, QualityState,
+    AutoQuality, MAX_MOVIE_INIT, MovieCatalog, MovieEnd, MovieRequest, MovieStart, MovieSubtitle,
+    QualityState,
 };
 use crate::guest::{ReadCanceller, RemoteStats};
 use crate::protocol::{Dialect, Message, ProtocolError, ViewerQuality};
-use crate::rt::qos;
+use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, require_end, within, write_control};
-use crate::{Error, Result, Room, runtime};
+use crate::{Error, Result, runtime};
 
 const MAX_READERS: usize = 2;
 const READ_POLL: Duration = Duration::from_millis(25);
@@ -29,17 +30,23 @@ const READ_POLL: Duration = Duration::from_millis(25);
 /// A request to prepare a new decoder without disturbing the currently playing source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MovieSwitch {
+    /// Requested tier.
     pub tier: Tier,
+    /// Host epoch at the time the switch was proposed.
     pub epoch: u64,
+    /// Requested boundary in movie microseconds.
     pub start_us: Micros,
     token: u64,
 }
 
 /// First fragment is ready. Take the reader and pre-roll a sandboxed decoder at
 /// `start_us`. Call `GuestMovie::commit` when its output replaces the current decoder.
+/// If pre-roll cannot finish, call `GuestMovie::reject` with the original switch request.
 #[derive(Debug)]
 pub struct PendingMovie {
+    /// Assigned tier and the actual boundary to use for the decoder.
     pub start: MovieStart,
+    /// Live tier data. Original uses the session's seekable range reader instead.
     pub reader: Option<LiveMovieReader>,
     request: MovieSwitch,
 }
@@ -150,11 +157,11 @@ impl GuestMovie {
 
     /// Change the viewer's preference and advertise it to the room.
     pub fn set_choice(&self, choice: Tier) -> Result<()> {
+        let mut playback = self.0.playback.lock().expect("movie playback");
         self.0
             .outgoing
             .try_send(Message::ViewerChoice(choice))
             .map_err(queue_error)?;
-        let mut playback = self.0.playback.lock().expect("movie playback");
         if playback.choice != Some(choice) {
             playback.request = None;
             playback.abr.reject();
@@ -199,7 +206,11 @@ impl GuestMovie {
         let target =
             playback
                 .abr
-                .observe(catalog, choice, cap, goodput_bps, self.0.source_bps, sample)?;
+                .observe(catalog, choice, cap, goodput_bps, self.0.source_bps, sample);
+        if playback.abr.pending().is_none() {
+            playback.request = None;
+        }
+        let target = target?;
         let start_us =
             if playback.epoch != catalog.epoch && current.is_some_and(Tier::is_transcoded) {
                 catalog.origin_us
@@ -227,15 +238,15 @@ impl GuestMovie {
     /// Download the first keyframe fragment on the movie QoS class. The current
     /// reader remains usable during this asynchronous operation.
     pub async fn prepare(&self, request: MovieSwitch, urgent: bool) -> Result<PendingMovie> {
-        let this = self.clone();
-        runtime::run(async move {
-            let result = this.prepare_inner(request, urgent).await;
-            if result.is_err() {
-                this.reject(request);
-            }
-            result
-        })
-        .await
+        let mut preparation = SwitchPreparation {
+            movie: self,
+            request: Some(request),
+        };
+        let movie = self.clone();
+        let pending =
+            runtime::run(async move { movie.prepare_inner(request, urgent).await }).await?;
+        preparation.request = None;
+        Ok(pending)
     }
 
     async fn prepare_inner(&self, request: MovieSwitch, urgent: bool) -> Result<PendingMovie> {
@@ -310,13 +321,14 @@ impl GuestMovie {
                     let playback = stats.playback_buffer.load(Ordering::Relaxed);
                     let urgent =
                         playback == 0 || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+                    let next = Message::MovieNext(urgent);
                     tokio::select! {
                         biased;
                         status = end.as_mut() => return match status? {
                             MovieEnd::Eof => Ok(None),
                             end => Err(Error::Movie(end)),
                         },
-                        sent = write_control(Dialect::V2, &mut send, &Message::MovieNext(urgent)) => sent?,
+                        sent = write_control(Dialect::V2, &mut send, &next) => sent?,
                     }
                     let chunk = next_chunk(end.as_mut(), &mut data).await?;
                     if chunk.as_ref().is_some_and(|chunk| !chunk.init.is_empty()) {
@@ -386,6 +398,19 @@ impl GuestMovie {
         if playback.request == Some(request) {
             playback.request = None;
             playback.abr.reject();
+        }
+    }
+}
+
+struct SwitchPreparation<'a> {
+    movie: &'a GuestMovie,
+    request: Option<MovieSwitch>,
+}
+
+impl Drop for SwitchPreparation<'_> {
+    fn drop(&mut self) {
+        if let Some(request) = self.request {
+            self.movie.reject(request);
         }
     }
 }

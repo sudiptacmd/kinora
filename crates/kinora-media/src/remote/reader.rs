@@ -1,8 +1,7 @@
-//! Byte service for sandboxed `Input::Reader` sources.
+//! Byte service for sandboxed seekable and live reader sources.
 //!
-//! The parent owns the real `Read + Seek` and answers the child's `ReadAt` requests from its own
-//! thread, so a reader that blocks (a stalled Watch Together peer) never blocks the protocol loop
-//! or teardown. The child sees an ordinary `Read + Seek` backed by that conversation.
+//! The parent answers the child's `ReadAt` requests on a dedicated thread. A stalled Watch
+//! Together peer can block that reader without blocking the protocol loop or teardown.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
@@ -263,6 +262,9 @@ impl Read for IpcReader {
 
 impl Seek for IpcReader {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        if self.live {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let target = match from {
             SeekFrom::Start(p) => i128::from(p),
             SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
@@ -329,5 +331,24 @@ mod tests {
         let mut b = [0u8; 4];
         r.seek(SeekFrom::End(0)).unwrap();
         assert_eq!(r.read(&mut b).unwrap(), 0);
+    }
+
+    #[test]
+    fn live_reader_accepts_only_sequential_reads() {
+        let mut source = Source::Live(Box::new(io::Cursor::new(b"abcdef")));
+        let mut bytes = [0; 3];
+        let start = source.position();
+        assert_eq!(source.read_at(start, 0, &mut bytes).unwrap(), 3);
+        assert_eq!(&bytes, b"abc");
+        assert!(source.read_at(Some(3), 0, &mut bytes).is_err());
+        assert_eq!(source.read_at(Some(3), 3, &mut bytes).unwrap(), 3);
+        assert_eq!(&bytes, b"def");
+
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        let mut child = IpcReader::live(rx, InterruptHandle::new());
+        assert_eq!(
+            child.seek(SeekFrom::Start(0)).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
     }
 }

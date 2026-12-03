@@ -30,6 +30,7 @@ const SAMPLE_RATE: i32 = 48_000;
 const TIME: Rational = Rational(1, 1_000_000);
 const VIDEO_TIME: Rational = Rational(1, FPS);
 const VP9: &str = "libvpx-vp9";
+const DECODE_THREADS_PER_TIER: usize = 2;
 const HW: &[&str] = &[
     "h264_vaapi",
     "h264_nvenc",
@@ -68,7 +69,7 @@ impl Transcoder {
             if height > source_height {
                 continue;
             }
-            let width = scaled_width(decoder.width(), source_height, height);
+            let width = scaled_width(&decoder, height);
             *slot = HW
                 .iter()
                 .copied()
@@ -162,8 +163,16 @@ fn video_stream(
     .ok_or_else(|| MediaError::Unsupported("shared movie has no video track".into()))
 }
 
-fn scaled_width(width: u32, height: u32, target: u32) -> u32 {
-    ((u64::from(width) * u64::from(target)).div_ceil(u64::from(height.max(1))) as u32)
+fn scaled_width(decoder: &codec::decoder::Video, target: u32) -> u32 {
+    let Rational(num, den) = decoder.aspect_ratio();
+    let (num, den) = if num > 0 && den > 0 {
+        (num, den)
+    } else {
+        (1, 1)
+    };
+    let width = u128::from(decoder.width()) * u128::from(target) * num as u128;
+    let height = u128::from(decoder.height().max(1)) * den as u128;
+    (width.div_ceil(height).min(8192) as u32)
         .next_multiple_of(2)
         .clamp(2, 8192)
 }
@@ -434,10 +443,15 @@ impl Video {
         mux: &mut Mux,
     ) -> Result<Self> {
         let stream = video_stream(input, request.tracks.video)?;
-        let (decoder, hw_decode) =
-            crate::ffmpeg::open_video(&stream.parameters(), stream.time_base(), name != VP9)?;
+        // Frame threads each hold full source-resolution frames. Bound that cache per tier.
+        let (decoder, hw_decode) = crate::ffmpeg::open_video_with_threads(
+            &stream.parameters(),
+            stream.time_base(),
+            name != VP9,
+            DECODE_THREADS_PER_TIER.min(crate::ffmpeg::video_threads()),
+        )?;
         let height = request.tier.height().expect("transcode tier");
-        let width = scaled_width(decoder.width(), decoder.height(), height);
+        let width = scaled_width(&decoder, height);
         let encoder = VideoEncoder::open(name, width, height, request.tier)?;
         let output = mux.stream(&encoder.codec, VIDEO_TIME)?;
         Ok(Self {
@@ -832,7 +846,7 @@ mod tests {
     use crate::{AudioTarget, InterruptHandle, MediaSource, Pipeline};
 
     #[test]
-    fn vp9_later_fragment_plays_on_the_source_timeline() {
+    fn vp9_fragments_keep_the_timeline_and_selected_audio_across_seek() {
         if !Command::new("ffmpeg")
             .arg("-version")
             .stdout(Stdio::null())
@@ -860,11 +874,23 @@ mod tests {
                     "-f",
                     "lavfi",
                     "-i",
-                    "testsrc2=size=640x480:rate=30:duration=5",
+                    "testsrc2=size=640x480:rate=30:duration=6",
                     "-f",
                     "lavfi",
                     "-i",
-                    "sine=frequency=660:sample_rate=48000:duration=5",
+                    "sine=frequency=660:sample_rate=48000:duration=6",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=880:sample_rate=48000:duration=6",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "2:a",
+                    "-vf",
+                    "setsar=4/3",
                     "-c:v",
                     "mpeg4",
                     "-threads:v",
@@ -884,30 +910,39 @@ mod tests {
             eprintln!("This FFmpeg build has no libvpx VP9 encoder");
             return;
         }
-        let mut init = None;
-        let mut fragments = Vec::new();
-        encode(
-            &file,
-            MovieEncode {
-                tier: Tier::P360,
-                start_us: 0,
-                tracks: MovieTracks::default(),
-            },
-            VP9,
-            &AtomicBool::new(false),
-            &mut |chunk| {
-                match chunk {
-                    MovieChunk::Init(bytes) => init = Some(bytes),
-                    MovieChunk::Fragment(bytes) => fragments.push(bytes),
-                }
-                true
-            },
-        )
-        .unwrap();
-        assert_eq!(fragments.len(), 3);
-        let stream = [init.unwrap().as_ref(), fragments[1].as_ref()].concat();
+        for (start_us, track, count, index, hz) in [(0, 1, 3, 1, 660), (3_100_000, 2, 2, 0, 880)] {
+            let mut init = None;
+            let mut fragments = Vec::new();
+            encode(
+                &file,
+                MovieEncode {
+                    tier: Tier::P360,
+                    start_us,
+                    tracks: MovieTracks {
+                        video: None,
+                        audio: MovieAudio::Track(track),
+                    },
+                },
+                VP9,
+                &AtomicBool::new(false),
+                &mut |chunk| {
+                    match chunk {
+                        MovieChunk::Init(bytes) => init = Some(bytes),
+                        MovieChunk::Fragment(bytes) => fragments.push(bytes),
+                    }
+                    true
+                },
+            )
+            .unwrap();
+            assert_eq!(fragments.len(), count);
+            let stream = [init.unwrap().as_ref(), fragments[index].as_ref()].concat();
+            assert_fragment(stream, start_us + index as Micros * MOVIE_GOP_US, hz);
+        }
+    }
+
+    fn assert_fragment(stream: Vec<u8>, start_us: Micros, hz: usize) {
         let mut source = FfmpegSource::confined(
-            ConfinedInput::Live(Box::new(Cursor::new(stream)), MOVIE_GOP_US),
+            ConfinedInput::Live(Box::new(Cursor::new(stream)), start_us),
             InterruptHandle::new(),
         )
         .unwrap();
@@ -929,11 +964,11 @@ mod tests {
             if let Some(frame) = pipeline.recv_video_timeout(Duration::from_millis(10)) {
                 if frames == 0 {
                     assert!(
-                        frame.pts.abs_diff(MOVIE_GOP_US) < 40_000,
+                        frame.pts.abs_diff(start_us) < 40_000,
                         "first video PTS {}",
                         frame.pts
                     );
-                    assert_eq!((frame.width, frame.height), (480, 360));
+                    assert_eq!((frame.width, frame.height), (640, 360));
                 }
                 frames += 1;
             }
@@ -955,6 +990,6 @@ mod tests {
             pcm.len()
         );
         let crossings = pcm.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
-        assert!((crossings * 48_000 / pcm.len()).abs_diff(660) < 20);
+        assert!((crossings * 48_000 / pcm.len()).abs_diff(hz) < 20);
     }
 }
