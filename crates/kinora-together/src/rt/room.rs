@@ -279,7 +279,7 @@ impl Room {
             .map(|recent| recent.participant.id);
         let id = id.unwrap_or_else(|| host.next_id());
         let previous = host.recent.get(&endpoint);
-        profile.sanitize(&endpoint.fmt_short().to_string());
+        profile.sanitize(&format!("Guest {}", id.0));
         let viewer_cap = previous.map_or(Tier::Original, |r| r.viewer_cap);
         let legacy = dialect == Dialect::Legacy;
         let participant = Participant {

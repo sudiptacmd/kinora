@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc as blocking};
 use std::time::Duration;
 
@@ -25,6 +25,9 @@ use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, require_end, within, write_contr
 use crate::{Error, Result, runtime};
 
 const MAX_READERS: usize = 2;
+/// Fragments requested ahead of the decoder. The host holds each one back until the shared
+/// playhead is within its prefetch lead, so this bounds the receive buffer at about eight seconds.
+const READ_AHEAD: usize = 3;
 const READ_POLL: Duration = Duration::from_millis(25);
 
 /// A request to prepare a new decoder without disturbing the currently playing source.
@@ -312,7 +315,11 @@ impl GuestMovie {
         if chunk.init.is_empty() {
             return Err(ProtocolError::Invalid("missing movie initialization").into());
         }
-        let (demand, mut read) = mpsc::channel::<blocking::SyncSender<FragmentReply>>(1);
+        let (demand, mut read) = mpsc::channel::<blocking::SyncSender<FragmentReply>>(READ_AHEAD);
+        let progress = LiveProgress(Arc::new(AtomicI64::new(
+            start.start_us.saturating_add(MOVIE_GOP_US),
+        )));
+        let received = progress.clone();
         let stats = self.0.stats.clone();
         let task = tokio::spawn(async move {
             let _registration = guard;
@@ -334,6 +341,9 @@ impl GuestMovie {
                     if chunk.as_ref().is_some_and(|chunk| !chunk.init.is_empty()) {
                         return Err(ProtocolError::Invalid("duplicate movie initialization").into());
                     }
+                    if chunk.is_some() {
+                        received.0.fetch_add(MOVIE_GOP_US, Ordering::Relaxed);
+                    }
                     Ok(chunk)
                 }
                 .await;
@@ -349,7 +359,8 @@ impl GuestMovie {
             init: chunk.init,
             fragment: chunk.fragment,
             demand,
-            next: None,
+            next: VecDeque::new(),
+            progress,
             task: task.abort_handle(),
             cancelled: ReadCanceller::new(),
             eof: false,
@@ -450,18 +461,45 @@ pub struct LiveMovieReader {
     init: Bytes,
     fragment: Bytes,
     demand: mpsc::Sender<blocking::SyncSender<FragmentReply>>,
-    next: Option<blocking::Receiver<FragmentReply>>,
+    next: VecDeque<blocking::Receiver<FragmentReply>>,
+    progress: LiveProgress,
     task: tokio::task::AbortHandle,
     cancelled: ReadCanceller,
     eof: bool,
 }
 
+/// How far the live tier's data has been received, on the movie timeline. Cloneable and
+/// readable from any thread while the reader itself is owned by a decoder.
+#[derive(Debug, Clone)]
+pub struct LiveProgress(Arc<AtomicI64>);
+
+impl LiveProgress {
+    /// End of the last fragment received from the host, in movie microseconds.
+    pub fn received_until_us(&self) -> Micros {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 impl LiveMovieReader {
+    /// Keep `READ_AHEAD` fragment requests outstanding.
     fn prefetch(&mut self) -> io::Result<()> {
-        let (reply, answer) = blocking::sync_channel(1);
-        self.demand.try_send(reply).map_err(io::Error::other)?;
-        self.next = Some(answer);
+        while self.next.len() < READ_AHEAD {
+            let (reply, answer) = blocking::sync_channel(1);
+            if let Err(error) = self.demand.try_send(reply) {
+                return if self.next.is_empty() {
+                    Err(io::Error::other(error))
+                } else {
+                    Ok(())
+                };
+            }
+            self.next.push_back(answer);
+        }
         Ok(())
+    }
+
+    /// Receive progress for the playable-buffer estimate.
+    pub fn progress(&self) -> LiveProgress {
+        self.progress.clone()
     }
 
     /// Abort the network task and any blocking read at decoder teardown.
@@ -497,7 +535,7 @@ impl Read for LiveMovieReader {
         }
         let answer = self
             .next
-            .take()
+            .pop_front()
             .ok_or_else(|| io::Error::other("movie stream ended"))?;
         loop {
             match answer.recv_timeout(READ_POLL) {

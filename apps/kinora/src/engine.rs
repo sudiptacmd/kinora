@@ -20,7 +20,14 @@ use kinora_media::{
 
 use crate::subs::{SubBatch, SubFeed};
 
+/// A gap this long between presented frames while playing is logged as a stall.
+const STALL_LOG: Duration = Duration::from_millis(500);
+
+mod switch;
 mod tracks;
+
+use switch::{PendingSwitch, Prepared};
+pub use switch::{SwitchEvent, SwitchSource, SwitchSpec};
 
 pub trait Engine: std::fmt::Debug {
     fn open(&mut self, path: &Path);
@@ -34,6 +41,15 @@ pub trait Engine: std::fmt::Debug {
     ) {
     }
     fn close(&mut self);
+    /// Replace the playing source without interrupting playback (Watch Together quality tiers).
+    fn switch_source(&mut self, _spec: SwitchSpec) {}
+    /// Open the audio output again on the device chosen in `voicehub` (Watch Together output
+    /// picker) so the change is heard now, not at the next file.
+    fn reopen_audio(&mut self) {}
+    /// Abandon a switch that was requested but has not taken over yet.
+    fn cancel_switch(&mut self) {}
+    /// Progress of requested switches since the last call.
+    fn poll_switch(&mut self, _out: &mut Vec<SwitchEvent>) {}
     fn command(&mut self, cmd: Command);
     fn position(&self) -> Micros;
     /// End of the buffered range, if known.
@@ -76,6 +92,12 @@ enum Request {
         reader: Option<ReaderSource>,
     },
     Close,
+    Switch {
+        session: u64,
+        spec: SwitchSpec,
+    },
+    CancelSwitch,
+    ReopenAudio,
     Control {
         revision: u64,
         command: Command,
@@ -138,6 +160,10 @@ pub struct RealEngine {
     local_events: Vec<Event>,
     open_interrupt: InterruptHandle,
     reader_cancel: Option<CancelHook>,
+    switch_events: Receiver<SwitchEvent>,
+    switch_event_tx: Sender<SwitchEvent>,
+    /// Cancels the reader of a requested switch: kept until it takes over or fails.
+    switch_cancel: Option<(u64, CancelHook)>,
 }
 
 struct CancelHook(Box<dyn Fn() + Send>);
@@ -151,6 +177,7 @@ impl std::fmt::Debug for CancelHook {
 impl RealEngine {
     pub fn new(wake: async_channel::Sender<()>) -> Self {
         let (event_tx, events) = mpsc::channel();
+        let (switch_event_tx, switch_events) = mpsc::channel();
         Self {
             clock: Arc::new(MasterClock::new()),
             params: SharedAudioParams::new(),
@@ -166,6 +193,15 @@ impl RealEngine {
             local_events: Vec::new(),
             open_interrupt: InterruptHandle::new(),
             reader_cancel: None,
+            switch_events,
+            switch_event_tx,
+            switch_cancel: None,
+        }
+    }
+
+    fn drop_switch_cancel(&mut self) {
+        if let Some((_, CancelHook(cancel))) = self.switch_cancel.take() {
+            cancel();
         }
     }
 
@@ -178,7 +214,14 @@ impl RealEngine {
     fn send(&mut self, request: Request) {
         if self.requests.is_none() {
             let (tx, rx) = crossbeam_channel::unbounded();
+            let (prep_tx, prep_rx) = crossbeam_channel::unbounded();
             let worker = Worker {
+                prep_tx,
+                prep_rx,
+                switch: None,
+                last_publish: None,
+                last_lag_log: None,
+                switch_events: self.switch_event_tx.clone(),
                 clock: Arc::clone(&self.clock),
                 params: Arc::clone(&self.params),
                 wake: self.wake.clone(),
@@ -228,6 +271,7 @@ impl RealEngine {
         cancel: Option<Box<dyn Fn() + Send>>,
     ) {
         self.cancel_reader();
+        self.drop_switch_cancel();
         self.reader_cancel = cancel.map(CancelHook);
         self.open_interrupt.interrupt();
         self.open_interrupt = InterruptHandle::new();
@@ -259,9 +303,59 @@ impl Engine for RealEngine {
         self.open_with(path, Some(reader), cancel);
     }
 
+    fn switch_source(&mut self, mut spec: SwitchSpec) {
+        self.drop_switch_cancel();
+        if let Some(cancel) = spec.cancel.take() {
+            self.switch_cancel = Some((spec.id, CancelHook(cancel)));
+        }
+        let session = self.session;
+        self.send(Request::Switch { session, spec });
+    }
+
+    fn reopen_audio(&mut self) {
+        if self.requests.is_some() {
+            self.send(Request::ReopenAudio);
+        }
+    }
+
+    fn cancel_switch(&mut self) {
+        self.drop_switch_cancel();
+        if self.requests.is_some() {
+            self.send(Request::CancelSwitch);
+        }
+    }
+
+    fn poll_switch(&mut self, out: &mut Vec<SwitchEvent>) {
+        for event in self.switch_events.try_iter().collect::<Vec<_>>() {
+            match &event {
+                SwitchEvent::Committed(id) => {
+                    if let Some((staged, hook)) = self.switch_cancel.take()
+                        && staged == *id
+                    {
+                        // The old source is gone: abort whatever it still has in flight.
+                        self.cancel_reader();
+                        self.reader_cancel = Some(hook);
+                    }
+                }
+                SwitchEvent::Failed(id, _) => {
+                    if self
+                        .switch_cancel
+                        .as_ref()
+                        .is_some_and(|(staged, _)| staged == id)
+                    {
+                        self.drop_switch_cancel();
+                    }
+                }
+                SwitchEvent::LiveFailed(_) => {}
+            }
+            out.push(event);
+        }
+    }
+
     fn close(&mut self) {
         self.open_interrupt.interrupt();
         self.cancel_reader();
+        self.drop_switch_cancel();
         self.session += 1;
         self.revision += 1;
         self.frame.select(self.session, self.revision);
@@ -332,6 +426,13 @@ impl Engine for RealEngine {
 }
 
 struct Worker {
+    prep_tx: crossbeam_channel::Sender<Prepared>,
+    prep_rx: crossbeam_channel::Receiver<Prepared>,
+    switch: Option<PendingSwitch>,
+    switch_events: Sender<SwitchEvent>,
+    /// When the last frame was published while playing (to log stalls).
+    last_publish: Option<Instant>,
+    last_lag_log: Option<Instant>,
     clock: Arc<MasterClock>,
     params: Arc<SharedAudioParams>,
     wake: async_channel::Sender<()>,
@@ -351,7 +452,11 @@ impl Worker {
     fn run(mut self, requests: crossbeam_channel::Receiver<Request>) {
         let no_events = crossbeam_channel::never();
         let no_deadline = crossbeam_channel::never();
+        let prepared = self.prep_rx.clone();
         loop {
+            while let Ok(done) = prepared.try_recv() {
+                self.prepared(done);
+            }
             if self.suspend_audio_at.is_some_and(|at| Instant::now() >= at) {
                 self.suspend_audio_at = None;
                 if let Some(audio) = self.session.as_ref().and_then(|s| s.audio.as_ref()) {
@@ -377,6 +482,12 @@ impl Worker {
                 let suspend = suspend.as_ref().unwrap_or(&no_deadline);
                 crossbeam_channel::select_biased! {
                     recv(requests) -> request => request.ok(),
+                    recv(prepared) -> done => {
+                        if let Ok(done) = done {
+                            self.prepared(done);
+                        }
+                        continue;
+                    },
                     recv(suspend) -> _ => continue,
                     recv(events) -> event => {
                         if let (Ok(event), Some(session)) = (event, &mut self.session) {
@@ -399,6 +510,9 @@ impl Worker {
                     reader,
                 }) => self.open(session, revision, &path, interrupt, reader),
                 Some(Request::Close) => self.reset(),
+                Some(Request::Switch { session, spec }) => self.begin_switch(session, spec),
+                Some(Request::CancelSwitch) => self.drop_switch(None),
+                Some(Request::ReopenAudio) => self.reopen_audio(),
                 Some(Request::Control { revision, command }) => self.control(revision, command),
                 None => break,
             }
@@ -425,6 +539,9 @@ impl Worker {
 
     fn reset(&mut self) {
         self.set_buffering(false);
+        if let Some(sw) = self.switch.take() {
+            sw.interrupt.interrupt();
+        }
         self.session = None;
         self.suspend_audio_at = None;
         self.clock.pause();
@@ -456,6 +573,38 @@ impl Worker {
                 }
             }
             Err(error) => self.fail(error),
+        }
+    }
+
+    /// Move playback to the output device currently chosen (or the system default if it is gone).
+    /// Audio buffered for the old device is lost, so a seekable source re-seeks to the playhead
+    /// to line sound up again.
+    fn reopen_audio(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if !s.pipeline.has_audio() {
+            return;
+        }
+        match open_output(Arc::clone(&self.params), Arc::clone(&self.clock)) {
+            Ok((output, producer)) => {
+                crate::voicehub::publish(&output);
+                if self.state == PlaybackState::Playing {
+                    output.resume();
+                }
+                s.audio = Some(AudioFeed::new(output, producer, Arc::clone(&self.params)));
+                tracing::info!("audio output reopened");
+                if s.pipeline.info().seekable {
+                    let now = self.clock.now();
+                    self.seek(now, true);
+                }
+            }
+            Err(error) => {
+                s.audio = None;
+                self.emit(Event::Error(format!(
+                    "Could not switch the audio device. {error}"
+                )));
+            }
         }
     }
 
@@ -514,6 +663,14 @@ impl Worker {
         };
         let to = to.clamp(0, s.pipeline.info().duration.unwrap_or(Micros::MAX).max(0));
         s.pipeline.seek(to, exact);
+        self.last_publish = None;
+        if self.switch.is_some() {
+            // The boundary was chosen for the old position.
+            self.drop_switch(Some("Playback position changed."));
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
         self.subs.reset(self.session_id);
         if let Some(audio) = &mut s.audio {
             audio.output.flush();
@@ -630,12 +787,33 @@ impl Worker {
     fn update(&mut self) {
         self.pump_subtitles();
         let playing = self.state == PlaybackState::Playing;
+        if self.session.as_ref().is_some_and(|s| {
+            s.pipeline.has_audio() && s.audio.as_ref().is_some_and(|a| a.output.is_failed())
+        }) {
+            // The device was unplugged: move to the system default instead of going silent.
+            crate::voicehub::set_desired_device(None);
+            self.reopen_audio();
+            if self.session.as_ref().is_some_and(|s| s.audio.is_some()) {
+                self.emit(Event::Error(
+                    "The audio device was disconnected. Playing on the system default.".into(),
+                ));
+            }
+        }
+        self.drive_switch();
         let now = self.clock.now();
         self.log_sync(now, playing);
+        let next = self
+            .switch
+            .as_ref()
+            .and_then(|sw| sw.ready.as_ref())
+            .map(|ready| ready as &Pipeline);
         let Some(s) = self.session.as_mut() else {
             return;
         };
-        let update = s.update(now, playing);
+        let update = s.update(now, playing, next);
+        if let Some(error) = s.live_failure.take() {
+            self.emit_switch(SwitchEvent::LiveFailed(error));
+        }
         let SessionUpdate {
             frame,
             ended,
@@ -659,10 +837,33 @@ impl Worker {
                 self.clock.set(frame.pts);
                 self.emit(Event::Position(frame.pts));
             }
+            if playing
+                && self
+                    .last_lag_log
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(1))
+            {
+                self.last_lag_log = Some(Instant::now());
+                tracing::info!(target: "kinora::lag", lag_ms = (now - frame.pts) / 1000, pts_us = frame.pts, w = frame.width, "frame");
+            }
+            if playing {
+                if let Some(last) = self.last_publish
+                    && last.elapsed() > STALL_LOG
+                {
+                    tracing::warn!(
+                        gap_ms = last.elapsed().as_millis() as u64,
+                        pts_us = frame.pts,
+                        "video stall"
+                    );
+                }
+                self.last_publish = Some(Instant::now());
+            }
             let first = self.frame.publish(self.session_id, self.revision, frame);
             if first || !playing {
                 let _ = self.wake.try_send(());
             }
+        }
+        if !playing {
+            self.last_publish = None;
         }
         if let Some(warning) = warning {
             self.emit(Event::Error(warning));
@@ -717,6 +918,9 @@ struct Session {
     snap_clock: bool,
     /// Frame stepping dropped audio; resync with a seek before playing on.
     stepped: bool,
+    /// The source is a live transcoded tier: a decode failure is recoverable by the app.
+    live: bool,
+    live_failure: Option<String>,
 }
 
 struct SessionUpdate {
@@ -882,6 +1086,8 @@ impl Session {
                 frame_period,
                 snap_clock: false,
                 stepped: false,
+                live: false,
+                live_failure: None,
             },
             info,
             warning,
@@ -898,8 +1104,17 @@ impl Session {
 
     fn pipeline_event(&mut self, event: PipelineEvent) -> Result<Option<bool>, String> {
         match event {
+            PipelineEvent::Error(error) if self.live => {
+                // The tier stream broke (host restart, encoder failure, link loss). Keep the
+                // window up; the app opens a new stream, or Original, in its place.
+                tracing::warn!(%error, "live movie tier failed");
+                self.live_failure.get_or_insert(error);
+            }
             PipelineEvent::Error(error) => return Err(error),
             PipelineEvent::Buffering(percent) => return Ok(Some(percent < 100)),
+            // A broken live stream is not the end of the movie.
+            PipelineEvent::VideoEnded { .. } | PipelineEvent::AudioEnded { .. }
+                if self.live_failure.is_some() => {}
             PipelineEvent::VideoEnded { serial } if serial == self.pipeline.serial() => {
                 self.video_eof = true
             }
@@ -911,7 +1126,12 @@ impl Session {
         Ok(None)
     }
 
-    fn update(&mut self, now: Micros, playing: bool) -> Result<SessionUpdate, String> {
+    fn update(
+        &mut self,
+        now: Micros,
+        playing: bool,
+        next: Option<&Pipeline>,
+    ) -> Result<SessionUpdate, String> {
         let buffering = self.poll_pipeline_events()?;
         let warning = if self
             .audio
@@ -928,7 +1148,7 @@ impl Session {
         };
         if playing {
             if let Some(audio) = &mut self.audio {
-                audio.feed(&self.pipeline, self.audio_eof)?;
+                audio.feed(&self.pipeline, self.audio_eof, next)?;
             } else {
                 // Consume queued audio to keep the demuxer moving when playing silently.
                 for _ in 0..32 {
@@ -1040,6 +1260,13 @@ struct AudioFeed {
     next_pts: Option<Micros>,
     /// End of stream reached and the stretcher tail flushed.
     finished: bool,
+    /// Source switch: audio from the old decoder stops at this movie time and the replacement's
+    /// takes over from it.
+    cut: Option<Micros>,
+    /// Old audio reached the cut; take audio from the replacement.
+    after_cut: bool,
+    /// The replacement is the player's pipeline now; trim its audio at the cut.
+    swapped: bool,
 }
 
 impl AudioFeed {
@@ -1051,6 +1278,9 @@ impl AudioFeed {
             resampler: None,
             next_pts: None,
             finished: false,
+            cut: None,
+            after_cut: false,
+            swapped: false,
         }
     }
 
@@ -1060,6 +1290,7 @@ impl AudioFeed {
         self.resampler = None;
         self.next_pts = None;
         self.finished = false;
+        self.cancel_handover();
     }
 
     fn is_empty(&self) -> bool {
@@ -1069,7 +1300,22 @@ impl AudioFeed {
             && self.feeder.is_idle()
     }
 
-    fn feed(&mut self, pipeline: &Pipeline, eof: bool) -> Result<(), String> {
+    fn feed(
+        &mut self,
+        pipeline: &Pipeline,
+        eof: bool,
+        next: Option<&Pipeline>,
+    ) -> Result<(), String> {
+        let replacing = self.cut.is_some() && self.after_cut && !self.swapped;
+        if replacing {
+            // The old decoder must keep draining or it stops demuxing before the boundary.
+            while pipeline.recv_audio_timeout(Duration::ZERO).is_some() {}
+        }
+        let source = match next {
+            Some(next) if replacing => next,
+            _ => pipeline,
+        };
+        let eof = eof && !replacing;
         loop {
             if let Some(chunk) = self.pending.pop_front() {
                 match self.feeder.push(chunk).map_err(|err| err.to_string())? {
@@ -1080,7 +1326,12 @@ impl AudioFeed {
                     }
                 }
             }
-            let Some(chunk) = pipeline.recv_audio_timeout(Duration::ZERO) else {
+            let Some(mut chunk) = source.recv_audio_timeout(Duration::ZERO) else {
+                if eof && self.cut.is_some() && !self.after_cut && !self.swapped {
+                    // The old audio ended before the boundary.
+                    self.after_cut = true;
+                    return Ok(());
+                }
                 if eof && !self.finished {
                     if self.resampler.is_some() {
                         self.finish_resampler()?;
@@ -1093,6 +1344,40 @@ impl AudioFeed {
                 self.feeder.pump().map_err(|err| err.to_string())?;
                 return Ok(());
             };
+            if let Some(cut) = self.cut {
+                let frames = chunk.samples.len() / usize::from(chunk.channels.max(1));
+                let duration =
+                    (frames as u64 * 1_000_000 / u64::from(chunk.sample_rate.max(1))) as Micros;
+                let end = chunk.pts.saturating_add(duration);
+                let channels = usize::from(chunk.channels.max(1));
+                let frames_at = |time: Micros| {
+                    ((time - chunk.pts).max(0) as u64 * u64::from(chunk.sample_rate) / 1_000_000)
+                        as usize
+                };
+                if !self.after_cut && !self.swapped {
+                    if chunk.pts >= cut {
+                        self.after_cut = true;
+                        continue;
+                    }
+                    if end > cut {
+                        chunk.samples.truncate(frames_at(cut) * channels);
+                        self.after_cut = true;
+                    }
+                } else if end <= cut {
+                    continue;
+                } else {
+                    if chunk.pts < cut {
+                        let skip = frames_at(cut).min(frames);
+                        chunk.samples.drain(..skip * channels);
+                        chunk.pts = cut;
+                    }
+                    if self.swapped {
+                        self.cut = None;
+                        self.after_cut = false;
+                        self.swapped = false;
+                    }
+                }
+            }
             self.convert(chunk)?;
         }
     }

@@ -109,6 +109,9 @@ pub struct ConnectionQuality {
     pub download_bps: u64,
     /// Number of failed network reads so far.
     pub read_errors: u64,
+    /// Total movie bytes received so far (range blocks and tier fragments): differences give
+    /// the real arrival rate, which unlike `download_bps` also reflects a stalled link.
+    pub received_bytes: u64,
 }
 
 impl GuestSession {
@@ -336,6 +339,10 @@ impl GuestSession {
             buffered_ahead_bytes,
             download_bps,
             read_errors,
+            received_bytes: self
+                .remote_stats
+                .as_ref()
+                .map_or(0, |stats| stats.received.load(Ordering::Relaxed)),
         }
     }
 
@@ -676,6 +683,7 @@ pub(crate) struct RemoteStats {
     buffered_ahead: AtomicU64,
     pub(crate) playback_buffer: AtomicU64,
     errors: AtomicU64,
+    pub(crate) received: AtomicU64,
     in_flight: AtomicUsize,
     rate: Mutex<f64>,
 }
@@ -693,6 +701,7 @@ impl RemoteStats {
     /// Record a finished block fetch. Fetches overlap, so scale the per-fetch
     /// rate by the number in flight to approximate link throughput.
     pub(crate) fn record(&self, bytes: usize, elapsed: Duration, concurrent: usize) {
+        self.received.fetch_add(bytes as u64, Ordering::Relaxed);
         let secs = elapsed.as_secs_f64().max(1e-4);
         let sample = bytes as f64 / secs * concurrent.max(1) as f64;
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);

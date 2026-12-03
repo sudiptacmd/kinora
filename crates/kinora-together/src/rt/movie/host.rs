@@ -1052,6 +1052,8 @@ mod tests {
         assert!(movie.commit(&ready).unwrap());
         drop(old);
         let mut reader = ready.reader.take().unwrap();
+        let progress = reader.progress();
+        assert!(progress.received_until_us() >= ready.start.start_us + MOVIE_GOP_US);
         let bytes = backend.bytes(Tier::P360);
 
         tokio::task::spawn_blocking(move || {
@@ -1073,5 +1075,7 @@ mod tests {
         })
         .await
         .unwrap();
+        // The reader requests several fragments ahead, so progress runs past what was read.
+        assert!(progress.received_until_us() >= ready.start.start_us + 4 * MOVIE_GOP_US);
     }
 }

@@ -52,7 +52,7 @@ pub const MOVIE_GOP_SECS: u32 = 2;
 /// Concurrent transcode sessions (one per tier in use).
 pub const MAX_CONCURRENT_TRANSCODE_TIERS: usize = 2;
 /// Movie audio in transcoded tiers: Opus stereo.
-pub const MOVIE_AUDIO_KBPS: u32 = 128;
+pub const MOVIE_AUDIO_KBPS: u32 = 96;
 /// Auto ABR: pick the highest tier whose bitrate is below this fraction of goodput.
 pub const ABR_GOODPUT_FRACTION: f64 = 0.7;
 /// Auto ABR: step down after the buffer stays below `ABR_LOW_BUFFER_SECS` for this long.

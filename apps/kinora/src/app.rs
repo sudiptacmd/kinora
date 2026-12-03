@@ -20,6 +20,7 @@ mod appearance;
 mod extra;
 mod live;
 mod rt;
+mod tier;
 mod together;
 pub use appearance::Msg as AppearanceMsg;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};

@@ -5,7 +5,7 @@ mod guest;
 mod host;
 
 pub use abr::{AutoQuality, QualityState, QualityTier};
-pub use guest::{GuestMovie, LiveMovieReader, MovieSwitch, PendingMovie};
+pub use guest::{GuestMovie, LiveMovieReader, LiveProgress, MovieSwitch, PendingMovie};
 pub use host::HostMovie;
 
 pub(crate) use guest::read_movie_chunk;

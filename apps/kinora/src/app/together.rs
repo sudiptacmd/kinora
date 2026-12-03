@@ -40,6 +40,8 @@ pub enum Msg {
     Wake(Wake),
     HostTick,
     GuestTick,
+    /// The first fragment of a requested quality tier arrived (or failed).
+    TierReady(kinora_together::rt::movie::MovieSwitch, super::tier::Slot),
     Start,
     Join,
     TicketInput(String),
@@ -85,14 +87,17 @@ pub struct State {
     starting: Option<Pending<HostHandle>>,
     joining: Option<(Pending<GuestHandle>, Option<PathBuf>)>,
     host: Option<HostHandle>,
-    guest: Option<GuestHandle>,
+    pub(super) guest: Option<GuestHandle>,
     peers: HashMap<String, PeerId>,
     host_sync: HostSync,
     /// The rate the local player really runs at (the host's rate plus temporary drift nudges).
     rate: f64,
     cooldown: Option<Instant>,
     remote: Option<RemoteOpen>,
-    ticks: u32,
+    pub(super) tier: super::tier::TierState,
+    /// Chat and reactions with their room-local author (v2 hosts).
+    authored: Option<tokio::sync::broadcast::Receiver<kinora_together::protocol::AuthoredSocial>>,
+    pub(super) ticks: u32,
     #[cfg(debug_assertions)]
     debug: DebugPlan,
 }
@@ -129,6 +134,8 @@ impl State {
             rate: 1.0,
             cooldown: None,
             remote: None,
+            tier: super::tier::TierState::default(),
+            authored: None,
             ticks: 0,
             #[cfg(debug_assertions)]
             debug: debug_plan(),
@@ -462,6 +469,7 @@ impl App {
             Msg::Wake(Wake::Guest) => return self.drain_guest(),
             Msg::HostTick => self.host_publish(true),
             Msg::GuestTick => return self.guest_tick(),
+            Msg::TierReady(request, slot) => self.tier_ready(request, slot),
             Msg::Start => self.start_room(),
             Msg::Join => self.join_room(),
             Msg::TicketInput(text) => {
@@ -710,7 +718,12 @@ impl App {
         };
         let meta = guest.file_meta().clone();
         let mode = guest.mode();
+        self.tg.authored = guest
+            .legacy_notice()
+            .is_none()
+            .then(|| guest.subscribe_authored_social());
         self.tg.generation += 1;
+        self.tier_reset();
         self.tg.rate = self.rate;
         self.tg.cooldown = None;
         self.tg
@@ -757,7 +770,12 @@ impl App {
         let mut evaluate = false;
         let mut gone = false;
         {
-            let State { guest, room, .. } = &mut self.tg;
+            let State {
+                guest,
+                room,
+                authored,
+                ..
+            } = &mut self.tg;
             let Some(guest) = guest else {
                 return Task::none();
             };
@@ -765,9 +783,35 @@ impl App {
             while let Some(event) = guest.try_recv() {
                 match event {
                     GuestUiEvent::Sync(_) => evaluate = true,
-                    GuestUiEvent::Chat(text) => room.push_chat("Room", false, text, now),
-                    GuestUiEvent::Reaction(emoji) => room.add_reaction(emoji, now),
+                    // A v2 host names the author; those arrive below with their names.
+                    GuestUiEvent::Chat(text) if authored.is_none() => {
+                        room.push_chat("Host", false, text, now);
+                    }
+                    GuestUiEvent::Reaction(emoji) if authored.is_none() => {
+                        room.add_reaction(emoji, now);
+                    }
+                    GuestUiEvent::Chat(_) | GuestUiEvent::Reaction(_) => {}
                     GuestUiEvent::Disconnected => gone = true,
+                }
+            }
+            if let Some(feed) = authored {
+                use kinora_together::SocialMessage;
+                loop {
+                    let social = match feed.try_recv() {
+                        Ok(social) => social,
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    };
+                    match social.message {
+                        SocialMessage::Chat(text) => {
+                            let name = self
+                                .rt
+                                .part(social.author.0)
+                                .map_or_else(|| "Guest".to_owned(), |p| p.name.clone());
+                            room.push_chat(name, false, text, now);
+                        }
+                        SocialMessage::Reaction(emoji) => room.add_reaction(emoji, now),
+                    }
                 }
             }
         }
@@ -790,10 +834,13 @@ impl App {
         {
             self.together_toast(toast);
         }
+        let tier = self.tier_tick();
         if let Some(guest) = &self.tg.guest {
             self.tg.room.quality = Some(quality_of(&guest.quality()));
             if self.tg.ticks.is_multiple_of(BANDWIDTH_EVERY) {
-                self.tg.room.warning = guest.bandwidth_warning().map(|w| {
+                // On a lower tier the movie needs less than the original: no warning.
+                let original = self.tg.tier.is_original();
+                self.tg.room.warning = guest.bandwidth_warning().filter(|_| original).map(|w| {
                     format!(
                         "Your connection ({:.1} Mbit/s) may be too slow for smooth playback. About {:.1} Mbit/s is needed.",
                         mbps(w.available_bps),
@@ -802,7 +849,7 @@ impl App {
                 });
             }
         }
-        Task::none()
+        tier
     }
 
     /// Compare the local player with the host and apply the corrections in order.
@@ -940,6 +987,8 @@ impl App {
             });
         }
         self.tg.generation += 1;
+        self.tier_reset();
+        self.tg.authored = None;
         self.tg.peers.clear();
         self.tg.host_sync.reset();
         self.tg.cooldown = None;

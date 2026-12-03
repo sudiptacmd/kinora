@@ -54,8 +54,8 @@ impl Tier {
         match self {
             Tier::P1080 => Some(5000),
             Tier::P720 => Some(2800),
-            Tier::P480 => Some(1200),
-            Tier::P360 => Some(700),
+            Tier::P480 => Some(900),
+            Tier::P360 => Some(450),
             Tier::Original | Tier::Auto => None,
         }
     }
@@ -261,9 +261,9 @@ mod tests {
         assert_eq!(Tier::P1080.vp9_kbps(), Some(3500));
         assert_eq!(Tier::P720.h264_kbps(), Some(2800));
         assert_eq!(Tier::P720.vp9_kbps(), Some(1800));
-        assert_eq!(Tier::P480.h264_kbps(), Some(1200));
+        assert_eq!(Tier::P480.h264_kbps(), Some(900));
         assert_eq!(Tier::P480.vp9_kbps(), Some(800));
-        assert_eq!(Tier::P360.h264_kbps(), Some(700));
+        assert_eq!(Tier::P360.h264_kbps(), Some(450));
         assert_eq!(Tier::P360.vp9_kbps(), Some(450));
         assert_eq!(Tier::Original.h264_kbps(), None);
         // Every tier's VP9 rate is below its H.264 rate and the ladder is monotonic.

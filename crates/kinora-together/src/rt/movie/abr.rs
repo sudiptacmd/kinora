@@ -100,9 +100,11 @@ impl AutoQuality {
                 .find(|&tier| tier <= choice)
                 .unwrap_or_else(|| *available.last().expect("quality ladder"))
         } else if self.restarting {
+            // Reopening after a seek or a failed stream: the same tier, unless the link has
+            // since stopped being able to carry it.
             current
                 .filter(|tier| available.contains(tier))
-                .unwrap_or_else(best)
+                .map_or_else(best, |tier| tier.min(best()))
         } else if let Some(index) =
             current.and_then(|tier| available.iter().position(|&t| t == tier))
         {
