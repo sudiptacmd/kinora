@@ -3,8 +3,8 @@
 //! * [`encoder`]: VP8 (libvpx through FFmpeg) webcam encoder with the Low / Standard / High tiers,
 //!   probing of the encoders the linked FFmpeg exposes and a graceful fallback chain.
 //! * [`decoder`]: the receive side. [`CamDecoderBackend`] is the seam where the sandboxed RT
-//!   decode worker (W3b) plugs in; [`InProcessBackend`] decodes in this process (what
-//!   `KINORA_NO_SANDBOX=1` keeps). [`CamDecoderClient`] holds the per-sender state: validation,
+//!   decode worker plugs in. The default is `remote::SandboxedBackend` (the `--decoderd-rt`
+//!   worker); [`InProcessBackend`] decodes in this process (what `KINORA_NO_SANDBOX=1` keeps). [`CamDecoderClient`] holds the per-sender state: validation,
 //!   gap detection and rate-limited keyframe requests.
 //! * [`engine`]: [`CameraEngineImpl`], the `kinora_core::rt::CameraEngine` implementation
 //!   (capture thread -> I420 -> tier scaling -> encode -> `frames()`).

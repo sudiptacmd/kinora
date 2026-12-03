@@ -6,6 +6,8 @@ use thiserror::Error;
 pub enum AudioError {
     #[error("no default audio output device available")]
     NoDevice,
+    #[error("audio device not found: {0}")]
+    DeviceNotFound(String),
     #[error("no usable output configuration (f32, i16, u16 or i32) on the device")]
     NoUsableConfig,
     #[error("audio backend error: {0}")]

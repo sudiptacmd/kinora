@@ -1,5 +1,6 @@
 //! The desktop decoder worker and its hostile-child IPC client.
 
+mod camera;
 mod policy;
 mod process;
 mod reader;
@@ -24,6 +25,7 @@ use crate::{
     PipelineEvent, ReadSeek, Result, StreamKind, SubtitleDecoder, TrackSwitch, UriKind,
     VideoDecoder, classify_uri,
 };
+pub use camera::{RtDecoder, RtStats, SandboxedBackend};
 use wire::{Blob, Command, Input, Mode, Reply, SubtitleData};
 
 const FLAG: &str = "--decoderd";
@@ -55,6 +57,17 @@ pub fn run_if_requested() {
                     2
                 }
             });
+        std::process::exit(status);
+    }
+    if flag.as_deref() == Some(camera::FLAG.as_ref()) {
+        let parent = args.next().and_then(|id| id.to_str()?.parse().ok());
+        let status = parent.map_or(2, |parent| {
+            if camera::run_worker(parent).is_ok() {
+                0
+            } else {
+                2
+            }
+        });
         std::process::exit(status);
     }
     if flag.as_deref() == Some(FLAG.as_ref()) {

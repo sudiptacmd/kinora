@@ -54,3 +54,8 @@ required-features = ["ffmpeg"]
 [[test]]
 name = "camera_rt"
 required-features = ["ffmpeg"]
+
+[[test]]
+name = "camera_sandbox"
+harness = false
+required-features = ["ffmpeg"]
