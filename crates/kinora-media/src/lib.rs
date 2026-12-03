@@ -18,6 +18,8 @@ mod synthetic;
 pub mod ffmpeg;
 #[cfg(feature = "ffmpeg")]
 pub mod remote;
+#[cfg(feature = "ffmpeg")]
+pub mod rt;
 
 pub use error::{MediaError, Result};
 pub use kind::{MediaKind, UriKind, classify_uri, media_kind_from_path};

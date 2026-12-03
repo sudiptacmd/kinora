@@ -41,3 +41,13 @@ On Linux and macOS, Cargo finds system FFmpeg through `pkg-config`.
 
 ## Packaging
 Release packages (AppImage/tar.gz, MSI/zip, app/dmg) are built by the scripts in `packaging/`; see `docs/RELEASING.md`.
+
+## Webcam (Watch Together v2)
+
+* `kinora-capture` uses `nokhwa` (feature `native`, on by default); on Linux its V4L2 binding needs libclang
+  (already required for FFmpeg).
+* The webcam encoder needs an FFmpeg with the `libvpx` VP8 encoder: BtbN `lgpl-shared` and most distro builds have
+  it; the macOS release workflow builds libvpx 1.15.0 into FFmpeg (`--enable-libvpx`). Tests that need it skip with a
+  notice when it is missing, and fail when `KINORA_REQUIRE_VPX=1` (set this in CI).
+* No camera needed for tests: `KINORA_FAKE_CAMERA=pattern|bars|motion[:WxH@fps]` (or `denied`, `nodevice`, `busy`,
+  `lost[:N]`) selects the fake camera in `kinora_capture::default_source()`.
