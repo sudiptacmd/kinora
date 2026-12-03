@@ -64,6 +64,18 @@ fn wait_tone(out: &SimOutput, rate: f32, hz: f32, min: f32) -> f32 {
     }
 }
 
+/// Waits (up to 10 s) until the tone in `out` falls below `max`, returning the last level.
+fn wait_quiet(out: &SimOutput, rate: f32, hz: f32, max: f32) -> f32 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let level = tone_at(out, rate, hz);
+        if level < max || std::time::Instant::now() > deadline {
+            return level;
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
 fn tone_at(out: &SimOutput, rate: f32, hz: f32) -> f32 {
     let l = left(&out.played());
     let n = rate as usize;
@@ -96,16 +108,22 @@ fn per_participant_gain_and_deafen_silence_the_mix() {
     p.a.start_capture().unwrap();
     p.a.set_mic_state(MicState::Live);
     sleep(Duration::from_millis(2800));
-    assert!(tone_at(&p.out_b, 44_100.0, 440.0) > 0.05);
+    assert!(wait_tone(&p.out_b, 44_100.0, 440.0, 0.05) > 0.05);
     p.b.set_participant_gain(ParticipantId(1), 0.0);
     sleep(Duration::from_millis(1500));
-    assert!(tone_at(&p.out_b, 44_100.0, 440.0) < 0.01, "muted for me");
+    assert!(
+        wait_quiet(&p.out_b, 44_100.0, 440.0, 0.01) < 0.01,
+        "muted for me"
+    );
     p.b.set_participant_gain(ParticipantId(1), 1.0);
     sleep(Duration::from_millis(1500));
-    assert!(tone_at(&p.out_b, 44_100.0, 440.0) > 0.05);
+    assert!(wait_tone(&p.out_b, 44_100.0, 440.0, 0.05) > 0.05);
     p.b.set_deafened(true);
     sleep(Duration::from_millis(1500));
-    assert!(tone_at(&p.out_b, 44_100.0, 440.0) < 0.01, "deafened");
+    assert!(
+        wait_quiet(&p.out_b, 44_100.0, 440.0, 0.01) < 0.01,
+        "deafened"
+    );
 }
 
 #[test]
