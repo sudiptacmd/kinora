@@ -56,6 +56,18 @@ python3 packaging/common/gen-rust-notices.py THIRD_PARTY_RUST_CRATES.txt
 
 License compliance of the dependency graph is enforced in CI with `cargo deny check`.
 
+### Voice chat (Watch Together v2)
+
+* [`ropus`](https://crates.io/crates/ropus) 0.12 (BSD-3-Clause): pure-Rust port of the Xiph Opus codec
+  (Copyright Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell,
+  Mark Borgerding and others). Voice encode/decode.
+* [`sonora`](https://crates.io/crates/sonora) 0.3 (BSD-3-Clause): pure-Rust port of the WebRTC audio
+  processing module (echo cancellation, noise suppression, automatic gain control; Copyright The WebRTC
+  project authors). Microphone processing.
+* [`earshot`](https://crates.io/crates/earshot) 2.0 (MIT OR Apache-2.0): voice activity detection
+  (Copyright pyke.io). Speaking indicators and voice activation.
+
+
 ## Online services
 
 Online subtitle search uses the official [OpenSubtitles](https://www.opensubtitles.com) and
