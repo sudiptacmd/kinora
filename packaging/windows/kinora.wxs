@@ -44,24 +44,25 @@
     <ComponentGroup Id="VideoAssociations" Directory="INSTALLFOLDER">
       <Component Id="VideoAssociationsComponent" Guid="2A96F0D8-41C7-4B3E-9D85-E6B1730CA4F2">
         <RegistryValue Root="HKCU" Key="Software\Kinora" Name="VideoAssociations" Type="integer" Value="1" KeyPath="yes" />
+        <!-- The open verb lives on the ProgId (first Extension); the others reuse it. -->
         <ProgId Id="Kinora.Media" Description="Kinora media file" Icon="KinoraExe" IconIndex="0">
           <Extension Id="mkv" ContentType="video/x-matroska"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="mp4" ContentType="video/mp4"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="m4v" ContentType="video/x-m4v"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="avi" ContentType="video/x-msvideo"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="mov" ContentType="video/quicktime"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="webm" ContentType="video/webm"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="wmv" ContentType="video/x-ms-wmv"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="flv" ContentType="video/x-flv"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="ts" ContentType="video/mp2t"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="mpg" ContentType="video/mpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="mp3" ContentType="audio/mpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="flac" ContentType="audio/flac"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="ogg" ContentType="audio/ogg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="opus" ContentType="audio/opus"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="m4a" ContentType="audio/mp4"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="wav" ContentType="audio/wav"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="aac" ContentType="audio/aac"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="mp4" ContentType="video/mp4" />
+          <Extension Id="m4v" ContentType="video/x-m4v" />
+          <Extension Id="avi" ContentType="video/x-msvideo" />
+          <Extension Id="mov" ContentType="video/quicktime" />
+          <Extension Id="webm" ContentType="video/webm" />
+          <Extension Id="wmv" ContentType="video/x-ms-wmv" />
+          <Extension Id="flv" ContentType="video/x-flv" />
+          <Extension Id="ts" ContentType="video/mp2t" />
+          <Extension Id="mpg" ContentType="video/mpeg" />
+          <Extension Id="mp3" ContentType="audio/mpeg" />
+          <Extension Id="flac" ContentType="audio/flac" />
+          <Extension Id="ogg" ContentType="audio/ogg" />
+          <Extension Id="opus" ContentType="audio/opus" />
+          <Extension Id="m4a" ContentType="audio/mp4" />
+          <Extension Id="wav" ContentType="audio/wav" />
+          <Extension Id="aac" ContentType="audio/aac" />
         </ProgId>
       </Component>
     </ComponentGroup>
@@ -70,15 +71,15 @@
         <RegistryValue Root="HKCU" Key="Software\Kinora" Name="PhotoAssociations" Type="integer" Value="1" KeyPath="yes" />
         <ProgId Id="Kinora.Photo" Description="Kinora photo" Icon="KinoraExe" IconIndex="0">
           <Extension Id="jpg" ContentType="image/jpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="jpeg" ContentType="image/jpeg"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="png" ContentType="image/png"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="gif" ContentType="image/gif"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="webp" ContentType="image/webp"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="avif" ContentType="image/avif"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="jxl" ContentType="image/jxl"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="bmp" ContentType="image/bmp"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="tif" ContentType="image/tiff"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
-          <Extension Id="tiff" ContentType="image/tiff"><Verb Id="open" Command="Open" TargetFile="KinoraExe" Argument="&quot;%1&quot;" /></Extension>
+          <Extension Id="jpeg" ContentType="image/jpeg" />
+          <Extension Id="png" ContentType="image/png" />
+          <Extension Id="gif" ContentType="image/gif" />
+          <Extension Id="webp" ContentType="image/webp" />
+          <Extension Id="avif" ContentType="image/avif" />
+          <Extension Id="jxl" ContentType="image/jxl" />
+          <Extension Id="bmp" ContentType="image/bmp" />
+          <Extension Id="tif" ContentType="image/tiff" />
+          <Extension Id="tiff" ContentType="image/tiff" />
         </ProgId>
       </Component>
     </ComponentGroup>
