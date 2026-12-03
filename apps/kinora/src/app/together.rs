@@ -272,7 +272,7 @@ impl App {
         if !self.tg.room.view_only() {
             return false;
         }
-        use iced::keyboard::{Key, key::Named};
+        use crate::keymap::Action as A;
         let blocked = match msg {
             Message::TogglePause
             | Message::SeekStart(_)
@@ -290,11 +290,21 @@ impl App {
                     | super::ExtraMsg::AbLoop
                     | super::ExtraMsg::ResumeStartOver
             ),
-            Message::Key(key, mods) if !mods.command() => match key.as_ref() {
-                Key::Named(Named::Space | Named::ArrowLeft | Named::ArrowRight) => true,
-                Key::Character(c) => matches!(c, "," | "." | "[" | "]" | "\\"),
-                _ => false,
-            },
+            Message::Key(key, mods) if !self.kb_recording() => matches!(
+                self.keymap.lookup(self.key_scope(), key, *mods),
+                Some(
+                    A::PlayPause
+                        | A::SeekBack
+                        | A::SeekForward
+                        | A::SeekBackLarge
+                        | A::SeekForwardLarge
+                        | A::FrameBack
+                        | A::FrameForward
+                        | A::SpeedDown
+                        | A::SpeedUp
+                        | A::SpeedReset
+                )
+            ),
             _ => false,
         };
         if blocked {

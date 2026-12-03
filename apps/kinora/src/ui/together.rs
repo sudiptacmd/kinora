@@ -3,18 +3,18 @@
 use iced::widget::{button, column, container, row, scrollable, text_input, tooltip};
 use iced::{Alignment, Length, Padding};
 
-use super::{El, PANEL_W, action, icon_button, space, txt};
+use super::{El, PANEL_W, action_filled, icon_button, space, txt};
 use crate::app::{App, Message, TogetherMsg};
 use crate::icons::Icon;
 use crate::room::{self, Phase, Quality, Role};
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 
 fn msg(m: TogetherMsg) -> Message {
     Message::Together(m)
 }
 
 fn avatar<'a>(t: Tokens, name: &str) -> El<'a> {
-    container(txt(room::initials(name), t.xs, t.text).font(BOLD))
+    container(txt(room::initials(name), t.xs, t.text).font(style::bold()))
         .center(30)
         .style(style::fill(t.surface_alt, 15.0))
         .into()
@@ -23,7 +23,7 @@ fn avatar<'a>(t: Tokens, name: &str) -> El<'a> {
 fn person_row<'a>(t: Tokens, name: &str, role: &'a str) -> El<'a> {
     row![
         avatar(t, name),
-        txt(name.to_owned(), t.sm, t.text).font(BOLD),
+        txt(name.to_owned(), t.sm, t.text).font(style::bold()),
         space().width(Length::Fill),
         txt(role, t.xs, t.muted),
     ]
@@ -72,7 +72,7 @@ impl App {
         let mut top = column![
             row![
                 txt("Watch Together", t.xl, t.text)
-                    .font(BOLD)
+                    .font(style::bold())
                     .width(Length::Fill),
                 icon_button(
                     t,
@@ -129,7 +129,7 @@ impl App {
     }
 
     fn bottom_button(&self, t: Tokens, label: &'static str) -> El<'_> {
-        button(txt(label, t.sm, t.danger).font(BOLD))
+        button(container(txt(label, t.sm, t.danger).font(style::bold())).center_y(Length::Fill))
             .padding([0, 4])
             .height(t.ctl_h)
             .on_press(msg(TogetherMsg::End))
@@ -142,18 +142,25 @@ impl App {
             && self.info.is_some()
             && !self.together_is_remote();
         let start: El<'_> = if has_file {
-            action(t, Icon::Together, "Start a room", msg(TogetherMsg::Start))
+            action_filled(
+                t,
+                Icon::Together,
+                "Start a room",
+                msg(TogetherMsg::Start),
+                t.surface_alt,
+            )
         } else {
             txt("Open a video to host a room.", t.sm, t.muted).into()
         };
         let input = text_input("Paste an invite code", &self.tg.ticket_input)
+            .font(style::font())
             .on_input(|s| msg(TogetherMsg::TicketInput(s)))
             .on_submit(msg(TogetherMsg::Join))
             .size(t.sm)
             .padding(8)
             .style(style::composer(t));
         let mut join = column![
-            txt("Join with an invite", t.md, t.text).font(BOLD),
+            txt("Join with an invite", t.md, t.text).font(style::bold()),
             space().height(8),
             row![
                 input,
@@ -175,21 +182,25 @@ impl App {
                 .push(txt(error, t.sm, t.danger));
         }
         join = join.push(space().height(10)).push(
-            button(container(txt("Join", t.md, t.accent_text).font(BOLD)).center_y(Length::Fill))
-                .padding([0, 16])
-                .height(t.ctl_h)
-                .style(style::primary(t))
-                .on_press(msg(TogetherMsg::Join)),
+            button(
+                container(txt("Join", t.md, t.accent_text).font(style::bold()))
+                    .center_y(Length::Fill),
+            )
+            .padding([0, 16])
+            .height(t.ctl_h)
+            .style(style::primary(t))
+            .on_press(msg(TogetherMsg::Join)),
         );
         column![start, space().height(24), join].into()
     }
 
     fn host_actions(&self, t: Tokens) -> El<'_> {
-        let mut col = column![action(
+        let mut col = column![action_filled(
             t,
             Icon::Copy,
             "Copy invite",
-            msg(TogetherMsg::CopyInvite)
+            msg(TogetherMsg::CopyInvite),
+            t.surface_alt,
         )];
         for prompt in &self.tg.room.prompts {
             let note = if prompt.sync_only {
@@ -204,12 +215,12 @@ impl App {
                         t.md,
                         t.text
                     )
-                    .font(BOLD),
+                    .font(style::bold()),
                     txt(format!("ID {} · {note}", prompt.short), t.xs, t.muted),
                     space().height(10),
                     row![
                         button(
-                            container(txt("Allow", t.sm, t.accent_text).font(BOLD))
+                            container(txt("Allow", t.sm, t.accent_text).font(style::bold()))
                                 .center_y(Length::Fill)
                         )
                         .padding([0, 14])
@@ -217,7 +228,8 @@ impl App {
                         .style(style::primary(t))
                         .on_press(msg(TogetherMsg::Allow(prompt.id.clone()))),
                         button(
-                            container(txt("Deny", t.sm, t.text).font(BOLD)).center_y(Length::Fill)
+                            container(txt("Deny", t.sm, t.text).font(style::bold()))
+                                .center_y(Length::Fill)
                         )
                         .padding([0, 14])
                         .height(t.ctl_h)
@@ -253,7 +265,7 @@ impl App {
         let room = &self.tg.room;
         let you = if room.hosting() { "Host" } else { "Guest" };
         let mut people = column![
-            txt("In this room", t.md, t.text).font(BOLD),
+            txt("In this room", t.md, t.text).font(style::bold()),
             person_row(t, "You", you)
         ]
         .spacing(12);
@@ -276,7 +288,7 @@ impl App {
                 column![
                     row![
                         avatar(t, &line.who),
-                        txt(line.who.as_str(), t.sm, t.text).font(BOLD),
+                        txt(line.who.as_str(), t.sm, t.text).font(style::bold()),
                         space().width(Length::Fill),
                         txt(room::ago(line.at, self.now), t.xs, t.muted),
                     ]
@@ -291,7 +303,7 @@ impl App {
             );
         }
         let mut chat = column![
-            txt("Chat", t.md, t.text).font(BOLD),
+            txt("Chat", t.md, t.text).font(style::bold()),
             container(scrollable(messages).anchor_bottom().width(Length::Fill))
                 .height(Length::Fill)
                 .padding([14, 0]),
@@ -314,6 +326,7 @@ impl App {
             container(
                 row![
                     text_input("Write a message", &self.chat_input)
+                        .font(style::font())
                         .size(t.sm)
                         .padding(8)
                         .style(style::composer(t))

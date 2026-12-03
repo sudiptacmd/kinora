@@ -4,10 +4,10 @@ use iced::widget::{button, column, container, row, scrollable, stack};
 use iced::{Alignment, Color, Length, Padding};
 use kinora_theme::Placement;
 
-use super::{El, action, space, txt};
+use super::{El, action_filled, chip, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::{self, Icon};
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::style::{self, Tokens};
 
 impl App {
     pub(super) fn settings_view(&self, t: Tokens) -> El<'_> {
@@ -15,20 +15,28 @@ impl App {
             (Tab::Appearance, "Appearance", Icon::Appearance),
             (Tab::Playback, "Playback", Icon::Play),
             (Tab::Subtitles, "Subtitles", Icon::Subtitles),
+            (Tab::Shortcuts, "Shortcuts", Icon::Keyboard),
             (Tab::Together, "Watch Together", Icon::Together),
             (Tab::Privacy, "Privacy", Icon::Privacy),
         ];
         let compact = self.win_size.width < 760.0;
         let tab_button = |(tab, label, icon): (Tab, &'static str, Icon)| {
-            let selected = self.tab == tab || (tab == Tab::Playback && self.tab == Tab::Shortcuts);
+            let selected = self.tab == tab;
             let color = if selected { t.accent } else { t.text };
             button(
-                row![
-                    icon.view(20.0, color),
-                    txt(label, t.md, color).font(if selected { BOLD } else { style::FONT }),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        icon.view(20.0, color),
+                        txt(label, t.md, color).font(if selected {
+                            style::bold()
+                        } else {
+                            style::font()
+                        }),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .center_y(Length::Fill),
             )
             .padding([0, 8])
             .height(40)
@@ -38,17 +46,29 @@ impl App {
         let content = match self.tab {
             Tab::Appearance => self.appearance_tab(t),
             Tab::Playback => self.playback_tab(t),
-            Tab::Shortcuts => self.shortcuts_tab(t),
+            Tab::Shortcuts => self.keybinds_tab(t),
             Tab::Subtitles => self.subtitles_tab(t),
             Tab::Together => settings_section(
                 t,
                 "Watch Together",
-                "Room and invite settings will be available with Watch Together.",
+                "Start or join a room from the Watch Together button. Video streams directly between devices, and nothing is uploaded to a server.",
+                None,
             ),
             Tab::Privacy => settings_section(
                 t,
                 "Privacy",
-                "Playback history is stored on this device. Use Clear history to remove saved entries.",
+                "Playback history and resume positions are stored on this device only.",
+                Some(
+                    button(
+                        container(txt("Clear history", t.md, t.text).font(style::bold()))
+                            .center_y(Length::Fill),
+                    )
+                    .padding([0, 12])
+                    .height(t.ctl_h)
+                    .style(style::action(t, Some(t.surface)))
+                    .on_press_maybe((!self.recents.is_empty()).then_some(Message::ClearRecent))
+                    .into(),
+                ),
             ),
         };
         let body: El<'_> = if compact {
@@ -101,7 +121,7 @@ impl App {
         for chunk in self.catalog.themes.chunks(theme_columns) {
             let mut choices = row![].spacing(16).width(Length::Fill);
             for theme in chunk {
-                let tokens = Tokens::new(theme);
+                let tokens = crate::appearance::tokens(theme, &self.cfg);
                 let selected = theme.meta.id == self.cfg.theme;
                 let swatch = container(row![
                     color_block(tokens.bg, 67),
@@ -109,8 +129,14 @@ impl App {
                     color_block(tokens.accent, 12),
                 ])
                 .width(Length::Fill)
-                .height(80)
-                .style(style::outline(tokens.border, 1.0, 0.0));
+                .height(80);
+                // A hairline in the current theme's border colour keeps a preview that matches
+                // the page background (Midnight on Midnight) visible.
+                let swatch = stack![
+                    swatch,
+                    container(space().width(Length::Fill).height(Length::Fill))
+                        .style(style::outline(style::alpha(t.text, 0.22), 1.0, 0.0))
+                ];
                 choices = choices.push(choice(
                     t,
                     swatch.into(),
@@ -148,27 +174,32 @@ impl App {
             layouts = layouts.push(choices);
         }
         let motion = button(
-            row![
-                txt(self.motion_label(), t.md, t.text).font(BOLD),
-                Icon::ChevronDown.view(20.0, t.text),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            container(
+                row![
+                    txt(self.motion_label(), t.md, t.text).font(style::bold()),
+                    Icon::ChevronDown.view(20.0, t.text),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .center_y(Length::Fill),
         )
         .padding([0, 12])
         .height(t.ctl_h)
         .style(style::action(t, Some(t.surface)))
         .on_press(Message::ToggleReducedMotion);
         column![
-            txt("Appearance", t.xl, t.text).font(BOLD),
+            txt("Appearance", t.xl, t.text).font(style::bold()),
             space().height(32),
-            txt("Theme", t.lg, t.text).font(BOLD),
+            txt("Theme", t.lg, t.text).font(style::bold()),
             space().height(16),
             themes,
             space().height(32),
-            txt("Layout", t.lg, t.text).font(BOLD),
+            txt("Layout", t.lg, t.text).font(style::bold()),
             space().height(16),
             layouts,
+            space().height(32),
+            self.appearance_controls(t),
             space().height(40),
             row![
                 txt("Reduced motion", t.md, t.text).width(Length::Fill),
@@ -182,16 +213,11 @@ impl App {
     }
 
     fn playback_tab(&self, t: Tokens) -> El<'_> {
-        let quality = |label, selected, bicubic| {
-            button(txt(label, t.md, if selected { t.accent } else { t.text }))
-                .padding([0, 12])
-                .height(t.ctl_h)
-                .style(style::ghost(t))
-                .on_press(Message::SetBicubic(bicubic))
-        };
+        let quality =
+            |label, selected, bicubic| chip(t, label, selected, Message::SetBicubic(bicubic));
         column![
-            txt("Playback", t.xl, t.text).font(BOLD),
-            txt("Video scaling", t.lg, t.text).font(BOLD),
+            txt("Playback", t.xl, t.text).font(style::bold()),
+            txt("Video scaling", t.lg, t.text).font(style::bold()),
             txt(
                 "Bicubic sharpens scaled video. Linear uses less GPU time.",
                 t.sm,
@@ -202,83 +228,34 @@ impl App {
                 quality("Linear", !self.cfg.bicubic, false)
             ]
             .spacing(8),
-            action(
+            action_filled(
                 t,
-                Icon::ChevronRight,
+                Icon::Keyboard,
                 "Keyboard shortcuts",
-                Message::SettingsTab(Tab::Shortcuts)
+                Message::SettingsTab(Tab::Shortcuts),
+                t.surface
             ),
         ]
         .spacing(16)
         .into()
     }
-
-    fn shortcuts_tab(&self, t: Tokens) -> El<'_> {
-        let mut keys = column![txt("Keyboard shortcuts", t.xl, t.text).font(BOLD)].spacing(12);
-        for (key, description) in [
-            ("Space", "Play or pause"),
-            ("Left / Right", "Seek 5 seconds, or 60 with Shift"),
-            ("Up / Down", "Volume"),
-            ("F", "Full screen"),
-            ("Esc", "Close the open panel or exit full screen"),
-            ("M", "Mute"),
-            (", / .", "Step one frame back or forward"),
-            ("[ / ]", "Slower or faster by 0.1x"),
-            ("\\", "Reset speed to 1x"),
-            ("- / =", "Audio delay -50 or +50 ms"),
-            ("Z / X", "Subtitle delay -100 or +100 ms"),
-            ("V", "Cycle subtitle tracks"),
-            ("B", "Cycle audio tracks"),
-            (
-                "N / P, PgDn / PgUp",
-                "Next or previous item in the playlist",
-            ),
-            (
-                "Ctrl+Left / Right, Shift+PgUp / PgDn",
-                "Previous or next chapter",
-            ),
-            ("L", "Set loop start, then loop end, then clear"),
-            ("S", "Save a screenshot to Pictures/Kinora"),
-            (
-                if cfg!(target_os = "macos") {
-                    "Cmd+U"
-                } else {
-                    "Ctrl+U"
-                },
-                "Open a network URL",
-            ),
-            (
-                if cfg!(target_os = "macos") {
-                    "Cmd+T"
-                } else {
-                    "Ctrl+T"
-                },
-                "Always on top",
-            ),
-            (
-                "Double-click",
-                "Full screen, or back to full player in Mini",
-            ),
-        ] {
-            keys = keys.push(
-                row![
-                    txt(key, t.md, t.text).width(Length::Fixed(260.0)),
-                    txt(description, t.md, t.muted)
-                ]
-                .spacing(12),
-            );
-        }
-        keys.into()
-    }
 }
 
-fn settings_section<'a>(t: Tokens, heading: &'a str, description: &'a str) -> El<'a> {
-    column![
-        txt(heading, t.xl, t.text).font(BOLD),
+fn settings_section<'a>(
+    t: Tokens,
+    heading: &'a str,
+    description: &'a str,
+    action: Option<El<'a>>,
+) -> El<'a> {
+    let mut section = column![
+        txt(heading, t.xl, t.text).font(style::bold()),
         txt(description, t.md, t.muted)
     ]
-    .spacing(24)
-    .into()
+    .spacing(24);
+    if let Some(action) = action {
+        section = section.push(action);
+    }
+    section.into()
 }
 
 fn color_block(color: Color, portion: u16) -> El<'static> {
@@ -296,13 +273,24 @@ fn choice<'a>(
     selected: bool,
     message: Message,
 ) -> El<'a> {
-    let mut name = row![txt(name, t.md, if selected { t.accent } else { t.text }).font(BOLD)]
-        .align_y(Alignment::Center)
-        .spacing(4);
+    let mut name =
+        row![txt(name, t.md, if selected { t.accent } else { t.text }).font(style::bold())]
+            .align_y(Alignment::Center)
+            .spacing(4);
     if selected {
-        name = name.push(txt("· Selected", t.xs, t.muted).font(SEMIBOLD));
+        name = name.push(txt("· Selected", t.xs, t.muted).font(style::semibold()));
     }
-    button(column![preview, name].spacing(8))
+    // The ring is always laid out (transparent when unselected) so selecting never shifts content.
+    let ring = if selected {
+        t.accent
+    } else {
+        Color::TRANSPARENT
+    };
+    let preview = container(preview)
+        .width(Length::Fill)
+        .padding(3)
+        .style(style::outline(ring, 2.0, 2.0));
+    button(column![preview, container(name).padding([0, 3])].spacing(5))
         .width(Length::FillPortion(1))
         .padding(0)
         .clip(true)
@@ -324,18 +312,17 @@ fn diagram(t: Tokens, mini: bool, classic: bool) -> El<'static> {
             .width(Length::Fill)
     };
     let content: El<'static> = if mini {
+        // Frameless: the preview fills the window, with rounded corners and no title bar.
         container(
             container(render())
-                .width(96)
-                .height(54)
+                .width(Length::Fill)
+                .height(Length::Fill)
                 .style(style::fill(t.bg, t.r_lg))
                 .clip(true),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(Alignment::End)
-        .align_y(Alignment::End)
-        .padding(8)
+        .padding(6)
         .into()
     } else if classic {
         row![

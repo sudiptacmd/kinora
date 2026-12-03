@@ -163,12 +163,12 @@ impl ThumbnailExtractor {
         for t in candidates {
             match self.thumbnail_at(t) {
                 Ok(img) => {
-                    let dark = dark_fraction(&img);
-                    if dark < 0.97 {
+                    let bad = poster_badness(&img);
+                    if bad < 1.0 {
                         return Ok(img);
                     }
-                    if best.as_ref().is_none_or(|(d, _)| dark < *d) {
-                        best = Some((dark, img));
+                    if best.as_ref().is_none_or(|(d, _)| bad < *d) {
+                        best = Some((bad, img));
                     }
                 }
                 Err(e) => last_err = Some(e),
@@ -369,6 +369,45 @@ fn dark_fraction(img: &RgbaImage) -> f64 {
     }
 }
 
+/// How unsuitable a frame is as a poster: `>= 1.0` for near-black fades, white or flat title cards and
+/// solid colours (the score then ranks the least bad fallback); `< 1.0` means "use it".
+fn poster_badness(img: &RgbaImage) -> f64 {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let (mut dark, mut bright, mut n) = (0u32, 0u32, 0u32);
+    let (mut sum, mut sum_sq) = (0f64, 0f64);
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let p = &img.data[(y * w + x) * 4..(y * w + x) * 4 + 3];
+            let luma =
+                (u32::from(p[0]) * 2126 + u32::from(p[1]) * 7152 + u32::from(p[2]) * 722) / 10_000;
+            dark += u32::from(luma < 24);
+            bright += u32::from(luma > 232);
+            sum += f64::from(luma);
+            sum_sq += f64::from(luma * luma);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 2.0;
+    }
+    let n = f64::from(n);
+    let std_dev = (sum_sq / n - (sum / n).powi(2)).max(0.0).sqrt();
+    // Each term reaches 1.0 at its rejection threshold.
+    let dark = f64::from(dark) / n / 0.97;
+    let bright = f64::from(bright) / n / 0.80;
+    let flat = if std_dev < 10.0 {
+        1.0 + (10.0 - std_dev) / 10.0
+    } else {
+        0.0
+    };
+    dark.max(bright).max(flat)
+}
+
+/// Whether `img` makes a poor poster: a near-black fade, a white or flat title card, or a solid colour.
+pub fn is_poor_poster(img: &RgbaImage) -> bool {
+    poster_badness(img) >= 1.0
+}
+
 /// Whether `img` is (almost) entirely black, e.g. a fade-in.
 pub fn is_mostly_black(img: &RgbaImage) -> bool {
     dark_fraction(img) >= 0.97
@@ -379,4 +418,47 @@ pub fn is_mostly_black(img: &RgbaImage) -> bool {
 pub fn poster_frame(uri: &str, max_width: u32) -> Result<RgbaImage> {
     let mut ex = ThumbnailExtractor::open_with(uri, max_width, &OpenOptions::default())?;
     ex.poster()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(f: impl Fn(u32, u32) -> [u8; 3]) -> RgbaImage {
+        let (width, height) = (64, 36);
+        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b] = f(x, y);
+                data.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        RgbaImage {
+            width,
+            height,
+            data,
+        }
+    }
+
+    #[test]
+    fn poster_rejects_black_white_and_flat_frames() {
+        assert!(poster_badness(&image(|_, _| [0, 0, 0])) >= 1.0);
+        assert!(poster_badness(&image(|_, _| [255, 255, 255])) >= 1.0);
+        assert!(poster_badness(&image(|_, _| [90, 140, 200])) >= 1.0);
+        // White title card with a little dark text.
+        let card = image(|x, y| {
+            if (20..44).contains(&x) && y == 18 {
+                [0; 3]
+            } else {
+                [250; 3]
+            }
+        });
+        assert!(poster_badness(&card) >= 1.0);
+    }
+
+    #[test]
+    fn poster_accepts_a_detailed_frame() {
+        let scene = image(|x, y| [(x * 4) as u8, (y * 7) as u8, ((x + y) * 3) as u8]);
+        assert!(poster_badness(&scene) < 1.0);
+    }
 }

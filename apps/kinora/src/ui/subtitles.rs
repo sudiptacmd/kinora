@@ -2,13 +2,11 @@
 
 use std::sync::Arc;
 
-use iced::widget::{
-    button, column, container, image, responsive, rich_text, row, span, stack, text_input,
-};
+use iced::widget::{column, container, image, responsive, rich_text, row, span, stack, text_input};
 use iced::{Alignment, Color, Element, Length, Padding, Size};
 use kinora_subtitle::Rgba;
 
-use super::{El, space, txt};
+use super::{El, chip, space, txt};
 use crate::app::{App, Message};
 use crate::style::{self, BOLD, FONT, Tokens};
 use crate::subs::SubMsg;
@@ -298,11 +296,7 @@ impl App {
     pub(super) fn subtitles_tab(&self, t: Tokens) -> El<'_> {
         let size_button = |label: &'static str, value: f32| {
             let selected = (self.cfg.subtitle_size - value).abs() < 0.01;
-            button(txt(label, t.md, if selected { t.accent } else { t.text }))
-                .padding([0, 12])
-                .height(t.ctl_h)
-                .style(style::ghost(t))
-                .on_press(Message::Sub(SubMsg::SetSize(value)))
+            chip(t, label, selected, Message::Sub(SubMsg::SetSize(value)))
         };
         let field = |label: &'static str,
                      hint: &'static str,
@@ -311,20 +305,28 @@ impl App {
                      secure: bool|
          -> El<'_> {
             column![
-                txt(label, t.md, t.text).font(BOLD),
-                text_input("", value)
-                    .on_input(move |v| Message::Sub(SubMsg::SetText(field, v)))
-                    .secure(secure)
-                    .size(t.md)
-                    .padding(10)
-                    .style(style::composer(t)),
+                txt(label, t.md, t.text).font(style::bold()),
+                text_input(
+                    match field {
+                        TextField::SubtitleLanguages => "en, es",
+                        TextField::AudioLanguages => "en, ja",
+                        _ => "Paste your key",
+                    },
+                    value,
+                )
+                .font(style::font())
+                .on_input(move |v| Message::Sub(SubMsg::SetText(field, v)))
+                .secure(secure)
+                .size(t.md)
+                .padding(10)
+                .style(style::composer(t)),
                 txt(hint, t.sm, t.muted),
             ]
             .spacing(6)
             .into()
         };
         column![
-            txt("Subtitles", t.xl, t.text).font(BOLD),
+            txt("Subtitles", t.xl, t.text).font(style::bold()),
             field(
                 "Preferred subtitle languages",
                 "Comma separated, best first (en, es). Empty uses your system language, then English.",
@@ -336,13 +338,13 @@ impl App {
                 &self.cfg.audio_languages, TextField::AudioLanguages, false,
             ),
             column![
-                txt("Size", t.md, t.text).font(BOLD),
+                txt("Size", t.md, t.text).font(style::bold()),
                 row![
                     size_button("Small", 0.8), size_button("Medium", 1.0), size_button("Large", 1.3), size_button("Huge", 1.7),
                 ].spacing(8),
             ].spacing(6),
             space().height(8),
-            txt("Online subtitle search", t.lg, t.text).font(BOLD),
+            txt("Online subtitle search", t.lg, t.text).font(style::bold()),
             txt(
                 "Nothing is sent until you press Search in the subtitle panel. A search sends the video's file hash and the title parsed from its file name to OpenSubtitles and SubDL, never the file path. Keys are stored as plain text in your Kinora config folder.",
                 t.sm, t.muted,

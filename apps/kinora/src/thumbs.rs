@@ -375,7 +375,7 @@ pub fn generate_poster(
     if !target.is_file() {
         let image = kinora_media::frame_to_rgba_width(&frame, 320);
         drop(frame);
-        let image = if !kinora_media::ffmpeg::is_mostly_black(&image) {
+        let image = if !kinora_media::ffmpeg::is_poor_poster(&image) {
             image
         } else if kinora_media::remote::enabled() {
             kinora_media::remote::SandboxedThumbnail::open_file(media, 320, interrupt)

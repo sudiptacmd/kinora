@@ -22,8 +22,9 @@ use kinora_subtitle::{Track, find_sidecar_subtitles, normalize_language, parse_a
 pub use self::feed::{SubBatch, SubFeed};
 use self::online::{Downloaded, Keys, SearchOutcome, SearchParams};
 use self::render::{AssContext, RenderCue, cue_to_render, decode_event};
-use crate::app::{App, Menu, Message, View};
+use crate::app::{App, ExtraMsg, Menu, Message, View};
 use crate::config::Config;
+use crate::keymap::Action;
 
 /// Subtitle delay step of the Z / X keys.
 pub const SUB_DELAY_STEP: Micros = 100_000;
@@ -655,7 +656,7 @@ impl App {
 
     /// Scripted UI state for screenshots: `KINORA_DEBUG_ACTIONS="speed=2;sub_delay=500;menu=audio"`.
     #[cfg(debug_assertions)]
-    fn run_debug_actions(&mut self) -> Task<Message> {
+    pub(crate) fn run_debug_actions(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         for action in std::mem::take(&mut self.subs.debug_actions) {
             let (name, value) = action.split_once('=').unwrap_or((action.as_str(), ""));
@@ -681,13 +682,27 @@ impl App {
                         "audio" => Menu::Audio,
                         "speed" => Menu::Speed,
                         "quick" => Menu::Quick,
+                        "chapters" => Menu::Chapters,
+                        "volume" => Menu::Volume,
                         _ => Menu::Subtitles,
                     };
                 }
                 "search" => self.open_search(),
+                "hold" => self.debug_hold = true,
+                "toast" => tasks.push(self.update(Message::Toast(value.to_owned()))),
+                "sidebar" => tasks.push(self.update(Message::ToggleSidebar)),
+                "together" => tasks.push(self.update(Message::ToggleTogether)),
+                "url" => tasks.push(self.update(Message::Extra(ExtraMsg::ShowUrl))),
+                "ab" => {
+                    tasks.push(self.update(Message::Extra(ExtraMsg::AbLoop)));
+                    tasks.push(self.update(Message::Extra(ExtraMsg::AbLoop)));
+                }
                 "settings" => {
                     self.tab = crate::app::Tab::Subtitles;
                     self.settings_open = true;
+                }
+                "settings_tab" | "kb_filter" | "kb_record" | "kb_press" => {
+                    self.debug_keybinds(name, value)
                 }
                 _ => {}
             }
@@ -866,58 +881,45 @@ impl App {
         all
     }
 
-    /// Keyboard shortcuts of this module. Returns `None` when the key is not ours.
-    pub fn subs_key(
-        &mut self,
-        key: &iced::keyboard::Key,
-        mods: iced::keyboard::Modifiers,
-    ) -> Option<Task<Message>> {
-        use iced::keyboard::Key;
-        if self.view != View::Player
-            || self.settings_open
-            || mods.command()
-            || mods.alt()
-            || self.subs.search.open
-        {
+    /// Keyboard shortcuts of this module. Returns `None` when the action is not ours.
+    pub fn subs_key(&mut self, action: Option<Action>) -> Option<Task<Message>> {
+        if self.view != View::Player || self.settings_open || self.subs.search.open {
             return None;
         }
-        let Key::Character(c) = key.as_ref() else {
-            return None;
-        };
-        let task = match c {
-            "[" => {
+        let task = match action? {
+            Action::SpeedDown => {
                 self.set_speed(crate::speed::step(self.rate, -crate::speed::NUDGE));
                 Task::none()
             }
-            "]" => {
+            Action::SpeedUp => {
                 self.set_speed(crate::speed::step(self.rate, crate::speed::NUDGE));
                 Task::none()
             }
-            "\\" => {
+            Action::SpeedReset => {
                 self.set_speed(1.0);
                 Task::none()
             }
-            "-" | "_" => {
+            Action::AudioDelayDown => {
                 self.nudge_audio_delay(-AUDIO_DELAY_STEP);
                 Task::none()
             }
-            "=" | "+" => {
+            Action::AudioDelayUp => {
                 self.nudge_audio_delay(AUDIO_DELAY_STEP);
                 Task::none()
             }
-            "z" | "Z" => {
+            Action::SubDelayDown => {
                 self.nudge_subtitle_delay(-SUB_DELAY_STEP);
                 Task::none()
             }
-            "x" | "X" => {
+            Action::SubDelayUp => {
                 self.nudge_subtitle_delay(SUB_DELAY_STEP);
                 Task::none()
             }
-            "v" | "V" => {
+            Action::SubTrackNext => {
                 let next = cycle_selection(self.subs.selection, &self.subtitle_cycle_list());
                 self.select_subtitle(next, true)
             }
-            "b" | "B" => {
+            Action::AudioTrackNext => {
                 let audio = self.embedded_tracks(TrackKind::Audio);
                 if audio.len() > 1 {
                     let i = audio

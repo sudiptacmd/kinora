@@ -92,6 +92,7 @@ strip --strip-unneeded "$appdir"/usr/lib/*.so* 2>/dev/null || true
 docs="$appdir/usr/share/doc/kinora"
 cp LICENSE THIRD_PARTY_NOTICES.md "$docs/"
 cp apps/kinora/assets/fonts/OFL.txt "$docs/OFL-Manrope.txt"
+cp apps/kinora/assets/fonts/OFL-Inter.txt "$docs/OFL-Inter.txt"
 [ -n "$ff_license" ] && [ -f "$ff_license" ] && cp "$ff_license" "$docs/FFMPEG-LICENSE.txt"
 cp packaging/common/FFMPEG-SOURCE-OFFER.txt "$docs/"
 if [ -n "${FFMPEG_BUILD_INFO:-}" ] && [ -f "$FFMPEG_BUILD_INFO" ]; then

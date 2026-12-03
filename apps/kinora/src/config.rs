@@ -1,6 +1,7 @@
 //! Tiny TOML persistence: `config.toml` (settings) and `recent.toml` (recent files).
 //! Both live in the per-user config dir. Reads/writes are best-effort and never panic.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -40,16 +41,19 @@ pub struct Geometry {
 pub struct Config {
     pub theme: String,
     pub layout: String,
+    /// Accent colour override as `#RRGGBB`; absent or invalid keeps the theme's own accent.
+    pub accent: Option<String>,
+    /// UI font id: `manrope` (default), `inter` or `system`.
+    pub font: String,
     pub volume: f32,
     pub muted: bool,
-    /// Always-on-top for the full player layouts.
+    /// Always-on-top (the pin toggle), in every layout. Off by default.
     pub always_on_top: bool,
-    /// Always-on-top for the mini (PiP) layout; on by default.
-    pub mini_always_on_top: bool,
     pub reduced_motion: Option<bool>,
     pub bicubic: bool,
     pub window: Option<Geometry>,
-    pub mini: Option<Geometry>,
+    /// The frameless Mini layout's own size and position.
+    pub mini_window: Option<Geometry>,
     /// Seconds each photo is shown in the slideshow.
     pub photo_slideshow_secs: u32,
     /// Preferred subtitle languages, comma separated (`en, es`). Empty: system language, then English.
@@ -64,6 +68,38 @@ pub struct Config {
     pub subdl_key: Secret,
     /// Upload speed in Mbit/s, used to warn a Watch Together host whose link is too slow. Unset: no warning.
     pub together_upload_mbps: Option<f64>,
+    /// Shortcut overrides (`"player.play_pause" = ["Space", "K"]`); everything else keeps its default.
+    #[serde(
+        deserialize_with = "lenient_keybinds",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub keybinds: BTreeMap<String, Vec<String>>,
+}
+
+/// Accepts a list or a single string per action and skips anything else, so a hand-edited
+/// shortcut can never cost the user the rest of their settings.
+fn lenient_keybinds<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    let raw = BTreeMap::<String, toml::Value>::deserialize(d)?;
+    let mut out = BTreeMap::new();
+    for (id, value) in raw {
+        match value {
+            toml::Value::String(s) => {
+                out.insert(id, vec![s]);
+            }
+            toml::Value::Array(list) => {
+                out.insert(
+                    id,
+                    list.into_iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect(),
+                );
+            }
+            _ => tracing::warn!(id, "ignoring invalid shortcut entry in config"),
+        }
+    }
+    Ok(out)
 }
 
 /// A string that never shows up in `Debug` output (and therefore never in logs).
@@ -86,14 +122,15 @@ impl Default for Config {
         Self {
             theme: kinora_theme::DEFAULT_THEME.into(),
             layout: kinora_theme::DEFAULT_LAYOUT.into(),
+            accent: None,
+            font: "manrope".into(),
             volume: 1.0,
             muted: false,
             always_on_top: false,
-            mini_always_on_top: true,
             reduced_motion: None,
             bicubic: true,
             window: None,
-            mini: None,
+            mini_window: None,
             photo_slideshow_secs: 3,
             subtitle_languages: String::new(),
             audio_languages: String::new(),
@@ -101,6 +138,7 @@ impl Default for Config {
             opensubtitles_key: Secret::default(),
             subdl_key: Secret::default(),
             together_upload_mbps: None,
+            keybinds: BTreeMap::new(),
         }
     }
 }
@@ -196,5 +234,38 @@ pub fn save_recent(list: &[Recent]) {
     };
     if let Ok(s) = toml::to_string_pretty(&file) {
         let _ = std::fs::write(dir.join("recent.toml"), s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keybinds_round_trip_and_stay_out_of_the_way() {
+        let mut cfg = Config::default();
+        assert!(!toml::to_string_pretty(&cfg).unwrap().contains("keybinds"));
+        cfg.keybinds
+            .insert("player.play_pause".into(), vec!["Space".into(), "K".into()]);
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("[keybinds]"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn malformed_keybind_entries_do_not_discard_other_settings() {
+        let text = r#"
+volume = 0.25
+[keybinds]
+"player.play_pause" = "K"
+"global.mute" = 5
+"player.next" = ["N", 3, "J"]
+"#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        assert_eq!(cfg.volume, 0.25);
+        assert_eq!(cfg.keybinds["player.play_pause"], vec!["K"]);
+        assert!(!cfg.keybinds.contains_key("global.mute"));
+        assert_eq!(cfg.keybinds["player.next"], vec!["N", "J"]);
     }
 }

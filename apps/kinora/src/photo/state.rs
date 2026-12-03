@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, key::Named};
+
+use crate::keymap::Action;
 use iced::widget::image::Handle;
 use iced::{Size, Subscription, Task};
 use kinora_image::{
@@ -103,6 +105,9 @@ pub struct PhotoState {
     anim_started: bool,
     boxed: (u32, u32),
     full_requested: bool,
+    /// Debug screenshots only: when the current main texture was handed to the renderer.
+    #[cfg(debug_assertions)]
+    shown_at: Option<Instant>,
 }
 
 impl std::fmt::Debug for PhotoState {
@@ -138,6 +143,8 @@ impl Default for PhotoState {
             anim_started: false,
             boxed: (1280, 768),
             full_requested: false,
+            #[cfg(debug_assertions)]
+            shown_at: None,
         }
     }
 }
@@ -196,6 +203,10 @@ impl PhotoState {
         self.decoded = (img.width, img.height);
         self.tier = tier;
         self.error = None;
+        #[cfg(debug_assertions)]
+        {
+            self.shown_at = Some(Instant::now());
+        }
     }
 
     /// True once the current photo is fully presentable (used to time debug screenshots).
@@ -774,7 +785,7 @@ impl App {
         Task::none()
     }
 
-    pub(crate) fn photo_key(&mut self, key: &Key, mods: Modifiers) -> Option<Task<Message>> {
+    pub(crate) fn photo_key(&mut self, key: &Key, action: Option<Action>) -> Option<Task<Message>> {
         if self.view != View::Photo || self.settings_open {
             return None;
         }
@@ -785,40 +796,24 @@ impl App {
                 _ => Task::none(),
             });
         }
-        let msg = match key.as_ref() {
-            Key::Named(Named::Space) => Msg::SlideshowToggle,
-            Key::Named(Named::Delete) => Msg::AskTrash,
-            Key::Named(Named::ArrowLeft | Named::PageUp) => return Some(self.photo_nav(false)),
-            Key::Named(Named::ArrowRight | Named::PageDown) => return Some(self.photo_nav(true)),
-            Key::Named(Named::Home) => return Some(self.photo_jump(0)),
-            Key::Named(Named::End) => {
+        let msg = match action? {
+            Action::PhotoSlideshow => Msg::SlideshowToggle,
+            Action::PhotoTrash => Msg::AskTrash,
+            Action::PhotoPrev => return Some(self.photo_nav(false)),
+            Action::PhotoNext => return Some(self.photo_nav(true)),
+            Action::PhotoFirst => return Some(self.photo_jump(0)),
+            Action::PhotoLast => {
                 return Some(self.photo_jump(self.ph.paths.len().saturating_sub(1)));
             }
-            Key::Character(c) => {
-                let c = c.to_ascii_lowercase();
-                if mods.command() {
-                    if c == "c" {
-                        Msg::CopyImage
-                    } else {
-                        return None;
-                    }
-                } else if mods.alt() {
-                    return None;
-                } else {
-                    match c.as_str() {
-                        "0" => Msg::Fit,
-                        "1" => Msg::Actual,
-                        "z" => Msg::Cycle,
-                        "r" => Msg::Rotate(!mods.shift()),
-                        "i" => Msg::InfoToggle,
-                        "+" | "=" => Msg::ZoomStep(1.25),
-                        "-" | "_" => Msg::ZoomStep(0.8),
-                        "n" => return Some(self.photo_nav(true)),
-                        "p" => return Some(self.photo_nav(false)),
-                        _ => return None,
-                    }
-                }
-            }
+            Action::PhotoFit => Msg::Fit,
+            Action::PhotoActual => Msg::Actual,
+            Action::PhotoCycleZoom => Msg::Cycle,
+            Action::PhotoRotateCw => Msg::Rotate(true),
+            Action::PhotoRotateCcw => Msg::Rotate(false),
+            Action::PhotoInfo => Msg::InfoToggle,
+            Action::PhotoZoomIn => Msg::ZoomStep(1.25),
+            Action::PhotoZoomOut => Msg::ZoomStep(0.8),
+            Action::PhotoCopy => Msg::CopyImage,
             _ => return None,
         };
         Some(self.update_photo(msg))
@@ -859,5 +854,18 @@ impl App {
     #[cfg(debug_assertions)]
     pub(crate) fn photo_screenshot_ready(&self) -> bool {
         self.home_error.is_some() || self.ph.settled()
+    }
+
+    /// iced_wgpu uploads raster images of 2 MiB or more on a worker thread and draws nothing
+    /// until that finishes (then it requests a redraw), so a screenshot taken straight after the
+    /// texture appears would show a blank photo. Give the upload time to land first.
+    #[cfg(debug_assertions)]
+    pub(crate) fn photo_texture_resident(&self) -> bool {
+        const UPLOAD_GRACE: Duration = Duration::from_millis(600);
+        self.home_error.is_some()
+            || self
+                .ph
+                .shown_at
+                .is_some_and(|at| at.elapsed() >= UPLOAD_GRACE)
     }
 }

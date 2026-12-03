@@ -7,7 +7,8 @@ use kinora_core::{TrackInfo, TrackKind};
 use super::{El, ibtn, space, txt};
 use crate::app::{App, Message, Tab};
 use crate::icons::Icon;
-use crate::style::{self, BOLD, Tokens};
+use crate::keymap::Action;
+use crate::style::{self, Tokens};
 use crate::subs::{self, AUDIO_DELAY_STEP, SUB_DELAY_STEP, Selection, SubMsg, track_label};
 
 fn sub(msg: SubMsg) -> Message {
@@ -15,7 +16,7 @@ fn sub(msg: SubMsg) -> Message {
 }
 
 fn heading<'a>(t: Tokens, label: &'static str) -> El<'a> {
-    container(txt(label, t.xs, t.muted).font(BOLD))
+    container(txt(label, t.xs, t.muted).font(style::bold()))
         .padding([10, 10])
         .into()
 }
@@ -29,8 +30,20 @@ fn row_item<'a>(
     message: Message,
 ) -> El<'a> {
     let mut body = row![].spacing(8).align_y(Alignment::Center);
-    if let Some(icon) = icon {
-        body = body.push(icon.view(20.0, if selected { t.accent } else { t.text }));
+    match icon {
+        Some(icon) => {
+            body = body.push(icon.view(20.0, if selected { t.accent } else { t.text }));
+        }
+        // Choices without an icon keep a check slot, so labels line up with the rows that have one.
+        None => {
+            body = body.push(if selected {
+                container(Icon::Check.view(16.0, t.accent))
+                    .center(Length::Fixed(20.0))
+                    .into()
+            } else {
+                El::from(space().width(20))
+            });
+        }
     }
     body = body
         .push(
@@ -39,10 +52,7 @@ fn row_item<'a>(
                 .wrapping(text::Wrapping::None),
         )
         .push(txt(value, t.sm, t.muted).wrapping(text::Wrapping::None));
-    if selected {
-        body = body.push(Icon::Check.view(16.0, t.accent));
-    }
-    button(body)
+    button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
         .padding([0, 10])
@@ -56,8 +66,8 @@ fn delay_row<'a>(
     t: Tokens,
     label: &'static str,
     value: String,
-    earlier: (&'static str, Message),
-    later: (&'static str, Message),
+    earlier: (String, Message),
+    later: (String, Message),
     reset: Message,
 ) -> El<'a> {
     row![
@@ -72,9 +82,22 @@ fn delay_row<'a>(
         ibtn(t, Icon::Plus, later.0, later.1, false),
     ]
     .spacing(2)
-    .padding([0, 6])
+    .padding([0, 10])
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Human-friendly name of a subtitle codec.
+fn codec_label(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "mov_text" | "text" | "tx3g" => "Text".into(),
+        "subrip" | "srt" => "SRT".into(),
+        "ass" | "ssa" => "ASS".into(),
+        "webvtt" => "WebVTT".into(),
+        "hdmv_pgs_subtitle" => "PGS".into(),
+        "dvd_subtitle" => "VobSub".into(),
+        other => other.to_uppercase(),
+    }
 }
 
 fn empty_note<'a>(t: Tokens, text: &'static str) -> El<'a> {
@@ -122,7 +145,7 @@ impl App {
             sub(SubMsg::Select(Selection::Off)),
         ));
         for track in self.tracks_of(TrackKind::Subtitle) {
-            let mut value = track.codec.to_uppercase();
+            let mut value = codec_label(&track.codec);
             if track.forced {
                 value = format!("Forced · {value}");
             }
@@ -176,8 +199,14 @@ impl App {
                 t,
                 "Delay",
                 subs::delay_label(self.subs.delay),
-                ("Earlier (Z)", sub(SubMsg::Delay(-SUB_DELAY_STEP))),
-                ("Later (X)", sub(SubMsg::Delay(SUB_DELAY_STEP))),
+                (
+                    self.keymap.tip("Earlier", Action::SubDelayDown),
+                    sub(SubMsg::Delay(-SUB_DELAY_STEP)),
+                ),
+                (
+                    self.keymap.tip("Later", Action::SubDelayUp),
+                    sub(SubMsg::Delay(SUB_DELAY_STEP)),
+                ),
                 sub(SubMsg::ResetDelay),
             ))
             .push(space().height(4))
@@ -220,8 +249,14 @@ impl App {
             t,
             "Audio delay",
             subs::delay_label(self.subs.audio_delay),
-            ("Earlier (-)", sub(SubMsg::AudioDelay(-AUDIO_DELAY_STEP))),
-            ("Later (=)", sub(SubMsg::AudioDelay(AUDIO_DELAY_STEP))),
+            (
+                self.keymap.tip("Earlier", Action::AudioDelayDown),
+                sub(SubMsg::AudioDelay(-AUDIO_DELAY_STEP)),
+            ),
+            (
+                self.keymap.tip("Later", Action::AudioDelayUp),
+                sub(SubMsg::AudioDelay(AUDIO_DELAY_STEP)),
+            ),
             sub(SubMsg::ResetAudioDelay),
         ));
         let video = self.tracks_of(TrackKind::Video);

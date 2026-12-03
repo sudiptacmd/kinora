@@ -4,18 +4,26 @@ use iced::widget::{button, container, slider, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 use kinora_theme::{Rgba, Theme as KTheme};
 
+/// Manrope, used where the UI font choice must not apply (subtitle text).
 pub const FONT: iced::Font = iced::Font {
     weight: iced::font::Weight::Medium,
     ..iced::Font::with_name("Manrope")
-};
-pub const SEMIBOLD: iced::Font = iced::Font {
-    weight: iced::font::Weight::Semibold,
-    ..FONT
 };
 pub const BOLD: iced::Font = iced::Font {
     weight: iced::font::Weight::Bold,
     ..FONT
 };
+
+/// Current UI font (see `appearance`), at the regular, semibold and bold weights.
+pub fn font() -> iced::Font {
+    crate::appearance::font_choice().font(iced::font::Weight::Medium)
+}
+pub fn semibold() -> iced::Font {
+    crate::appearance::font_choice().font(iced::font::Weight::Semibold)
+}
+pub fn bold() -> iced::Font {
+    crate::appearance::font_choice().font(iced::font::Weight::Bold)
+}
 
 fn c(r: Rgba) -> Color {
     let [r, g, b, a] = r.to_f32();
@@ -167,7 +175,11 @@ pub fn gradient(col: Color, strong: f32, from_bottom: bool) -> impl Fn(&Theme) -
 pub fn popover(t: Tokens) -> impl Fn(&Theme) -> container::Style {
     move |_| {
         container::Style::default()
-            .background(t.overlay)
+            // Opaque, so subtitles and video detail never show through a menu.
+            .background(Color {
+                a: 1.0,
+                ..t.overlay
+            })
             .border(Border::default().rounded(t.r_lg))
             .shadow(Shadow {
                 color: alpha(Color::BLACK, 0.24),

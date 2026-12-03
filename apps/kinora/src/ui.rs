@@ -1,6 +1,9 @@
 //! Shared shell, Home and component styling.
 
+mod appearance;
 mod extra;
+mod frame;
+pub(crate) mod keybinds;
 mod photo;
 mod player;
 mod settings;
@@ -12,11 +15,12 @@ mod tracks;
 use iced::widget::{
     Space, button, column, container, mouse_area, row, scrollable, stack, text, tooltip,
 };
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 use crate::app::{App, Message, View, fmt_time};
 use crate::icons::{self, Icon};
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::keymap::Action;
+use crate::style::{self, Tokens};
 
 type El<'a> = Element<'a, Message>;
 
@@ -24,14 +28,19 @@ const PANEL_W: f32 = 320.0;
 const HEADER_H: f32 = 56.0;
 
 fn txt<'a>(value: impl text::IntoFragment<'a>, size: f32, color: Color) -> iced::widget::Text<'a> {
-    text(value).size(size).color(color)
+    text(value).size(size).color(color).font(style::font())
 }
 
 fn space() -> Space {
     Space::new()
 }
 
-fn with_tip<'a>(t: Tokens, child: El<'a>, label: &'a str, position: tooltip::Position) -> El<'a> {
+fn with_tip<'a>(
+    t: Tokens,
+    child: El<'a>,
+    label: impl text::IntoFragment<'a>,
+    position: tooltip::Position,
+) -> El<'a> {
     tooltip(
         child,
         container(txt(label, t.sm, t.text))
@@ -43,14 +52,20 @@ fn with_tip<'a>(t: Tokens, child: El<'a>, label: &'a str, position: tooltip::Pos
     .into()
 }
 
-fn ibtn<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message, active: bool) -> El<'a> {
+fn ibtn<'a>(
+    t: Tokens,
+    icon: Icon,
+    label: impl text::IntoFragment<'a>,
+    msg: Message,
+    active: bool,
+) -> El<'a> {
     icon_button(t, icon, label, Some(msg), active, tooltip::Position::Top)
 }
 
 fn icon_button<'a>(
     t: Tokens,
     icon: Icon,
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     message: Option<Message>,
     active: bool,
     position: tooltip::Position,
@@ -72,30 +87,88 @@ fn icon_button<'a>(
 }
 
 fn action<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message) -> El<'a> {
+    action_on(t, icon, label, msg, None)
+}
+
+/// Like `action`, with a resting background so the button's edge lines up with the text above
+/// it in a left-aligned column (panels, settings).
+fn action_filled<'a>(t: Tokens, icon: Icon, label: &'a str, msg: Message, on: Color) -> El<'a> {
+    action_on(t, icon, label, msg, Some(on))
+}
+
+fn action_on<'a>(
+    t: Tokens,
+    icon: Icon,
+    label: &'a str,
+    msg: Message,
+    base: Option<Color>,
+) -> El<'a> {
     button(
         container(
-            row![icon.view(20.0, t.text), txt(label, t.md, t.text).font(BOLD)]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            row![
+                icon.view(20.0, t.text),
+                txt(label, t.md, t.text).font(style::bold())
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
         .center_y(Length::Fill),
     )
     .padding([0, 12])
     .height(t.ctl_h)
-    .style(style::ghost(t))
+    .style(style::action(t, base))
     .on_press(msg)
     .into()
+}
+
+/// A pill choice (segmented-control style): a hairline border, and an accent ring when selected.
+pub(super) fn chip<'a>(t: Tokens, label: &'a str, selected: bool, msg: Message) -> El<'a> {
+    chip_with(
+        t,
+        txt(label, t.md, if selected { t.accent } else { t.text }),
+        selected,
+        msg,
+    )
+}
+
+pub(super) fn chip_with<'a>(
+    t: Tokens,
+    label: iced::widget::Text<'a>,
+    selected: bool,
+    msg: Message,
+) -> El<'a> {
+    button(container(label).center_y(Length::Fill))
+        .padding([0, 16])
+        .height(t.ctl_h)
+        .style(move |th, status| {
+            let mut s = style::action(t, Some(t.surface))(th, status);
+            s.border = Border::default()
+                .rounded(t.r_sm)
+                .width(if selected { 2.0 } else { 1.0 })
+                .color(if selected {
+                    t.accent
+                } else {
+                    style::alpha(t.text, 0.12)
+                });
+            s
+        })
+        .on_press(msg)
+        .into()
 }
 
 fn pin_icon(pinned: bool) -> Icon {
     if pinned { Icon::Pinned } else { Icon::Pin }
 }
 
-fn pin_tip(pinned: bool) -> &'static str {
-    if pinned {
-        "Always on top: on"
-    } else {
-        "Always on top"
+impl App {
+    /// `Always on top (Ctrl+T)`, with whatever key the user has bound.
+    fn pin_tip(&self, pinned: bool) -> String {
+        let text = if pinned {
+            "Always on top: on"
+        } else {
+            "Always on top"
+        };
+        self.keymap.tip(text, Action::AlwaysOnTop)
     }
 }
 
@@ -125,7 +198,7 @@ fn media_thumb(
 impl App {
     pub fn view(&self) -> El<'_> {
         let t = self.tokens;
-        let pip = self.pip() && !self.fullscreen;
+        let pip = self.frameless() && !self.fullscreen && !self.maximized;
         let body = if self.settings_open {
             self.settings_view(t)
         } else {
@@ -206,6 +279,9 @@ impl App {
         }
         layers = self.extra_layers(t, layers);
         layers = self.photo_layers(t, layers);
+        if let Some(grips) = self.resize_grips() {
+            layers = layers.push(grips);
+        }
         layers.into()
     }
 
@@ -224,7 +300,7 @@ impl App {
         let mut label = row![
             icons::mark(22.0, t.accent),
             txt(title, t.md, t.text)
-                .font(BOLD)
+                .font(style::bold())
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(12)
@@ -239,7 +315,7 @@ impl App {
                 .push(txt(chapter, t.sm, t.muted).wrapping(text::Wrapping::None));
         }
         let label = container(label).width(Length::Fill).clip(true);
-        let down = |icon, tip, message, active| {
+        let down = |icon, tip: String, message, active| {
             icon_button(
                 t,
                 icon,
@@ -257,14 +333,14 @@ impl App {
         if self.settings_open {
             controls = controls.push(down(
                 Icon::Close,
-                "Close settings",
+                "Close settings".into(),
                 Message::OpenSettings(false),
                 false,
             ));
         } else {
             controls = controls.push(down(
                 pin_icon(pinned),
-                pin_tip(pinned),
+                self.pin_tip(pinned),
                 Message::TogglePin,
                 pinned,
             ));
@@ -272,16 +348,31 @@ impl App {
                 controls = controls
                     .push(down(
                         Icon::Minimize,
-                        "Minimize",
+                        "Minimize".into(),
                         Message::WinMinimize,
                         false,
                     ))
                     .push(if self.maximized {
-                        down(Icon::Restore, "Restore window", Message::WinMaximize, false)
+                        down(
+                            Icon::Restore,
+                            "Restore window".into(),
+                            Message::WinMaximize,
+                            false,
+                        )
                     } else {
-                        down(Icon::Maximize, "Maximize", Message::WinMaximize, false)
+                        down(
+                            Icon::Maximize,
+                            "Maximize".into(),
+                            Message::WinMaximize,
+                            false,
+                        )
                     })
-                    .push(down(Icon::Close, "Close window", Message::WinClose, false));
+                    .push(down(
+                        Icon::Close,
+                        "Close window".into(),
+                        Message::WinClose,
+                        false,
+                    ));
             }
         }
         let bar = container(row![label, controls].spacing(16).align_y(Alignment::Center))
@@ -303,7 +394,7 @@ impl App {
         let intro = column![
             icons::mark(72.0, t.accent),
             space().height(16),
-            txt("Kinora", t.xl, t.text).font(BOLD),
+            txt("Kinora", t.xl, t.text).font(style::bold()),
             space().height(8),
             txt(
                 if self.file_hover {
@@ -319,7 +410,7 @@ impl App {
                 container(
                     row![
                         Icon::FolderOpen.view(20.0, t.accent_text),
-                        txt("Open file", t.md, t.accent_text).font(BOLD),
+                        txt("Open file", t.md, t.accent_text).font(style::bold()),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center)
@@ -352,7 +443,7 @@ impl App {
         if !self.recents.is_empty() {
             let mut recent = column![
                 row![
-                    txt("Recent media", t.lg, t.text).font(BOLD),
+                    txt("Recent media", t.lg, t.text).font(style::bold()),
                     space().width(Length::Fill),
                     button(txt("Clear history", t.sm, t.muted))
                         .padding(4)
@@ -374,17 +465,35 @@ impl App {
                 };
                 recent = recent.push(
                     button(
-                        row![
-                            media_thumb(t, self.posters.get(&entry.path), Icon::Film, 72.0, 40.5),
-                            txt(entry.title.as_str(), t.md, t.text)
-                                .font(SEMIBOLD)
-                                .width(Length::Fill)
-                                .wrapping(text::Wrapping::None),
-                            txt(detail, t.sm, t.muted),
-                            Icon::ChevronRight.view(20.0, t.muted),
-                        ]
-                        .spacing(16)
-                        .align_y(Alignment::Center),
+                        container(
+                            row![
+                                media_thumb(
+                                    t,
+                                    self.posters.get(&entry.path),
+                                    Icon::Film,
+                                    72.0,
+                                    40.5
+                                ),
+                                with_tip(
+                                    t,
+                                    container(
+                                        txt(entry.title.as_str(), t.md, t.text)
+                                            .font(style::semibold())
+                                            .wrapping(text::Wrapping::None),
+                                    )
+                                    .width(Length::Fill)
+                                    .clip(true)
+                                    .into(),
+                                    entry.title.as_str(),
+                                    tooltip::Position::Top,
+                                ),
+                                txt(detail, t.sm, t.muted),
+                                Icon::ChevronRight.view(20.0, t.muted),
+                            ]
+                            .spacing(16)
+                            .align_y(Alignment::Center),
+                        )
+                        .center_y(Length::Fill),
                     )
                     .padding(Padding {
                         left: 0.0,

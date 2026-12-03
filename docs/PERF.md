@@ -81,6 +81,15 @@ used the same neighbour-cache timing code as the updated test so both runs exerc
 prefetch scenario. The measurements come from sequential reruns of the release timing binaries
 after compilation settled. The fit output was 720×1080 after EXIF rotation.
 
+JPEG fit decode follows two paths. When the fit target is at most 1/4 of the source in both
+dimensions, `jpeg-decoder` decodes with a 1/4 or 1/8 IDCT and the result is resized to the exact
+fit. Larger targets (such as 1920×1080 from 24 MP, which needs a 1/2 reduction) use zune-jpeg's
+full decode plus SIMD resize: an interleaved A/B on the 24 MP fixture showed zune about 25%
+faster than `jpeg-decoder`'s 1/2 scale, because both are bound by Huffman decoding and zune's
+entropy stage is faster. The 24 MP fit row above is therefore unchanged and still misses the
+80 ms target; it was not re-measured because the host was heavily loaded (load average above 14
+on 8 cores) during the follow-up pass.
+
 The sandboxed app path has one decoded frame in the packet queue and two in the output queue for
 4K or three at 1080p. Counting a pending frame each in demux and the pipeline decoder, one early
 frame and the latest frame gives seven app-side frames at 4K or eight at 1080p. A draw or poster
@@ -116,3 +125,23 @@ audio and video.
 The first launch after a rebuild/driver update pays a one-time shader-cache cost (~2.6 s). `prefer_native_backend()`
 (kinora-render) sets `WGPU_BACKEND` to dx12/metal/vulkan unless the user set it, and leaves it unset on Linux when
 no Vulkan ICD is installed so wgpu still falls back to OpenGL.
+
+### Allocator (Linux, Intel Vulkan, Wayland; fat-LTO release, quiet machine, parent process only)
+Home = 8 s after launch, median of 3. Playback = 20 s of 1080p H.264 8 Mb/s (testsrc2 + AAC), CPU
+as a share of one core, RSS at the end.
+
+| Variant | Home RSS | RssAnon | RssFile | 1080p playback parent / decoder CPU | Playback app RSS |
+|---|---:|---:|---:|---:|---:|
+| mimalloc (before) | 81.8 MB | 35.8 MB | 45.9 MB | 15% / 58% | 99 MB |
+| mimalloc, `MIMALLOC_ARENA_EAGER_COMMIT=0` | 75.2 MB | 29.2 MB | 45.8 MB | not measured | |
+| mimalloc + `mi_collect(true)` 2 s after first paint | 82.5 MB | 36.5 MB | 46.0 MB | not measured | |
+| system allocator (after, Linux) | 60.2 MB | 14.9 MB | 45.3 MB | 14% / 53% | 69 MB |
+
+mimalloc keeps roughly 20 MB of freed start-up heap (shader compilation, adapter probing) resident
+and never purges it, and the option and `mi_collect` workarounds recover little. glibc returns it,
+and playback CPU is the same or slightly lower, so Linux now uses the system allocator. Windows and
+macOS keep mimalloc (not measured there). No `unsafe` was added. The remaining 15 MB of anonymous
+memory is wgpu/iced/Vulkan driver state; app-owned assets (fonts, SVGs, logo, themes) total well
+under 1 MB and the engine, audio and decoder state are already lazy. RssFile (45 MB: binary 9 MB,
+Vulkan driver, FFmpeg and system libraries) is unchanged. The `kinora-image` timing tests run under
+the system allocator already, so they are unaffected.

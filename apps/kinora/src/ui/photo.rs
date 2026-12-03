@@ -8,8 +8,9 @@ use iced::{Alignment, Color, Length, Padding};
 use super::{El, ibtn, icon_button, media_thumb, space, txt, with_tip};
 use crate::app::{App, Message};
 use crate::icons::Icon;
+use crate::keymap::Action;
 use crate::photo::{Msg, Photo, STRIDE};
-use crate::style::{self, BOLD, Tokens};
+use crate::style::{self, Tokens};
 
 const INFO_W: f32 = 280.0;
 const FILMSTRIP_H: f32 = 134.0;
@@ -35,20 +36,30 @@ impl App {
             ph.view.label()
         };
         let mut actions = row![
-            tool(Icon::ZoomOut, "Zoom out (-)", pm(Msg::ZoomStep(0.8)), false),
+            tool(
+                Icon::ZoomOut,
+                self.keymap.tip("Zoom out", Action::PhotoZoomOut),
+                pm(Msg::ZoomStep(0.8)),
+                false
+            ),
             with_tip(
                 t,
-                button(container(txt(label, t.sm, t.text)).center_x(Length::Fill))
+                button(container(txt(label, t.sm, t.text)).center(Length::Fill))
                     .width(96)
                     .height(t.ctl_h)
                     .padding(0)
                     .style(style::ghost(t))
                     .on_press(pm(Msg::Cycle))
                     .into(),
-                "Fit / fill / 100%  (0, 1, Z)",
+                self.keymap.tip("Fit / fill / 100%", Action::PhotoCycleZoom),
                 tooltip::Position::Bottom,
             ),
-            tool(Icon::ZoomIn, "Zoom in (+)", pm(Msg::ZoomStep(1.25)), false),
+            tool(
+                Icon::ZoomIn,
+                self.keymap.tip("Zoom in", Action::PhotoZoomIn),
+                pm(Msg::ZoomStep(1.25)),
+                false
+            ),
         ]
         .align_y(Alignment::Center);
         if self.win_size.width >= 930.0 {
@@ -56,13 +67,13 @@ impl App {
             actions = actions
                 .push(tool(
                     Icon::RotateLeft,
-                    "Rotate left (Shift+R)",
+                    self.keymap.tip("Rotate left", Action::PhotoRotateCcw),
                     pm(Msg::Rotate(false)),
                     false,
                 ))
                 .push(tool(
                     Icon::Rotate,
-                    "Rotate right (R)",
+                    self.keymap.tip("Rotate right", Action::PhotoRotateCw),
                     pm(Msg::Rotate(true)),
                     false,
                 ))
@@ -73,22 +84,22 @@ impl App {
                         Icon::Slideshow
                     },
                     if running {
-                        "Stop slideshow (Space)"
+                        self.keymap.tip("Stop slideshow", Action::PhotoSlideshow)
                     } else {
-                        "Slideshow (Space)"
+                        self.keymap.tip("Slideshow", Action::PhotoSlideshow)
                     },
                     pm(Msg::SlideshowToggle),
                     running,
                 ))
                 .push(tool(
                     Icon::Copy,
-                    "Copy image (Ctrl+C)",
+                    self.keymap.tip("Copy image", Action::PhotoCopy),
                     pm(Msg::CopyImage),
                     false,
                 ))
                 .push(tool(
                     Icon::Trash,
-                    "Move to Trash (Delete)",
+                    self.keymap.tip("Move to Trash", Action::PhotoTrash),
                     pm(Msg::AskTrash),
                     false,
                 ));
@@ -100,7 +111,7 @@ impl App {
                 container(
                     row![
                         Icon::Info.view(20.0, if exif_active { t.accent } else { t.text }),
-                        txt("EXIF", t.sm, t.text).font(BOLD),
+                        txt("EXIF", t.sm, t.text).font(style::bold()),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -118,7 +129,7 @@ impl App {
             })
             .on_press(pm(Msg::InfoToggle))
             .into(),
-            "Photo info (I)",
+            self.keymap.tip("Photo info", Action::PhotoInfo),
             tooltip::Position::Bottom,
         ));
         let header = self.title_bar(t, self.title_text(), Some(actions.into()), false);
@@ -154,14 +165,14 @@ impl App {
             (
                 ph.index > 0,
                 Icon::PrevPhoto,
-                "Previous (Left)",
+                self.keymap.tip("Previous", Action::PhotoPrev),
                 Message::Prev,
                 Alignment::Start,
             ),
             (
                 ph.index + 1 < ph.paths.len(),
                 Icon::NextPhoto,
-                "Next (Right)",
+                self.keymap.tip("Next", Action::PhotoNext),
                 Message::Next,
                 Alignment::End,
             ),
@@ -346,7 +357,7 @@ impl App {
                         _ => row![
                             txt("Location", t.sm, t.muted).width(Length::Fill),
                             txt("Location present", t.sm, t.text),
-                            button(txt("Reveal", t.sm, t.accent).font(BOLD))
+                            button(txt("Reveal", t.sm, t.accent).font(style::bold()))
                                 .padding([2, 6])
                                 .style(style::ghost(t))
                                 .on_press(pm(Msg::RevealGps)),
@@ -359,7 +370,9 @@ impl App {
         }
         container(column![
             row![
-                txt("EXIF", t.lg, t.text).font(BOLD).width(Length::Fill),
+                txt("EXIF", t.lg, t.text)
+                    .font(style::bold())
+                    .width(Length::Fill),
                 ibtn(t, Icon::Close, "Collapse EXIF", pm(Msg::InfoToggle), false),
             ]
             .align_y(Alignment::Center),
@@ -396,7 +409,7 @@ impl App {
                         pm(Msg::SlideshowInterval(-1)),
                         false
                     ),
-                    txt(format!("{secs} s"), t.sm, t.text).font(BOLD),
+                    txt(format!("{secs} s"), t.sm, t.text).font(style::bold()),
                     ibtn(
                         t,
                         Icon::Plus,
@@ -436,21 +449,24 @@ impl App {
                 .and_then(|p| p.file_name())
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let body = column![
-                txt("Move to Trash?", t.lg, t.text).font(BOLD),
+                txt("Move to Trash?", t.lg, t.text).font(style::bold()),
                 txt(name, t.sm, t.muted),
                 txt("You can restore it from the Trash.", t.sm, t.muted),
                 row![
                     space().width(Length::Fill),
-                    button(txt("Cancel", t.md, t.text))
+                    button(container(txt("Cancel", t.md, t.text)).center_y(Length::Fill))
                         .padding([0, 12])
                         .height(t.ctl_h)
                         .style(style::ghost(t))
                         .on_press(pm(Msg::TrashCancel)),
-                    button(txt("Move to Trash", t.md, t.accent_text).font(BOLD))
-                        .padding([0, 16])
-                        .height(t.ctl_h)
-                        .style(style::primary(t))
-                        .on_press(pm(Msg::TrashConfirm)),
+                    button(
+                        container(txt("Move to Trash", t.md, t.accent_text).font(style::bold()))
+                            .center_y(Length::Fill)
+                    )
+                    .padding([0, 16])
+                    .height(t.ctl_h)
+                    .style(style::primary(t))
+                    .on_press(pm(Msg::TrashConfirm)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

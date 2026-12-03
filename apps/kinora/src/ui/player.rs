@@ -13,25 +13,30 @@ use kinora_render::{
 };
 use kinora_theme::{Side, TitleBar};
 
-use super::{El, PANEL_W, ibtn, icon_button, media_thumb, pin_icon, pin_tip, space, txt};
+use super::{El, PANEL_W, ibtn, icon_button, media_thumb, space, txt};
 use crate::app::{App, ExtraMsg, Menu, Message, fmt_time};
 use crate::engine::FrameFeed;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
+use crate::keymap::Action;
 use crate::seek::Seek;
-use crate::style::{self, BOLD, SEMIBOLD, Tokens};
+use crate::style::{self, Tokens};
 
 impl App {
+    fn video_radius(&self) -> f32 {
+        if self.frameless() && !self.fullscreen && !self.maximized {
+            self.tokens.r_lg
+        } else {
+            0.0
+        }
+    }
+
     fn video(&self) -> El<'_> {
         let scaling = if self.cfg.bicubic {
             Scaling::Bicubic
         } else {
             Scaling::Linear
         };
-        let radius = if self.pip() && !self.fullscreen {
-            self.tokens.r_lg
-        } else {
-            0.0
-        };
+        let radius = self.video_radius();
         let hz = self
             .info
             .as_ref()
@@ -52,20 +57,25 @@ impl App {
     }
 
     pub(super) fn player_view(&self, t: Tokens) -> El<'_> {
-        if self.pip() && !self.fullscreen {
-            return self.pip_view(t);
-        }
         let fade = self.chrome_alpha();
         let visible = fade > 0.0;
         let controls = t.faded(fade);
-        let video = mouse_area(self.video())
-            .on_press(Message::TogglePause)
-            .on_double_click(Message::ToggleFullscreen)
-            .interaction(if visible {
-                iced::mouse::Interaction::None
-            } else {
-                iced::mouse::Interaction::Hidden
-            });
+        // A frameless window has no title bar to grab, so the video doubles as a drag handle:
+        // a click toggles playback, a press-and-drag moves the window.
+        let video = mouse_area(self.video());
+        let video = if self.frameless() && !self.fullscreen {
+            video
+                .on_press(Message::VideoDown)
+                .on_release(Message::VideoUp)
+        } else {
+            video.on_press(Message::TogglePause)
+        }
+        .on_double_click(Message::ToggleFullscreen)
+        .interaction(if visible {
+            iced::mouse::Interaction::None
+        } else {
+            iced::mouse::Interaction::Hidden
+        });
         let overlay = self.overlay_controls();
         let playlist = self.sidebar_open && !self.fullscreen && !self.together_open;
         let side_width = if self.together_open {
@@ -81,7 +91,10 @@ impl App {
         let side_left = playlist && self.layout().sidebar.position == Side::Left;
         let width = self.win_size.width - if docked { side_width } else { 0.0 };
         let inset = if width < 720.0 { 12.0 } else { 24.0 };
-        let mut layers = stack![video].clip(true);
+        // Letterbox bars are black, as in a cinema, whatever the theme background is.
+        let bed = container(space().width(Length::Fill).height(Length::Fill))
+            .style(style::fill(Color::BLACK, self.video_radius()));
+        let mut layers = stack![bed, video].clip(true);
         // Subtitles sit above the video, and above the scrims when controls are overlaid.
         let mut subtitles = self.subtitle_layer(fade);
         if !(overlay && visible)
@@ -200,7 +213,7 @@ impl App {
         }
     }
 
-    fn seek(&self, t: Tokens, mini: bool) -> El<'_> {
+    fn seek(&self, t: Tokens) -> El<'_> {
         if !self.seekable() {
             return space().height(16).into();
         }
@@ -217,7 +230,6 @@ impl App {
             buffered: (self.buffered as f64 / duration) as f32,
             chapters: &self.chapter_starts,
             duration: self.duration(),
-            mini,
             keyboard: self.menu == Menu::None,
             markers: self.ex.ab.fractions(self.duration()),
         }
@@ -242,7 +254,7 @@ impl App {
         }
         .min(width - 16.0);
         let left = (x - max_width / 2.0).clamp(8.0, width - max_width - 8.0);
-        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(BOLD)]
+        let mut label = column![txt(fmt_time(at), t.xs, t.text).font(style::bold())]
             .spacing(2)
             .align_x(Alignment::Center);
         if let Some(chapter) = self.chapter(at) {
@@ -281,9 +293,9 @@ impl App {
     fn transport(&self, t: Tokens, width: f32, inset: f32, docked: bool) -> El<'_> {
         let wide = width >= 720.0 && !self.layout().controls.compact;
         let (play, tip) = if self.playing() {
-            (Icon::Pause, "Pause (Space)")
+            (Icon::Pause, self.keymap.tip("Pause", Action::PlayPause))
         } else {
-            (Icon::Play, "Play (Space)")
+            (Icon::Play, self.keymap.tip("Play", Action::PlayPause))
         };
         let volume = if self.cfg.muted {
             Icon::Mute
@@ -329,11 +341,8 @@ impl App {
         let speaker = mouse_area(ibtn(
             t,
             volume,
-            if self.cfg.muted {
-                "Unmute (M)"
-            } else {
-                "Mute (M)"
-            },
+            self.keymap
+                .tip(if self.cfg.muted { "Unmute" } else { "Mute" }, Action::Mute),
             Message::ToggleMute,
             false,
         ))
@@ -348,12 +357,15 @@ impl App {
             };
             left = left.push(
                 button(
-                    row![
-                        txt(self.timecode[0].as_str(), t.sm, t.text).font(BOLD),
-                        txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
-                        txt(suffix, t.sm, t.muted),
-                    ]
-                    .align_y(Alignment::Center),
+                    container(
+                        row![
+                            txt(self.timecode[0].as_str(), t.sm, t.text).font(style::bold()),
+                            txt(if remaining { " / −" } else { " / " }, t.sm, t.muted),
+                            txt(suffix, t.sm, t.muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .center_y(Length::Fill),
                 )
                 .padding([0, 8])
                 .height(t.ctl_h)
@@ -411,7 +423,7 @@ impl App {
             ibtn(
                 t,
                 Icon::ExitFullscreen,
-                "Exit full screen (F)",
+                self.keymap.tip("Exit full screen", Action::Fullscreen),
                 Message::ToggleFullscreen,
                 false,
             )
@@ -419,14 +431,14 @@ impl App {
             ibtn(
                 t,
                 Icon::Fullscreen,
-                "Full screen (F)",
+                self.keymap.tip("Full screen", Action::Fullscreen),
                 Message::ToggleFullscreen,
                 false,
             )
         });
 
         let bar = column![
-            self.seek(t, false),
+            self.seek(t),
             row![left, space().width(Length::Fill), right].align_y(Alignment::Center),
         ]
         .spacing(4);
@@ -463,13 +475,7 @@ impl App {
                         .iter()
                         .find(|track| Some(track.id) == self.selected_audio)
                 });
-                let audio = audio.map_or("Default", |track| {
-                    track
-                        .title
-                        .as_deref()
-                        .or(track.language.as_deref())
-                        .unwrap_or(track.codec.as_str())
-                });
+                let audio = audio.map_or_else(|| "Default".to_owned(), crate::subs::track_label);
                 items = items
                     .push(main(
                         Icon::Speed,
@@ -483,12 +489,7 @@ impl App {
                         self.subtitle_status(),
                         Menu::Subtitles,
                     ))
-                    .push(main(
-                        Icon::AudioTrack,
-                        "Audio track",
-                        audio.to_owned(),
-                        Menu::Audio,
-                    ))
+                    .push(main(Icon::AudioTrack, "Audio track", audio, Menu::Audio))
                     .push(main(
                         Icon::Chapters,
                         "Chapters",
@@ -504,7 +505,7 @@ impl App {
                     .push(menu_row(
                         t,
                         Some(Icon::Camera),
-                        "Screenshot (S)",
+                        self.keymap.tip("Screenshot", Action::Screenshot),
                         "",
                         false,
                         false,
@@ -513,7 +514,7 @@ impl App {
                     .push(menu_row(
                         t,
                         Some(Icon::Loop),
-                        "A-B loop (L)",
+                        self.keymap.tip("A-B loop", Action::AbLoop),
                         ab_label(&self.ex.ab),
                         false,
                         self.ex.ab.a.is_some(),
@@ -522,7 +523,7 @@ impl App {
                     .push(menu_row(
                         t,
                         Some(Icon::Url),
-                        "Open URL (Ctrl+U)",
+                        self.keymap.tip("Open URL", Action::OpenUrl),
                         "",
                         false,
                         false,
@@ -652,180 +653,6 @@ impl App {
         )
     }
 
-    fn pip_view(&self, t: Tokens) -> El<'_> {
-        use iced::{mouse::Interaction as I, window::Direction as D};
-        let video = mouse_area(self.video())
-            .on_press(Message::WinDrag)
-            .on_double_click(Message::BackToFull);
-        let mut layers = stack![video].clip(true);
-        if let Some(subtitles) = self.subtitle_layer(0.0) {
-            layers = layers.push(subtitles);
-        }
-        let fade = self.chrome_alpha();
-        if fade > 0.0 {
-            let t = t.faded(fade);
-            let pinned = self.is_pinned();
-            let (play, tip) = if self.playing() {
-                (Icon::Pause, "Pause (Space)")
-            } else {
-                (Icon::Play, "Play (Space)")
-            };
-            let top = row![
-                space().width(Length::Fill),
-                ibtn(
-                    t,
-                    Icon::ExitPip,
-                    "Back to full player",
-                    Message::BackToFull,
-                    false
-                ),
-                ibtn(
-                    t,
-                    pin_icon(pinned),
-                    pin_tip(pinned),
-                    Message::TogglePin,
-                    pinned
-                ),
-                ibtn(
-                    t,
-                    Icon::Close,
-                    "Close Picture in Picture",
-                    Message::WinClose,
-                    false
-                ),
-            ]
-            .spacing(4)
-            .padding(8);
-            let center = row![
-                ibtn(
-                    t,
-                    Icon::Back10,
-                    "Back 10 seconds",
-                    Message::SeekBy(-10),
-                    false
-                ),
-                ibtn(t, play, tip, Message::TogglePause, false),
-                ibtn(
-                    t,
-                    Icon::Forward10,
-                    "Forward 10 seconds",
-                    Message::SeekBy(10),
-                    false
-                ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center);
-            layers =
-                layers
-                    .push(
-                        container(space().width(Length::Fill).height(64)).style(style::gradient(
-                            t.overlay,
-                            44.0 / 64.0,
-                            false,
-                        )),
-                    )
-                    .push(top)
-                    .push(container(icons::pip_scrim(t.overlay)).center(Length::Fill))
-                    .push(container(center).center(Length::Fill))
-                    .push(
-                        container(
-                            container(space().width(Length::Fill).height(30))
-                                .style(style::gradient(t.overlay, 18.0 / 30.0, true)),
-                        )
-                        .align_bottom(Length::Fill),
-                    )
-                    .push(
-                        container(self.seek(t, true))
-                            .align_bottom(Length::Fill)
-                            .width(Length::Fill),
-                    );
-        }
-        let grip = |width, height, x, y, direction, interaction| {
-            container(
-                mouse_area(space().width(width).height(height))
-                    .on_press(Message::WinResize(direction))
-                    .interaction(interaction),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(x)
-            .align_y(y)
-        };
-        use Alignment::{Center, End, Start};
-        let edge = Length::Fixed(5.0);
-        let corner = Length::Fixed(14.0);
-        let full = Length::Fill;
-        layers = layers
-            .push(grip(
-                full,
-                edge,
-                Center,
-                Start,
-                D::North,
-                I::ResizingVertically,
-            ))
-            .push(grip(
-                full,
-                edge,
-                Center,
-                End,
-                D::South,
-                I::ResizingVertically,
-            ))
-            .push(grip(
-                edge,
-                full,
-                Start,
-                Center,
-                D::West,
-                I::ResizingHorizontally,
-            ))
-            .push(grip(
-                edge,
-                full,
-                End,
-                Center,
-                D::East,
-                I::ResizingHorizontally,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                Start,
-                Start,
-                D::NorthWest,
-                I::ResizingDiagonallyDown,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                End,
-                Start,
-                D::NorthEast,
-                I::ResizingDiagonallyUp,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                Start,
-                End,
-                D::SouthWest,
-                I::ResizingDiagonallyUp,
-            ))
-            .push(grip(
-                corner,
-                corner,
-                End,
-                End,
-                D::SouthEast,
-                I::ResizingDiagonallyDown,
-            ));
-        mouse_area(layers)
-            .on_enter(Message::MiniHover(true))
-            .on_exit(Message::MiniHover(false))
-            .into()
-    }
-
     fn playlist_panel(&self, t: Tokens) -> El<'_> {
         let mut list = column![].spacing(6);
         for (index, path) in self.queue.iter().enumerate() {
@@ -844,7 +671,7 @@ impl App {
             };
             let mut label = column![
                 txt(name, t.md, if current { t.accent } else { t.text })
-                    .font(SEMIBOLD)
+                    .font(style::semibold())
                     .wrapping(text::Wrapping::None)
             ]
             .spacing(2)
@@ -853,21 +680,24 @@ impl App {
                 label = label.push(txt("Now playing", t.xs, t.muted));
             }
             let item = button(
-                row![
-                    media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
-                    container(label).width(Length::Fill).clip(true),
-                    txt(
-                        if duration > 0 {
-                            fmt_time(duration)
-                        } else {
-                            String::new()
-                        },
-                        t.sm,
-                        t.muted
-                    ),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        media_thumb(t, self.posters.get(path), Icon::Film, 70.0, 39.4),
+                        container(label).width(Length::Fill).clip(true),
+                        txt(
+                            if duration > 0 {
+                                fmt_time(duration)
+                            } else {
+                                String::new()
+                            },
+                            t.sm,
+                            t.muted
+                        ),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .center_y(Length::Fill),
             )
             .padding(0)
             .height(62)
@@ -899,7 +729,9 @@ impl App {
         let count = self.queue.len();
         container(column![
             row![
-                txt("Playlist", t.lg, t.text).font(BOLD).width(Length::Fill),
+                txt("Playlist", t.lg, t.text)
+                    .font(style::bold())
+                    .width(Length::Fill),
                 ibtn(t, Icon::Plus, "Add files", Message::AddFiles, false),
                 ibtn(
                     t,
@@ -976,7 +808,7 @@ fn ab_label(ab: &crate::abloop::AbLoop) -> String {
 fn menu_row<'a>(
     t: Tokens,
     icon: Option<Icon>,
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     value: impl text::IntoFragment<'a>,
     submenu: bool,
     selected: bool,
@@ -995,7 +827,7 @@ fn menu_row<'a>(
     if submenu {
         body = body.push(Icon::ChevronRight.view(16.0, t.muted));
     }
-    button(body)
+    button(container(body).center_y(Length::Fill))
         .width(Length::Fill)
         .height(42)
         .padding([0, 10])
