@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lightweight Video Player for Windows, Mac and Linux</title>
+<meta name="description" content="Kinora is a fast, light open-source video player: about 170 ms to the home screen and 0% CPU when idle. See the measured numbers, including the misses.">
+<link rel="canonical" href="https://sudiptacmd.github.io/kinora/lightweight-video-player/">
+<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
+<meta name="theme-color" content="#101218">
+<meta name="color-scheme" content="dark">
+<meta name="author" content="Sudipta Goswami">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="manifest" href="../site.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Kinora">
+<meta property="og:title" content="Lightweight Video Player for Windows, Mac and Linux">
+<meta property="og:description" content="Kinora is a fast, light open-source video player: about 170 ms to the home screen and 0% CPU when idle. See the measured numbers, including the misses.">
+<meta property="og:url" content="https://sudiptacmd.github.io/kinora/lightweight-video-player/">
+<meta property="og:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Lightweight Video Player for Windows, Mac and Linux">
+<meta name="twitter:description" content="Kinora is a fast, light open-source video player: about 170 ms to the home screen and 0% CPU when idle. See the measured numbers, including the misses.">
+<meta name="twitter:image" content="https://sudiptacmd.github.io/kinora/og-image.png">
+<meta name="twitter:image:alt" content="Kinora media player: the Cinema layout in the Midnight theme">
+<link rel="preload" href="../assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script>document.documentElement.className="js"</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Kinora","item":"https://sudiptacmd.github.io/kinora/"},{"@type":"ListItem","position":2,"name":"Lightweight video player","item":"https://sudiptacmd.github.io/kinora/lightweight-video-player/"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","@id":"https://sudiptacmd.github.io/kinora/lightweight-video-player/#webpage","url":"https://sudiptacmd.github.io/kinora/lightweight-video-player/","name":"Lightweight Video Player for Windows, Mac and Linux","description":"Kinora is a fast, light open-source video player: about 170 ms to the home screen and 0% CPU when idle. See the measured numbers, including the misses.","inLanguage":"en","isPartOf":{"@type":"WebSite","@id":"https://sudiptacmd.github.io/kinora/#website","url":"https://sudiptacmd.github.io/kinora/","name":"Kinora"},"about":{"@type":"SoftwareApplication","@id":"https://sudiptacmd.github.io/kinora/#software","name":"Kinora"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://sudiptacmd.github.io/kinora/og-image.png"},"dateModified":"2026-12-03","speakable":{"@type":"SpeakableSpecification","cssSelector":["h1",".tldr p"]}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is Kinora lighter than VLC?","acceptedAnswer":{"@type":"Answer","text":"We have not benchmarked Kinora against VLC or other players, so we make no claim either way. All numbers on this page are Kinora's own measurements from one Linux laptop, published with their targets, including the ones the project misses."}},{"@type":"Question","name":"How much RAM does Kinora use?","acceptedAnswer":{"@type":"Answer","text":"On the reference Linux laptop the home screen uses about 86 MB for the app plus a 39 MB warm spare decoder, and 720p H.264 playback about 83 MB for the app plus 67 MB for the decoder. That is above the project's idle target of under 60 MB, which is not yet met."}},{"@type":"Question","name":"Does Kinora use CPU when paused?","acceptedAnswer":{"@type":"Answer","text":"No. Kinora measured 0% CPU on the home screen and while a 1080p video was paused, on the reference Linux laptop. When you pause, the app asks the audio device to suspend once the callback has faded to silence."}},{"@type":"Question","name":"Which operating systems is Kinora available for?","acceptedAnswer":{"@type":"Answer","text":"Kinora runs on Windows (x64), macOS (Apple Silicon) and Linux (x86_64). The performance numbers on this page come from Linux; Windows and macOS numbers are not published yet."}}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header"><div class="wrap"><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a>
+<nav class="nav" aria-label="Main"><a href="../features/">Features</a><a href="../watch-together/">Watch Together</a><a href="../security/">Security</a><a href="../compare/">Compare</a><a href="../faq/">FAQ</a><a class="cta" href="../download/">Download</a></nav></div></header>
+<main id="main">
+<div class="sub-hero"><div class="wrap narrow-wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="../">Kinora</a><span aria-hidden="true">/</span>Lightweight video player</nav>
+<h1>A fast, light video player for Windows, macOS and Linux.</h1><p class="lede">Kinora is a free, open-source media player written in Rust. These are its measured numbers, including the ones that miss the project's own targets.</p></div></div>
+<div class="wrap narrow"><div class="tldr"><strong class="t">TL;DR</strong><p>Kinora paints its home screen about 170 ms after launch, shows the first frame of a 1080p H.264 file in roughly 264 ms and uses 0% CPU when idle or paused. It is not the smallest player: the home screen uses about 86 MB of RAM plus a 39 MB warm spare decoder.</p></div></div>
+<div class="wrap narrow prose">
+<h2>Is Kinora a lightweight video player?</h2>
+<p>Kinora is fast and idle-friendly: about 170 ms to the home screen and 0% CPU when idle or paused. It is not minimal on memory: the home screen uses about 86 MB for the app plus a 39 MB warm spare decoder.</p>
+<p>The memory figure includes the sandboxed decoder worker, which keeps untrusted media away from the app, and a spare worker started after the first paint so files open faster. That is a deliberate trade of some RAM for safety and speed.</p>
+<h2>Measured numbers</h2>
+</div>
+<div class="wrap"><div class="tbl"><table><caption>Kinora performance on a Linux laptop (Intel Core i7-8665U). Windows and macOS numbers are not published yet. Memory is resident set size (RSS) after five seconds.</caption><thead><tr><th scope="col">Measurement</th><th scope="col">Result</th><th scope="col">Project target</th><th scope="col">Status</th></tr></thead><tbody><tr><th scope="row">Cold launch to Home paint</th><td>About 170 ms (warm shader cache, median of 2)</td><td>Under 150 ms</td><td>Close</td></tr><tr><th scope="row">1080p H.264 open to first visible frame</th><td>About 264 ms (median of 5, through the sandboxed decoder)</td><td>Under 300 ms</td><td>Met</td></tr><tr><th scope="row">CPU on the Home screen</th><td>0%</td><td>0%</td><td>Met</td></tr><tr><th scope="row">CPU while a 1080p video is paused</th><td>0%</td><td>0%</td><td>Met</td></tr><tr><th scope="row">Home screen memory (RSS)</th><td>About 86 MB app plus 39 MB warm spare decoder</td><td>Under 60 MB</td><td>Not met</td></tr><tr><th scope="row">720p H.264 playback memory (RSS)</th><td>About 83 MB app, 67 MB decoder and 35 MB spare</td><td>None</td><td>n/a</td></tr><tr><th scope="row">4K 10-bit HEVC playback memory (RSS)</th><td>About 662 MiB in total (299 app, 329 decoder, 35 spare)</td><td>Under 1 GiB</td><td>Met</td></tr><tr><th scope="row">24 MP JPEG, embedded preview ready</th><td>About 0.13 ms</td><td>Under 50 ms</td><td>Met</td></tr><tr><th scope="row">Stripped Linux release binary</th><td>22.91 MiB</td><td>None</td><td>n/a</td></tr></tbody></table></div>
+<p class="muted" style="max-width:760px;margin:0 auto">Source: the <a href="https://github.com/sudiptacmd/kinora/blob/main/docs/PERF.md">performance notes</a> in the repository. The idle memory, startup and 1080p open rows come from different measurement runs on the same laptop. Numbers from one machine do not predict yours.</p></div>
+<div class="wrap narrow prose">
+<h2>What keeps it quick</h2>
+<ul>
+<li>No work on the UI thread before the first paint, and iroh and the async runtime start lazily, only when you use Watch Together.</li>
+<li>Native GPU backend preferred (Direct3D 12, Metal or Vulkan), which cut cold start from about 450 ms to about 170 ms on the test laptop.</li>
+<li>When paused, Kinora suspends the audio device and ticks nothing, so CPU use is 0%.</li>
+<li>Photos open from the embedded EXIF preview first, and neighbouring photos are prefetched.</li>
+</ul>
+<h2>Looking for something else?</h2>
+<p>If you are weighing players, read the <a href="../compare/">fair comparison with VLC, mpv, IINA and MPC-HC</a> or the <a href="../vlc-alternative/">VLC alternative page</a>. For safety details, see <a href="../security/">how decoding is sandboxed</a>.</p>
+</div>
+<section><div class="wrap"><div class="cta-block"><h2>Try it on your own machine.</h2><div class="btn-row"><a class="btn btn-primary" href="../download/">Download Kinora</a><a class="btn btn-ghost" href="../faq/#how-fast-and-light-is-kinora">Performance FAQ</a></div></div></div></section>
+<div class="wrap narrow prose"><h2 id="questions">Common questions</h2>
+<h3>Is Kinora lighter than VLC?</h3><p>We have not benchmarked Kinora against VLC or other players, so we make no claim either way.</p><p>All numbers on this page are Kinora's own measurements from one Linux laptop, published with their targets, including the ones the project misses.</p>
+<h3>How much RAM does Kinora use?</h3><p>On the reference Linux laptop the home screen uses about 86 MB for the app plus a 39 MB warm spare decoder, and 720p H.264 playback about 83 MB for the app plus 67 MB for the decoder.</p><p>That is above the project's idle target of under 60 MB, which is not yet met.</p>
+<h3>Does Kinora use CPU when paused?</h3><p>No. Kinora measured 0% CPU on the home screen and while a 1080p video was paused, on the reference Linux laptop.</p><p>When you pause, the app asks the audio device to suspend once the callback has faded to silence.</p>
+<h3>Which operating systems is Kinora available for?</h3><p>Kinora runs on Windows (x64), macOS (Apple Silicon) and Linux (x86_64).</p><p>The performance numbers on this page come from Linux; Windows and macOS numbers are not published yet.</p>
+</div>
+</main>
+<footer class="site-footer"><div class="wrap"><div class="foot">
+<div><a class="brand" href="../"><svg class="" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="M21.50,55.00 L58.81,59.36 L57.30,42.06 L21.31,52.83Z M20.14,49.33 L55.36,36.27 L46.16,21.54 L18.98,47.48Z M16.35,44.89 L41.80,17.26 L26.92,8.32 L14.48,43.77Z M10.96,42.65 L21.10,6.49 L3.77,5.27 L8.78,42.50Z"/><circle cx="9" cy="55" r="5.5" fill="currentColor"/></svg><span>Kinora</span></a><p style="margin-top:14px;max-width:26em">A free, open-source media player and photo viewer for Windows, macOS and Linux, written in Rust.</p></div>
+<div><h2>Product</h2><ul><li><a href="../features/">Features</a></li><li><a href="../watch-together/">Watch Together</a></li><li><a href="../security/">Security</a></li><li><a href="../download/">Download</a></li></ul></div>
+<div><h2>Learn</h2><ul><li><a href="../compare/">Compare players</a></li><li><a href="../vlc-alternative/">VLC alternative</a></li><li><a href="../watch-movies-with-friends/">Watch movies with friends</a></li><li><a href="../lightweight-video-player/">Lightweight video player</a></li><li><a href="../faq/">FAQ</a></li><li><a href="../llms.txt">llms.txt</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="https://github.com/sudiptacmd/kinora">GitHub</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CHANGELOG.md">Changelog</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/CONTRIBUTING.md">Contributing</a></li><li><a href="https://github.com/sudiptacmd/kinora/blob/main/SECURITY.md">Security policy</a></li></ul></div>
+</div><p class="legal">Kinora is licensed under the <a href="https://github.com/sudiptacmd/kinora/blob/main/LICENSE">Mozilla Public License 2.0</a>. It uses FFmpeg under the LGPL as dynamically linked shared libraries and the Manrope typeface under the SIL OFL. Made by Sudipta Goswami. This site sets no cookies and loads nothing from third parties.</p></div></footer>
+<script src="../assets/js/site.js" defer></script>
+</body>
+</html>

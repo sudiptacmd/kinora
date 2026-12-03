@@ -229,7 +229,10 @@ impl App {
         for category in Category::ALL {
             let mut section = column![].spacing(4);
             let mut any = false;
-            for &action in Action::ALL.iter().filter(|a| a.category() == category) {
+            for &action in Action::ALL
+                .iter()
+                .filter(|a| a.category() == category && !a.hidden())
+            {
                 if !filter.is_empty() && !self.kb_matches(action, &filter) {
                     continue;
                 }

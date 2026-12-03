@@ -154,11 +154,39 @@ actions! {
     PhotoCopy, "photo.copy", "Copy the image", Photos, Photo, ["Primary+C"];
     // Watch Together
     ToggleTogether, "global.together", "Open or close Watch Together", WatchTogether, Global, [];
+    // Watch Together v2 (0.2). Reserved ids and defaults; see `Action::hidden`.
+    TogetherMic, "together.toggle_mic", "Mute or unmute your microphone", WatchTogether, Global, ["Shift+M"];
+    TogetherCam, "together.toggle_cam", "Turn your camera on or off", WatchTogether, Global, ["Shift+C"];
+    TogetherPushToTalk, "together.push_to_talk", "Push to talk (hold)", WatchTogether, Global, ["T"];
+    TogetherTiles, "together.toggle_tiles", "Show or hide video tiles", WatchTogether, Global, ["H"];
+    TogetherArrange, "together.arrange_tiles", "Arrange video tiles", WatchTogether, Global, ["Shift+H"];
+    TogetherMuteAll, "together.mute_all", "Mute everyone", WatchTogether, Global, ["Shift+D"];
+    TogetherPanel, "together.toggle_panel", "Show or hide the Watch Together panel", WatchTogether, Global, ["W"];
 }
+
+/// Set to true when the Watch Together v2 shortcuts are wired up.
+pub const TOGETHER_V2_READY: bool = false;
 
 impl Action {
     fn index(self) -> usize {
         self as usize
+    }
+
+    /// Watch Together v2 actions exist in the keymap (ids and defaults are fixed) but do nothing
+    /// and stay out of the editor, lookups and conflict checks until the feature ships in 0.2.
+    /// Flip [`TOGETHER_V2_READY`] then and handle the actions in `App::key`.
+    pub fn hidden(self) -> bool {
+        !TOGETHER_V2_READY
+            && matches!(
+                self,
+                Action::TogetherMic
+                    | Action::TogetherCam
+                    | Action::TogetherPushToTalk
+                    | Action::TogetherTiles
+                    | Action::TogetherArrange
+                    | Action::TogetherMuteAll
+                    | Action::TogetherPanel
+            )
     }
 
     pub fn from_id(id: &str) -> Option<Action> {
@@ -492,7 +520,11 @@ impl Keymap {
     fn resolve_conflicts(&mut self, overridden: &[Action]) {
         for &a in Action::ALL {
             for &b in Action::ALL {
-                if a.index() >= b.index() || !a.scope().overlaps(b.scope()) {
+                if a.index() >= b.index()
+                    || a.hidden()
+                    || b.hidden()
+                    || !a.scope().overlaps(b.scope())
+                {
                     continue;
                 }
                 let shared: Vec<Combo> = self.combos[a.index()]
@@ -547,6 +579,7 @@ impl Keymap {
     pub fn conflict(&self, action: Action, combo: &Combo) -> Option<Action> {
         Action::ALL.iter().copied().find(|other| {
             *other != action
+                && !other.hidden()
                 && other.scope().overlaps(action.scope())
                 && self.combos[other.index()].contains(combo)
         })
@@ -584,7 +617,7 @@ impl Keymap {
         let name = KeyName::from_iced(key)?;
         for exact in [true, false] {
             for specific in [true, false] {
-                for &action in Action::ALL {
+                for &action in Action::ALL.iter().filter(|a| !a.hidden()) {
                     let s = action.scope();
                     let in_scope = if specific {
                         s == scope && scope != Scope::Global
@@ -794,6 +827,33 @@ mod tests {
         assert_eq!(press(&map, Scope::Player, ch("q"), none), None);
         assert_eq!(press(&map, Scope::Home, named(Named::Space), none), None);
         assert_eq!(press(&map, Scope::Player, ch("s"), PRIMARY), None);
+    }
+
+    #[test]
+    fn together_v2_actions_are_reserved_but_inert() {
+        let map = Keymap::default();
+        for id in [
+            "together.toggle_mic",
+            "together.toggle_cam",
+            "together.push_to_talk",
+            "together.toggle_tiles",
+            "together.arrange_tiles",
+            "together.mute_all",
+            "together.toggle_panel",
+        ] {
+            let a = Action::from_id(id).unwrap();
+            assert!(a.hidden() && !a.defaults().is_empty());
+        }
+        // Shift+M still mutes until the microphone shortcut ships.
+        let k = ch("m");
+        assert_eq!(
+            press(&map, Scope::Player, k, Modifiers::SHIFT),
+            Some(Action::Mute)
+        );
+        assert_eq!(
+            press(&map, Scope::Player, ch("w"), Modifiers::empty()),
+            None
+        );
     }
 
     #[test]

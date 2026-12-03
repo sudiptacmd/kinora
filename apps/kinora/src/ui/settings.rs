@@ -266,18 +266,17 @@ fn diagram(t: Tokens, mini: bool, classic: bool) -> El<'static> {
             .width(Length::Fill)
     };
     let content: El<'static> = if mini {
+        // Frameless: the preview fills the window, with rounded corners and no title bar.
         container(
             container(render())
-                .width(96)
-                .height(54)
+                .width(Length::Fill)
+                .height(Length::Fill)
                 .style(style::fill(t.bg, t.r_lg))
                 .clip(true),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(Alignment::End)
-        .align_y(Alignment::End)
-        .padding(8)
+        .padding(6)
         .into()
     } else if classic {
         row![

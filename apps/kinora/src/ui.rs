@@ -1,6 +1,7 @@
 //! Shared shell, Home and component styling.
 
 mod extra;
+mod frame;
 pub(crate) mod keybinds;
 mod photo;
 mod player;
@@ -142,7 +143,7 @@ fn media_thumb(
 impl App {
     pub fn view(&self) -> El<'_> {
         let t = self.tokens;
-        let pip = self.pip() && !self.fullscreen;
+        let pip = self.frameless() && !self.fullscreen && !self.maximized;
         let body = if self.settings_open {
             self.settings_view(t)
         } else {
@@ -223,6 +224,9 @@ impl App {
         }
         layers = self.extra_layers(t, layers);
         layers = self.photo_layers(t, layers);
+        if let Some(grips) = self.resize_grips() {
+            layers = layers.push(grips);
+        }
         layers.into()
     }
 
