@@ -20,7 +20,19 @@ Watch Together v2 (targeting v0.2.0-beta).
   unplugged, and a "Test mic" loopback with a level meter.
 - `KINORA_FAKE_MIC`, `KINORA_FAKE_CAMERA` for headless runs; `KINORA_FAKE_ROOM` (debug builds only) for UI work.
 
+- Guests now actually switch quality while playing: the player opens the chosen tier in a second sandboxed
+  decoder, keeps playing the old one until the new tier's first keyframe is ready, then takes over at the same
+  movie time (video and audio), in both directions between Original and the tiers. Auto steps down quickly when
+  the link collapses, a host seek restarts the tier at the new position, and a host encoder failure returns
+  everyone to Original with a message. Lower tiers are lighter (360p 450 kbps video, Opus 96 kbps).
+- Changing the speaker in Settings or the mic menu moves the movie's sound to that device immediately, and an
+  unplugged output falls back to the system default.
+- Microphone and camera start in the background, so an operating system permission prompt cannot freeze the
+  window; denied access shows how to allow it on your system.
+
 ### Fixed
+- People in a room are named by their profile or "Guest 1", "Guest 2" and so on, never by a network id, in the
+  roster, tiles, join requests and chat.
 - Room settings toggles were clipped by the scrollbar; quick menus now draw above camera tiles.
 
 ## [0.1.0-beta] - 2026-12-03

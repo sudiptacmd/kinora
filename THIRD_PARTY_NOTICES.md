@@ -30,8 +30,8 @@ libavutil, libavfilter, libavdevice, libswscale, libswresample). Release package
 
 ## libvpx (BSD-3-Clause, with patent grant)
 
-Watch Together webcam video is encoded as VP8 with [libvpx](https://chromium.googlesource.com/webm/libvpx)
-through FFmpeg. The Windows and Linux FFmpeg builds (BtbN) already include it; the macOS FFmpeg built by the
+Watch Together webcam video is encoded as VP8, and the software fallback for lower movie quality tiers as
+VP9, with [libvpx](https://chromium.googlesource.com/webm/libvpx) through FFmpeg. The Windows and Linux FFmpeg builds (BtbN) already include it; the macOS FFmpeg built by the
 release workflow links libvpx 1.15.0 statically (built from source in CI, licence shipped as
 `LIBVPX-LICENSE.txt` next to the FFmpeg libraries).
 
@@ -80,6 +80,21 @@ License compliance of the dependency graph is enforced in CI with `cargo deny ch
   project authors). Microphone processing.
 * [`earshot`](https://crates.io/crates/earshot) 2.0 (MIT OR Apache-2.0): voice activity detection
   (Copyright pyke.io). Speaking indicators and voice activation.
+
+### Other crates added since v0.1.0-beta
+
+Direct and transitive crates pulled in by Watch Together v2, with their licences (full texts are in
+`THIRD_PARTY_RUST_CRATES.txt`):
+
+* `sonora-aec3`, `sonora-agc2`, `sonora-common-audio`, `sonora-fft`, `sonora-ns`, `sonora-simd`
+  (BSD-3-Clause): the components of `sonora`.
+* `nokhwa`, `nokhwa-core`, `nokhwa-bindings-linux`, `nokhwa-bindings-macos`, `nokhwa-bindings-windows`
+  (Apache-2.0); `v4l`, `v4l2-sys-mit` (MIT); macOS camera bindings `cocoa`, `cocoa-foundation`
+  (MIT OR Apache-2.0), `core-media-sys`, `core-video-sys`, `objc_exception` (MIT).
+* `flume` (Apache-2.0 OR MIT), `home` (MIT OR Apache-2.0), `lazycell` (MIT OR Apache-2.0),
+  `peeking_take_while` (Apache-2.0 OR MIT), `prettyplease` (MIT OR Apache-2.0), `which` (MIT),
+  `nanorand` (Zlib), `safe_arch` and `wide` (Zlib OR Apache-2.0 OR MIT).
+* `kinora-voice` and `kinora-capture` are part of this repository (MPL-2.0).
 
 
 ## Online services
