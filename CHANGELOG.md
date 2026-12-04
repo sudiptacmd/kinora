@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
 ### Changed
 - Watch Together preloads more upcoming video in both Original and transcoded quality, so viewers can keep
   watching through brief connection dips while buffered video lasts.
@@ -92,6 +94,7 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.0-beta...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/sudiptacmd/kinora/compare/v0.2.0-beta...v0.2.1
 [0.2.0-beta]: https://github.com/sudiptacmd/kinora/compare/v0.1.0-beta...v0.2.0-beta
 [0.1.0-beta]: https://github.com/sudiptacmd/kinora/releases/tag/v0.1.0-beta
