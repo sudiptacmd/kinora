@@ -1126,7 +1126,8 @@ mod tests {
         // No decoder reads and the playhead stays at zero. Fetch the opening GOP and the
         // full low-tier window so a temporary loss of the link leaves upcoming scenes ready.
         let buffered = 20_000_000;
-        tokio::time::timeout(Duration::from_secs(5), async {
+        // Windows can round each paced 4 KiB write up to a scheduler tick.
+        tokio::time::timeout(Duration::from_secs(20), async {
             while progress.received_until_us() < buffered {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
