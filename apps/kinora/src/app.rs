@@ -294,6 +294,15 @@ pub fn window_settings(cfg: &Config, layout: &Layout) -> window::Settings {
         .ok(),
         level: level_for(cfg.always_on_top),
         exit_on_close_request: false,
+        // Publish a stable application id so the compositor can associate the
+        // window with io.github.sudiptacmd.Kinora.desktop. Without this, Wayland
+        // app_id and X11 WM_CLASS are empty, which makes GNOME (Dash to Dock)
+        // fall back to a generic icon even though the launcher entry is correct.
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: String::from("io.github.sudiptacmd.Kinora"),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }

@@ -6,6 +6,9 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Linux shows the Kinora icon in GNOME Dash to Dock by matching the window to its desktop entry.
+
 ## [0.2.1] - 2026-12-05
 
 ### Changed
