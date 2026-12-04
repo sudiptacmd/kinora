@@ -1,6 +1,6 @@
 //! Join an approved session and stream the shared file on demand.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc as blocking;
@@ -33,11 +33,13 @@ use crate::session::{
 };
 use crate::{Error, NetworkMode, Result, local_time_us};
 
-const DEFAULT_READAHEAD_BLOCKS: usize = 8;
+const DEFAULT_READAHEAD_BLOCKS: usize = 256;
+const MIN_READAHEAD_BLOCKS: usize = 8;
+const READAHEAD_SECS: u64 = 12;
+const MAX_RANGE_DOWNLOADS: usize = crate::session::MAX_ACTIVE_RANGES as usize;
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 const DEFAULT_CLOCK_REFRESH: Duration = Duration::from_secs(5);
-const HEALTH_SCAN_BLOCKS: u64 = 64;
 
 /// Configure network access, a possible local copy, and the memory budget.
 #[derive(Debug, Clone, Copy)]
@@ -48,7 +50,7 @@ pub struct GuestOptions {
     pub local_file: Option<FileIdentity>,
     /// Cache budget in bytes. The minimum is one 256 KiB block.
     pub cache_capacity: usize,
-    /// Blocks (256 KiB each) fetched ahead of sequential reads.
+    /// Maximum blocks (256 KiB each) fetched ahead of sequential reads. Zero disables prefetch.
     pub readahead_blocks: usize,
     /// How long one blocking read may wait for the network before failing with
     /// `TimedOut`.
@@ -190,9 +192,18 @@ impl GuestSession {
         } = handshake?;
 
         let runtime = Handle::current();
-        let remote = (mode == JoinMode::Stream)
-            .then(|| RemoteFile::new(connection.0.clone(), runtime.clone(), &file_meta, options));
-        let remote_stats = remote.as_ref().map(|remote| Arc::clone(&remote.stats));
+        let remote = (mode == JoinMode::Stream).then(|| {
+            RemoteFile::new(
+                connection.0.clone(),
+                runtime.clone(),
+                &file_meta,
+                options,
+                Arc::new(RemoteStats::default()),
+            )
+        });
+        let remote_stats = remote
+            .as_ref()
+            .map(|remote| Arc::clone(&remote.ranges.stats));
         let canceller = remote.as_ref().map(RemoteFile::canceller);
         let (clock_tx, clock_rx) = watch::channel(clock);
         let (sync_tx, sync) = watch::channel(None);
@@ -412,14 +423,13 @@ impl GuestSession {
     /// Open a fresh seekable reader when switching back to Original.
     pub fn fresh_original(&self) -> Option<RemoteFile> {
         let stats = self.remote_stats.clone()?;
-        let mut reader = RemoteFile::new(
+        Some(RemoteFile::new(
             self.connection.clone(),
             self.runtime.clone(),
             &self.file_meta,
             self.options,
-        );
-        reader.stats = stats;
-        Some(reader)
+            stats,
+        ))
     }
 
     /// The underlying QUIC connection, for diagnostics and protocol tests.
@@ -755,21 +765,56 @@ impl RemoteStats {
 /// a [`ReadCanceller`] and fail with `TimedOut` after the configured timeout.
 #[derive(Debug)]
 pub struct RemoteFile {
+    ranges: Arc<RangeDownloads>,
+    pos: u64,
+    readahead: u64,
+    sequential: bool,
+    read_timeout: Duration,
+}
+
+#[derive(Debug)]
+struct RangeDownloads {
     connection: Connection,
     runtime: Handle,
     size: u64,
     movie_bps: u64,
-    pos: u64,
-    cache: BlockCache,
-    pending: HashMap<u64, Fetch>,
-    readahead: usize,
-    sequential: bool,
-    read_timeout: Duration,
     cancelled: Arc<AtomicBool>,
     stats: Arc<RemoteStats>,
-    /// Block downloads in flight: dropping the file abandons them, so a replaced source does not
-    /// keep its read-ahead running on a slow link.
-    fetches: Mutex<Vec<tokio::task::AbortHandle>>,
+    state: Mutex<RangeState>,
+}
+
+#[derive(Debug)]
+struct RangeState {
+    cache: BlockCache,
+    // Dropping the reader closes these channels and stops its range tasks.
+    pending: HashMap<u64, watch::Sender<bool>>,
+    demand: Option<RangeDemand>,
+    window: Option<PrefetchWindow>,
+    position: u64,
+}
+
+#[derive(Debug)]
+struct RangeDemand {
+    index: u64,
+    urgent: bool,
+    reply: blocking::SyncSender<io::Result<Bytes>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PrefetchWindow {
+    first: u64,
+    last: u64,
+    prioritize_front: bool,
+}
+
+impl RangeState {
+    fn cancel_outside(&mut self, first: u64, last: u64) {
+        for (&index, cancel) in &self.pending {
+            if index < first || index > last {
+                cancel.send_replace(true);
+            }
+        }
+    }
 }
 
 /// Counts a block download as in flight until it ends, however it ends (finished or aborted).
@@ -781,95 +826,92 @@ impl Drop for InFlight {
     }
 }
 
-impl Drop for RemoteFile {
-    fn drop(&mut self) {
-        for fetch in self
-            .fetches
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-        {
-            fetch.abort();
-        }
-    }
-}
-
 impl RemoteFile {
     fn new(
         connection: Connection,
         runtime: Handle,
         meta: &FileMeta,
         options: GuestOptions,
+        stats: Arc<RemoteStats>,
     ) -> Self {
+        // Original has variable-sized scenes. Its mean bitrate provides a byte budget for
+        // several seconds of playback, with a small fallback when duration is unavailable.
+        let movie_bps = qos::movie_bps(meta.size, meta.duration_us);
+        let timed_blocks = movie_bps
+            .saturating_mul(READAHEAD_SECS)
+            .div_ceil(BLOCK_SIZE as u64 * 8);
+        let readahead = timed_blocks
+            .max(MIN_READAHEAD_BLOCKS as u64)
+            .min(options.readahead_blocks as u64)
+            .min((options.cache_capacity / BLOCK_SIZE - 1) as u64);
         Self {
-            connection,
-            runtime,
-            size: meta.size,
-            movie_bps: qos::movie_bps(meta.size, meta.duration_us),
+            ranges: Arc::new(RangeDownloads {
+                connection,
+                runtime,
+                size: meta.size,
+                movie_bps,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                stats,
+                state: Mutex::new(RangeState {
+                    cache: BlockCache::new(options.cache_capacity),
+                    pending: HashMap::new(),
+                    demand: None,
+                    window: None,
+                    position: 0,
+                }),
+            }),
             pos: 0,
-            cache: BlockCache::new(options.cache_capacity),
-            pending: HashMap::new(),
-            readahead: options
-                .readahead_blocks
-                .min(options.cache_capacity / BLOCK_SIZE - 1)
-                .min(usize::from(crate::session::MAX_ACTIVE_RANGES) - 1),
+            readahead,
             sequential: true,
             read_timeout: options.read_timeout,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            stats: Arc::new(RemoteStats::default()),
-            fetches: Mutex::new(Vec::new()),
         }
     }
 
     /// Size of the remote file in bytes.
     pub fn len(&self) -> u64 {
-        self.size
+        self.ranges.size
     }
 
     /// Whether the remote file is empty.
     pub fn is_empty(&self) -> bool {
-        self.size == 0
+        self.len() == 0
     }
 
     /// A handle to abort this file's blocking reads from another thread.
     pub fn canceller(&self) -> ReadCanceller {
-        ReadCanceller(Arc::clone(&self.cancelled))
+        ReadCanceller(Arc::clone(&self.ranges.cancelled))
     }
 
     /// Warm the cache at the decoder's current byte position without advancing it. The file's
     /// average bitrate converts the requested playback time to a contiguous byte count.
     /// Call this on a blocking thread after seeking and decoding the landing frame.
     pub fn buffer_ahead(&mut self, time: Duration, deadline: Instant) -> io::Result<()> {
-        if self.movie_bps == 0 {
+        if self.ranges.movie_bps == 0 {
             return Err(io::Error::other("Original bitrate is unknown"));
         }
-        let bytes = u128::from(self.movie_bps).saturating_mul(time.as_micros()) / 8_000_000;
-        let end = self.pos + bytes.min(u128::from(self.size.saturating_sub(self.pos))) as u64;
+        let bytes = u128::from(self.ranges.movie_bps).saturating_mul(time.as_micros()) / 8_000_000;
+        let end = self.pos + bytes.min(u128::from(self.len().saturating_sub(self.pos))) as u64;
         if end <= self.pos {
             return Ok(());
         }
         let block = BLOCK_SIZE as u64;
         let first = self.pos / block;
         let last = (end - 1) / block;
-        let cache_bytes = (last + 1).saturating_mul(block).min(self.size) - first * block;
-        if cache_bytes > self.cache.capacity() as u64 {
-            return Err(io::Error::other("Original warm-up exceeds the range cache"));
+        let cache_bytes = (last + 1).saturating_mul(block).min(self.len()) - first * block;
+        {
+            let mut state = self.ranges.lock();
+            if cache_bytes > state.cache.capacity() as u64 {
+                return Err(io::Error::other("Original warm-up exceeds the range cache"));
+            }
+            state.window = None;
+            state.cancel_outside(first, last);
         }
         for index in first..=last {
-            self.collect_prefetch();
-            if self.cache.get(index).is_some() {
-                continue;
-            }
-            let rx = self
-                .pending
-                .remove(&index)
-                .unwrap_or_else(|| self.fetch(index, false));
-            self.prefetch_until(index, last, false);
-            let bytes = self.wait_until(&rx, deadline)?;
-            self.cache.insert(index, bytes);
+            let window = self.window(index, last, false);
+            self.fetch_block(index, window, false, deadline)?;
         }
-        self.update_health();
-        if (first..=last).any(|index| !self.cache.contains(index)) {
+        let state = self.ranges.lock();
+        if (first..=last).any(|index| !state.cache.contains(index)) {
             return Err(io::Error::other(
                 "Original warm-up was evicted from the range cache",
             ));
@@ -877,101 +919,46 @@ impl RemoteFile {
         Ok(())
     }
 
-    fn fetch(&self, index: u64, urgent: bool) -> Fetch {
-        let offset = index * BLOCK_SIZE as u64;
-        let len = (self.size - offset).min(BLOCK_SIZE as u64) as u32;
-        let (tx, rx) = blocking::sync_channel(1);
-        let connection = self.connection.clone();
-        let stats = Arc::clone(&self.stats);
-        let task = self.runtime.spawn(async move {
-            let mut hold = stats.hold_original.subscribe();
-            let (result, elapsed, concurrent) = loop {
-                let _ = hold.wait_for(|held| !held).await;
-                let started = Instant::now();
-                let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-                let in_flight = InFlight(Arc::clone(&stats));
-                let result = within(RANGE_TIMEOUT, "fetch range", async {
-                    // Send the complete request before allowing cancellation. Dropping the
-                    // response stream tells the host to stop serving this range.
-                    let recv = request_range(&connection, Range { offset, len }, urgent).await?;
-                    tokio::select! {
-                        biased;
-                        _ = hold.wait_for(|held| *held) => Ok(None),
-                        result = receive_range(recv, len, Some(&stats)) => result.map(Some),
-                    }
-                })
-                .await;
-                drop(in_flight);
-                if let Some(result) = result.transpose() {
-                    break (result, started.elapsed(), concurrent);
-                }
-            };
-            match &result {
-                Ok(block) => stats.record(block.len(), elapsed, concurrent),
-                Err(_) => {
-                    stats.errors.fetch_add(1, Ordering::Relaxed);
-                }
+    fn window(&self, index: u64, last: u64, prioritize_front: bool) -> Option<PrefetchWindow> {
+        let last = last.min(index.saturating_add(self.readahead));
+        (index < last).then_some(PrefetchWindow {
+            first: index + 1,
+            last,
+            prioritize_front,
+        })
+    }
+
+    fn fetch_block(
+        &self,
+        index: u64,
+        window: Option<PrefetchWindow>,
+        urgent: bool,
+        deadline: Instant,
+    ) -> io::Result<Bytes> {
+        if self.ranges.cancelled.load(Ordering::Acquire) {
+            return Err(Self::aborted());
+        }
+        let rx = {
+            let mut state = self.ranges.lock();
+            state.window = window;
+            if let Some(block) = state.cache.get(index) {
+                self.ranges.refill(&mut state);
+                return Ok(block);
             }
-            close_on_error(&connection, &result);
-            let result = result.map_err(|error| {
-                let kind = match error {
-                    Error::Protocol(_) => io::ErrorKind::InvalidData,
-                    Error::Timeout(_) => io::ErrorKind::TimedOut,
-                    Error::Transport(_) | Error::Closed => io::ErrorKind::ConnectionAborted,
-                    Error::Io(error) => return error,
-                    _ => io::ErrorKind::Other,
-                };
-                io::Error::new(kind, error)
+            let (reply, rx) = blocking::sync_channel(1);
+            state.demand = Some(RangeDemand {
+                index,
+                urgent,
+                reply,
             });
-            let _ = tx.send(result);
-        });
-        let mut fetches = self.fetches.lock().unwrap_or_else(PoisonError::into_inner);
-        fetches.retain(|fetch| !fetch.is_finished());
-        fetches.push(task.abort_handle());
-        rx
-    }
-
-    fn collect_prefetch(&mut self) {
-        self.pending.retain(|&index, rx| match rx.try_recv() {
-            Ok(Ok(block)) => {
-                self.cache.insert(index, block);
-                false
-            }
-            Ok(Err(_)) | Err(blocking::TryRecvError::Disconnected) => false,
-            Err(blocking::TryRecvError::Empty) => true,
-        });
-    }
-
-    fn movie_urgent(&self) -> bool {
-        let sample = self.stats.playback_buffer.load(Ordering::Relaxed);
-        if sample > 0 {
-            return sample - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+            self.ranges.refill(&mut state);
+            rx
+        };
+        let result = self.wait_until(&rx, deadline);
+        if result.is_err() {
+            self.ranges.lock().demand.take();
         }
-        self.stats
-            .buffered_ahead
-            .load(Ordering::Relaxed)
-            .saturating_mul(8)
-            <= self.movie_bps.saturating_mul(qos::URGENT_BUFFER_SECS)
-    }
-
-    fn prefetch(&mut self, index: u64) {
-        if *self.stats.hold_original.borrow() {
-            return;
-        }
-        let last = (self.size - 1) / BLOCK_SIZE as u64;
-        self.prefetch_until(index, last, self.movie_urgent());
-    }
-
-    fn prefetch_until(&mut self, index: u64, last: u64, urgent: bool) {
-        for next in index + 1..=(index + self.readahead as u64).min(last) {
-            if self.pending.len() >= self.readahead {
-                break;
-            }
-            if !self.pending.contains_key(&next) && !self.cache.contains(next) {
-                self.pending
-                    .insert(next, self.fetch(next, next == index + 1 && urgent));
-            }
-        }
+        result
     }
 
     fn aborted() -> io::Error {
@@ -979,13 +966,9 @@ impl RemoteFile {
     }
 
     /// Wait for a block, polling so cancellation takes effect promptly.
-    fn wait(&self, rx: &Fetch) -> io::Result<Bytes> {
-        self.wait_until(rx, Instant::now() + self.read_timeout)
-    }
-
     fn wait_until(&self, rx: &Fetch, deadline: Instant) -> io::Result<Bytes> {
         loop {
-            if self.cancelled.load(Ordering::Acquire) {
+            if self.ranges.cancelled.load(Ordering::Acquire) {
                 return Err(Self::aborted());
             }
             let poll = CANCEL_POLL.min(deadline.saturating_duration_since(Instant::now()));
@@ -1007,19 +990,178 @@ impl RemoteFile {
             }
         }
     }
+}
 
-    /// Publish how many bytes are cached contiguously after the read position.
-    fn update_health(&self) {
-        let first = self.pos / BLOCK_SIZE as u64;
-        let mut index = first;
-        while index < first + HEALTH_SCAN_BLOCKS && self.cache.contains(index) {
+impl RangeDownloads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RangeState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update_position(&self, position: u64, seek_readahead: Option<u64>) {
+        let mut state = self.lock();
+        state.position = position;
+        if let Some(readahead) = seek_readahead {
+            state.window = None;
+            let first = position / BLOCK_SIZE as u64;
+            state.cancel_outside(first, first.saturating_add(readahead));
+        }
+        self.update_health(&state);
+    }
+
+    fn movie_urgent(&self) -> bool {
+        let sample = self.stats.playback_buffer.load(Ordering::Relaxed);
+        if sample > 0 {
+            return sample - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+        }
+        self.stats
+            .buffered_ahead
+            .load(Ordering::Relaxed)
+            .saturating_mul(8)
+            <= self.movie_bps.saturating_mul(qos::URGENT_BUFFER_SECS)
+    }
+
+    fn start_demand(self: &Arc<Self>, state: &mut RangeState) {
+        if let Some(demand) = &state.demand
+            && state.pending.len() < MAX_RANGE_DOWNLOADS
+        {
+            self.start_fetch(state, demand.index, demand.urgent);
+        }
+    }
+
+    fn refill(self: &Arc<Self>, state: &mut RangeState) {
+        self.start_demand(state);
+        let Some(window) = state.window else {
+            return;
+        };
+        if self.cancelled.load(Ordering::Acquire)
+            || self.connection.close_reason().is_some()
+            || *self.stats.hold_original.borrow()
+        {
+            return;
+        }
+        for next in window.first..=window.last {
+            // Keep one network slot available for an urgent seek or decoder read.
+            if state.pending.len() >= MAX_RANGE_DOWNLOADS - 1 {
+                break;
+            }
+            if !state.cache.contains(next) {
+                let urgent = window.prioritize_front && next == window.first && self.movie_urgent();
+                self.start_fetch(state, next, urgent);
+            }
+        }
+    }
+
+    fn start_fetch(self: &Arc<Self>, state: &mut RangeState, index: u64, urgent: bool) {
+        let Entry::Vacant(entry) = state.pending.entry(index) else {
+            return;
+        };
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        entry.insert(cancel_tx);
+        let offset = index * BLOCK_SIZE as u64;
+        let len = (self.size - offset).min(BLOCK_SIZE as u64) as u32;
+        let owner = Arc::downgrade(self);
+        let connection = self.connection.clone();
+        let stats = Arc::clone(&self.stats);
+        self.runtime.spawn(async move {
+            let range = Range { offset, len };
+            let result = download_block(&connection, range, urgent, &stats, cancel_rx).await;
+            if let Some(owner) = owner.upgrade() {
+                owner.finish_fetch(index, result);
+            }
+        });
+    }
+
+    fn finish_fetch(self: &Arc<Self>, index: u64, result: Option<io::Result<Bytes>>) {
+        let mut state = self.lock();
+        state.pending.remove(&index);
+        let Some(result) = result else {
+            self.refill(&mut state);
+            return;
+        };
+        let downloaded = result.is_ok();
+        if let Ok(block) = &result {
+            state.cache.insert(index, block.clone());
+            self.update_health(&state);
+        }
+        if let Some(demand) = state.demand.take_if(|demand| demand.index == index) {
+            let _ = demand.reply.send(result);
+        }
+        if downloaded {
+            self.refill(&mut state);
+        } else {
+            // A failed speculative read can be tried again on the next decoder read.
+            // Avoid an eager retry loop while the movie is paused or disconnected.
+            self.start_demand(&mut state);
+        }
+    }
+
+    /// Publish how many bytes are cached contiguously after the current read position.
+    fn update_health(&self, state: &RangeState) {
+        let mut index = state.position / BLOCK_SIZE as u64;
+        while state.cache.contains(index) {
             index += 1;
         }
         let end = index.saturating_mul(BLOCK_SIZE as u64).min(self.size);
         self.stats
             .buffered_ahead
-            .store(end.saturating_sub(self.pos), Ordering::Relaxed);
+            .store(end.saturating_sub(state.position), Ordering::Relaxed);
     }
+}
+
+async fn download_block(
+    connection: &Connection,
+    range: Range,
+    urgent: bool,
+    stats: &Arc<RemoteStats>,
+    mut cancel: watch::Receiver<bool>,
+) -> Option<io::Result<Bytes>> {
+    let mut hold = stats.hold_original.subscribe();
+    let (result, elapsed, concurrent) = loop {
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|cancelled| *cancelled) => return None,
+            _ = hold.wait_for(|held| !held) => {},
+        }
+        let started = Instant::now();
+        let concurrent = stats.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+        let in_flight = InFlight(Arc::clone(stats));
+        let result = within(RANGE_TIMEOUT, "fetch range", async {
+            // Finish writing the request before cancellation. Dropping its response stream
+            // then tells the host to stop serving this range without a partial request.
+            let recv = request_range(connection, range, urgent).await?;
+            tokio::select! {
+                biased;
+                _ = cancel.wait_for(|cancelled| *cancelled) => Ok(None),
+                _ = hold.wait_for(|held| *held) => Ok(None),
+                result = receive_range(recv, range.len, Some(stats)) => result.map(Some),
+            }
+        })
+        .await;
+        drop(in_flight);
+        if cancel.has_changed().is_err() || *cancel.borrow() {
+            return None;
+        }
+        if let Some(result) = result.transpose() {
+            break (result, started.elapsed(), concurrent);
+        }
+    };
+    match &result {
+        Ok(block) => stats.record(block.len(), elapsed, concurrent),
+        Err(_) => {
+            stats.errors.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    close_on_error(connection, &result);
+    Some(result.map_err(|error| {
+        let kind = match error {
+            Error::Protocol(_) => io::ErrorKind::InvalidData,
+            Error::Timeout(_) => io::ErrorKind::TimedOut,
+            Error::Transport(_) | Error::Closed => io::ErrorKind::ConnectionAborted,
+            Error::Io(error) => return error,
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, error)
+    }))
 }
 
 /// Read exactly `data.len()` bytes, counting them in `stats` as they arrive. A transfer that
@@ -1102,40 +1244,31 @@ async fn receive_range(
 
 impl Read for RemoteFile {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        if self.cancelled.load(Ordering::Acquire) {
+        if self.ranges.cancelled.load(Ordering::Acquire) {
             return Err(Self::aborted());
         }
-        if output.is_empty() || self.pos >= self.size {
+        if output.is_empty() || self.pos >= self.len() {
             return Ok(0);
         }
-        self.collect_prefetch();
         let index = self.pos / BLOCK_SIZE as u64;
-        let cached = self.cache.get(index);
-        let block = match cached {
-            Some(block) => block,
-            None => {
-                let urgent = self.movie_urgent();
-                let rx = self
-                    .pending
-                    .remove(&index)
-                    .unwrap_or_else(|| self.fetch(index, urgent));
-                if self.sequential {
-                    self.prefetch(index);
-                }
-                let block = self.wait(&rx)?;
-                self.cache.insert(index, block.clone());
-                block
-            }
+        let last = (self.len() - 1) / BLOCK_SIZE as u64;
+        let window = if self.sequential {
+            self.window(index, last, true)
+        } else {
+            None
         };
-        if self.sequential {
-            self.prefetch(index);
-        }
+        let block = self.fetch_block(
+            index,
+            window,
+            !self.sequential || self.ranges.movie_urgent(),
+            Instant::now() + self.read_timeout,
+        )?;
         let start = (self.pos % BLOCK_SIZE as u64) as usize;
         let count = output.len().min(block.len() - start);
         output[..count].copy_from_slice(&block[start..start + count]);
         self.pos += count as u64;
         self.sequential = true;
-        self.update_health();
+        self.ranges.update_position(self.pos, None);
         Ok(count)
     }
 }
@@ -1145,7 +1278,7 @@ impl Seek for RemoteFile {
         let pos = match from {
             SeekFrom::Start(pos) => Some(pos),
             SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
-            SeekFrom::End(delta) => self.size.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.len().checked_add_signed(delta),
         }
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "seek position out of bounds")
@@ -1153,7 +1286,7 @@ impl Seek for RemoteFile {
         if pos != self.pos {
             self.sequential = false;
             self.pos = pos;
-            self.update_health();
+            self.ranges.update_position(self.pos, Some(self.readahead));
         }
         Ok(pos)
     }

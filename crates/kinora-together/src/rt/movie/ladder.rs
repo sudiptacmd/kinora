@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use kinora_core::Micros;
 use kinora_core::rt::Tier;
 
-use super::link::{HOST_PACED_BUFFER, LinkEstimator, ORIGINAL_PACED_BUFFER};
+use super::link::{HOST_PACED_BUFFER, LinkEstimator};
 use crate::guest::ConnectionQuality;
 
 /// After a source is opened or the playhead jumps, caches are empty and the link idle: the
@@ -89,34 +89,30 @@ impl Ladder {
         }
         let source_bps =
             (duration_us > 0 && size > 0).then(|| size as f64 * 8.0 / (duration_us as f64 / 1e6));
+        let cached = source_bps
+            .map(|bps| Duration::from_secs_f64(quality.buffered_ahead_bytes as f64 * 8.0 / bps));
         let buffer = match live_received_until_us {
             Some(until) => Some(Duration::from_micros((until - playhead_us).max(0) as u64)),
-            None => source_bps
-                // The range reader keeps only a short read-ahead, so its buffer says little
-                // while the link is much faster than the movie.
-                .filter(|bps| quality.download_bps as f64 <= bps * 3.0)
-                .map(|bps| {
-                    Duration::from_secs_f64(quality.buffered_ahead_bytes as f64 * 8.0 / bps)
-                }),
+            // On a fast link a brief gap in the Original cache says little about playback risk.
+            None => cached
+                .filter(|_| source_bps.is_some_and(|bps| quality.download_bps as f64 <= bps * 3.0)),
         };
         self.link
             .observe(now, quality.received_bytes, quality.active_bps);
-        let paced_above = if current == Tier::Original {
-            ORIGINAL_PACED_BUFFER
-        } else {
-            HOST_PACED_BUFFER
-        };
         // A backlog of range reads for the original, and what arrives is clearly under what
         // playback needs: the link is the limit. (A backlog on a machine that is merely busy
         // still delivers at playback speed and is left alone.)
-        let demand_unmet = current == Tier::Original
-            && quality.reads_in_flight >= 3
-            && source_bps
-                .zip(self.link.arrival_bps())
-                .is_some_and(|(need, arrival)| (arrival as f64) < need * 0.7);
-        let goodput_bps =
+        let goodput_bps = if current == Tier::Original {
+            let demand_unmet = quality.reads_in_flight >= 3
+                && source_bps
+                    .zip(self.link.arrival_bps())
+                    .is_some_and(|(need, arrival)| (arrival as f64) < need * 0.7);
             self.link
-                .goodput(now, quality.download_bps, buffer, paced_above, demand_unmet);
+                .original_goodput(now, quality.download_bps, cached, demand_unmet)
+        } else {
+            self.link
+                .goodput(now, quality.download_bps, buffer, HOST_PACED_BUFFER, false)
+        };
         Reading {
             buffer,
             goodput_bps,

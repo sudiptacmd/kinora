@@ -31,7 +31,7 @@ pub(crate) const PROBE_BYTES: u64 = 64 * 1024;
 pub(crate) const MOVIE_CHUNK_TAG: u8 = 3;
 /// A fragment's sequence number rides in the stream token above this bit.
 pub(crate) const SEQ_SHIFT: u32 = 48;
-const PREFETCH_US: Micros = 8_000_000;
+const MAX_REQUEST_LEAD_US: Micros = 8_000_000;
 const MAX_MOVIE_INIT: usize = 128 * 1024;
 const MAX_TIME: Micros = 366 * 24 * 60 * 60 * 1_000_000;
 

@@ -6,6 +6,10 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Watch Together preloads more upcoming video in both Original and transcoded quality, so viewers can keep
+  watching through brief connection dips while buffered video lasts.
+
 ## [0.2.0-beta] - 2026-12-03
 
 Watch Together v2: talk and see each other while you watch.

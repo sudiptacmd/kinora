@@ -16,15 +16,17 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore, broadcast, watch};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
-    MAX_MOVIE_INIT, MAX_TIME, MOVIE_CHUNK_TAG, MovieCatalog, MovieEnd, MovieRequest, MovieStart,
-    MovieSubtitle, PREFETCH_US, abr,
+    MAX_MOVIE_INIT, MAX_REQUEST_LEAD_US, MAX_TIME, MOVIE_CHUNK_TAG, MovieCatalog, MovieEnd,
+    MovieRequest, MovieStart, MovieSubtitle, abr,
 };
 use crate::protocol::{Dialect, Message, ProtocolError, Sync};
 use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, within, write_control};
 use crate::{Error, Result, local_time_us};
 
-const KEEP_FRAGMENTS: usize = 6;
+/// Retain the playhead's fragment, four behind it and one being encoded ahead of the
+/// prefetch window. A faster peer can fill the window while a slower peer still needs earlier data.
+const KEEP_AROUND_PREFETCH: usize = 6;
 const MAX_STREAMS: usize = 2;
 
 type Viewers = HashMap<ParticipantId, Tier>;
@@ -356,15 +358,16 @@ impl HostMovie {
             .map_or(origin, |sync| position(Some(sync)))
             .clamp(origin, MAX_TIME);
         let earliest = at.saturating_sub(MOVIE_GOP_US).max(origin);
-        let latest = at.saturating_add(PREFETCH_US).min(MAX_TIME);
+        let latest = at.saturating_add(MAX_REQUEST_LEAD_US).min(MAX_TIME);
         let requested_start = request.start_us.clamp(earliest, latest);
         let index = (requested_start - origin) / MOVIE_GOP_US;
+        let bps = catalog.bitrate(tier).unwrap_or(1_000_000);
         let tracks = state.tracks;
         let backend = state.backend.clone().ok_or(MovieEnd::Unavailable)?;
         let slots = state.slots.clone().ok_or(MovieEnd::Unavailable)?;
         let (session, count) = state.tiers.entry(tier).or_insert_with(|| {
             let start_us = origin + index * MOVIE_GOP_US;
-            let session = Session::new(index);
+            let session = Session::new(index, qos::prefetch_fragments(bps) + KEEP_AROUND_PREFETCH);
             session.start(
                 self.clone(),
                 request.epoch,
@@ -387,6 +390,7 @@ impl HostMovie {
             id,
             session,
             index,
+            bps,
             start: MovieStart {
                 epoch: request.epoch,
                 tier,
@@ -422,6 +426,7 @@ struct Lease {
     start: MovieStart,
     session: Arc<Session>,
     index: i64,
+    bps: u64,
 }
 
 impl Drop for Lease {
@@ -458,13 +463,14 @@ struct Encoded {
 
 struct Session {
     encoded: Mutex<Encoded>,
+    keep_fragments: usize,
     demand: Condvar,
     update: watch::Sender<()>,
     stop: AtomicBool,
 }
 
 impl Session {
-    fn new(first: i64) -> Arc<Self> {
+    fn new(first: i64, keep_fragments: usize) -> Arc<Self> {
         Arc::new(Self {
             encoded: Mutex::new(Encoded {
                 init: Bytes::new(),
@@ -473,6 +479,7 @@ impl Session {
                 wanted: first,
                 end: None,
             }),
+            keep_fragments,
             demand: Condvar::new(),
             update: watch::channel(()).0,
             stop: AtomicBool::new(false),
@@ -567,13 +574,13 @@ impl Session {
             MovieChunk::Init(init) => state.init = init,
             MovieChunk::Fragment(fragment) => {
                 let index = state.first + state.fragments.len() as i64;
-                if state.fragments.len() == KEEP_FRAGMENTS {
+                if state.fragments.len() == self.keep_fragments {
                     state.fragments.pop_front();
                     state.first += 1;
                 }
                 state.fragments.push_back(fragment);
                 self.update.send_replace(());
-                // Pause this encoder once it has delivered all the requested fragments.
+                // Pause the encoder once it has filled the requested lookahead.
                 while state.wanted <= index && !self.stop.load(Ordering::Relaxed) {
                     state = self
                         .demand
@@ -596,6 +603,11 @@ impl Session {
                 let mut state = self.encoded();
                 let offset =
                     usize::try_from(index - state.first).map_err(|_| MovieEnd::Restarted)?;
+                if state.end.is_none() && state.wanted <= index {
+                    // Encode the following fragment while this one crosses the network.
+                    state.wanted = index + 1;
+                    self.demand.notify_all();
+                }
                 if let Some(data) = state.fragments.get(offset) {
                     let init = if first {
                         state.init.clone()
@@ -607,8 +619,6 @@ impl Session {
                 if let Some(end) = state.end {
                     return Err(end);
                 }
-                state.wanted = state.wanted.max(index);
-                self.demand.notify_all();
             }
             changed.changed().await.map_err(|_| MovieEnd::Restarted)?;
         }
@@ -704,14 +714,7 @@ pub(crate) async fn serve_movie(
         }
     };
     tokio::pin!(invalid);
-    let bps = peer
-        .host
-        .0
-        .catalog
-        .borrow()
-        .as_ref()
-        .and_then(|c| c.bitrate(lease.start.tier))
-        .unwrap_or(1_000_000);
+    let bps = lease.bps;
     let _budget = peer.room.reserve_movie(peer.id, Some(bps));
     write_control(Dialect::V2, &mut send, &Message::MovieStart(lease.start)).await?;
     let mut index = lease.index;
@@ -896,6 +899,14 @@ mod tests {
     use super::*;
     use crate::{GuestOptions, GuestSession, HostSession, NetworkMode};
 
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     struct FakeEncoder {
         capabilities: MovieCapabilities,
         started: Mutex<Vec<MovieEncode>>,
@@ -1075,18 +1086,91 @@ mod tests {
         assert!(host.original_allowed(Tier::P360));
     }
 
+    #[tokio::test]
+    async fn tier_prefetch_fills_while_decoder_is_idle_and_keeps_the_playhead_cached() {
+        let path =
+            std::env::temp_dir().join(format!("kinora-movie-prefetch-{}", std::process::id()));
+        let _fixture = Fixture(path.clone());
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(80_000_000).unwrap();
+        let host = HostSession::bind(&path, 40_000_000, NetworkMode::Loopback, |_| async { true })
+            .await
+            .unwrap();
+        let host_movie = host.movie();
+        let encoder = FakeEncoder::new();
+        host_movie.install(encoder.clone()).unwrap();
+        host_movie.0.test_rate.store(40_000_000, Ordering::Relaxed);
+        let ticket = host.ticket().unwrap();
+        let connect = || async {
+            GuestSession::connect(
+                &ticket,
+                GuestOptions {
+                    network: NetworkMode::Loopback,
+                    ..GuestOptions::default()
+                },
+            )
+            .await
+            .unwrap()
+        };
+        let start = |guest: GuestSession| async move {
+            let movie = guest.movie().unwrap();
+            movie.subscribe().wait_for(Option::is_some).await.unwrap();
+            let request = movie.update_with_goodput(0, None, 2_000_000).unwrap();
+            assert_eq!(request.tier, Tier::P480);
+            let pending = movie.prepare(request, true).await.unwrap();
+            assert!(movie.commit(&pending).unwrap());
+            (guest, pending)
+        };
+        let (guest, mut pending) = start(connect().await).await;
+        let progress = pending.reader.as_ref().unwrap().progress();
+        // No decoder reads and the playhead stays at zero. Fetch the opening GOP and the
+        // full low-tier window so a temporary loss of the link leaves upcoming scenes ready.
+        let buffered = 20_000_000;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while progress.received_until_us() < buffered {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("prefetched fragments without waiting for decoder reads");
+        assert_eq!(progress.received_until_us(), buffered);
+
+        // A fast viewer filling its cache must not cause a new viewer in the same tier to
+        // start on a later scene when both belong at the paused host's playhead.
+        let (_later_guest, later) = start(connect().await).await;
+        assert_eq!(later.start.start_us, 0);
+        assert_eq!(encoder.started.lock().unwrap().len(), 1);
+
+        guest.connection().close(0u8.into(), b"test network drop");
+        guest.disconnected().await;
+        let mut reader = pending.reader.take().unwrap();
+        let canceller = reader.canceller();
+        let bytes = encoder.bytes(Tier::P480);
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                let mut init = [0; 4];
+                reader.read_exact(&mut init).unwrap();
+                assert_eq!(&init, b"init");
+                let mut fragment = vec![0; bytes];
+                for _ in 0..(buffered / MOVIE_GOP_US) {
+                    reader.read_exact(&mut fragment).unwrap();
+                    assert!(fragment.iter().all(|&byte| byte == Tier::P480 as u8));
+                }
+            }),
+        )
+        .await;
+        canceller.cancel();
+        read.expect("the buffered fragments remain readable after transport loss")
+            .unwrap();
+    }
+
     /// Production QUIC, switching and paced fragment delivery, with deterministic fragment
     /// sizes and a wall-clock playout model. The media crate tests real fMP4 decode separately.
     #[tokio::test]
     async fn movie_loopback_switches_on_one_megabit_link() {
         let path =
             std::env::temp_dir().join(format!("kinora-movie-loopback-{}", std::process::id()));
-        struct Fixture(PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
         let _fixture = Fixture(path.clone());
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(80_000_000).unwrap();

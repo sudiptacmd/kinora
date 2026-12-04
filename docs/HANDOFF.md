@@ -1,7 +1,7 @@
 # Kinora — Handoff / Project State
 
 > Living document. **Update it at the end of every working session** (what changed, what's next).
-> Last updated: 2026-12-03 (v0.1.0-beta).
+> Last updated: 2026-12-05 (v0.2.1 development).
 
 ## 1. What this is
 Kinora: open-source (MPL-2.0) media player + photo viewer in Rust. Fast, light, secure, cross-platform,
@@ -138,6 +138,8 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
 5. Older gaps: 24 MP JPEG 80 ms target; photo switch blank frame; macOS HTTP stall test ignored.
 
 ## 7. Session log
+- 2026-12-05 — v0.2.1 Watch Together preloads more of the upcoming movie in Original and transcoded
+  quality. Viewers can use the in-memory buffer during a brief connection dip.
 - 2026-12-03/04 — v0.2 Watch Together v2 built in waves (W0 contract, W1 protocol Codex, W2 voice, W3 video, W3b
   sandbox decode, W4 UI, W5 quality ladder Codex + HW-fallback fix, W6–W6f integration/slow-link/bandwidth budget,
   partly Codex); VAAPI-without-libva crash fixed; flaky macOS timing tests fixed; Y4M fake camera for demos; v0.2

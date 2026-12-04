@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use kinora_core::rt::consts::VIDEO_DELTA_DEADLINE_MS;
+use kinora_core::rt::movie::MOVIE_GOP_US;
 use kinora_core::rt::{CamLimit, CamTier, LinkStats, PriorityClass};
 
 pub(crate) const RANGE_CHUNK_BYTES: usize = 4 * 1024;
@@ -32,14 +33,16 @@ pub(crate) const SLOW_LINK_TIER_BPS: u64 = 1_200_000;
 /// Rate at which the first fragment of a tier is sent: the guest is waiting on it.
 pub(crate) const OPENING_FRAGMENT_BPS: u64 = 40_000_000;
 
+/// How many upcoming fragments can be buffered per viewer. Small tiers cost little to cache,
+/// and viewers who use them benefit most from the extra time to ride out a dip.
+pub(crate) fn prefetch_fragments(tier_bps: u64) -> usize {
+    if tier_bps <= SLOW_LINK_TIER_BPS { 9 } else { 6 }
+}
+
 /// How far ahead of the host's playhead a tier stream is sent, in movie microseconds. Tiers
 /// that small links play get a deeper buffer: it is cheap in bytes and is what rides out a dip.
 pub(crate) fn prefetch_us(tier_bps: u64) -> kinora_core::Micros {
-    if tier_bps <= SLOW_LINK_TIER_BPS {
-        14_000_000
-    } else {
-        8_000_000
-    }
+    prefetch_fragments(tier_bps) as kinora_core::Micros * MOVIE_GOP_US
 }
 
 pub(crate) fn range_priority(urgent: bool) -> PriorityClass {

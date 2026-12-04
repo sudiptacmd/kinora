@@ -183,6 +183,64 @@ async fn streams_and_seeks_over_direct_iroh() {
 }
 
 #[tokio::test]
+async fn original_prefetch_keeps_filling_while_the_decoder_waits() {
+    const CUSHION_BLOCKS: usize = 12;
+    let data: Vec<u8> = (0..24 * BLOCK)
+        .map(|index| ((index / BLOCK * 37 + index % 251) % 251) as u8)
+        .collect();
+    let file = TestFile::new(&data);
+    let host = HostSession::bind(&file.0, 18_000_000, NetworkMode::Loopback, |_| async {
+        true
+    })
+    .await
+    .unwrap();
+    let mut guest = GuestSession::connect(
+        &host.ticket().unwrap(),
+        GuestOptions {
+            network: NetworkMode::Loopback,
+            read_timeout: Duration::from_secs(3),
+            ..GuestOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut remote = guest.take_remote_file().unwrap();
+    let (mut remote, first) = tokio::task::spawn_blocking(move || {
+        let mut first = vec![0; BLOCK];
+        remote.read_exact(&mut first).unwrap();
+        (remote, first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(first, data[..BLOCK]);
+
+    // The decoder stops reading. Background downloads must fill more than one batch
+    // of range requests and publish a contiguous cushion at the current cursor.
+    timeout(TEST_TIMEOUT, async {
+        loop {
+            let quality = guest.quality();
+            assert!(quality.reads_in_flight <= 8);
+            if quality.buffered_ahead_bytes >= (CUSHION_BLOCKS * BLOCK) as u64 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Original did not finish prefetching while the decoder was idle");
+
+    guest.connection().close(0u8.into(), b"test outage");
+    let buffered = tokio::task::spawn_blocking(move || {
+        let mut buffered = vec![0; CUSHION_BLOCKS * BLOCK];
+        remote.read_exact(&mut buffered).unwrap();
+        buffered
+    })
+    .await
+    .unwrap();
+    assert_eq!(buffered, data[BLOCK..(CUSHION_BLOCKS + 1) * BLOCK]);
+}
+
+#[tokio::test]
 async fn approval_is_required_and_matching_identity_enables_sync_only() {
     let file = TestFile::new(b"example media");
     let identity = fingerprint(&file.0).unwrap();

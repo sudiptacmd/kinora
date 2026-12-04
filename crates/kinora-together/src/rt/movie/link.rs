@@ -8,6 +8,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::rt::qos;
+
 /// Arrival rate is taken over this much recent history.
 const WINDOW: Duration = Duration::from_millis(1_800);
 const SHORT_WINDOW: Duration = Duration::from_millis(900);
@@ -16,9 +18,8 @@ const MIN_SPAN: Duration = Duration::from_millis(700);
 /// With at least this much of a transcoded tier buffered the host is pacing its own sends (it
 /// holds fragments back until they are due), so the arrival rate says nothing about the link.
 pub const HOST_PACED_BUFFER: Duration = Duration::from_secs(5);
-/// The original file's "buffer" is only its read-ahead cache, which jitters between nearly empty and
-/// full as blocks complete: it says nothing about the link, so it never counts as starving. What
-/// does is demand the link is not answering (`demand_unmet`).
+/// Original byte ranges can arrive in bursts. The arrival rate only limits the estimate if
+/// outstanding range requests go unanswered while the player needs data (`demand_unmet`).
 pub const ORIGINAL_PACED_BUFFER: Duration = Duration::ZERO;
 
 /// Sliding-window arrival rate and the goodput the ladder should plan with.
@@ -109,6 +110,30 @@ impl LinkEstimator {
         }
     }
 
+    pub(super) fn original_goodput(
+        &self,
+        now: Instant,
+        measured_bps: u64,
+        cached: Option<Duration>,
+        demand_unmet: bool,
+    ) -> u64 {
+        // When a healthy cache refills a few ranges at a time, a partial range can understate
+        // capacity. Keep the completed-transfer estimate until a backlog goes unanswered.
+        if measured_bps > 0
+            && !demand_unmet
+            && cached.is_some_and(|time| time >= Duration::from_secs(qos::URGENT_BUFFER_SECS))
+        {
+            return measured_bps;
+        }
+        self.goodput(
+            now,
+            measured_bps,
+            cached,
+            ORIGINAL_PACED_BUFFER,
+            demand_unmet,
+        )
+    }
+
     /// Forget the history (a new stream or room).
     pub fn reset(&mut self) {
         self.samples.clear();
@@ -184,6 +209,24 @@ mod tests {
         assert_eq!(goodput(None, false), 9_000_000);
         // Requests the link is not answering: believe what arrives.
         assert!(goodput(None, true) < 5_000_000);
+    }
+
+    #[test]
+    fn a_buffered_original_ignores_partial_refills_but_detects_an_unanswered_backlog() {
+        let start = Instant::now();
+        let now = start + Duration::from_millis(800);
+        let mut link = LinkEstimator::default();
+        link.observe(start, 0, 3_600_000);
+        link.observe(now, 90_000, 0);
+        let full = Some(Duration::from_secs(12));
+        let low = Some(Duration::from_secs(2));
+
+        assert_eq!(
+            link.original_goodput(now, 5_000_000, full, false),
+            5_000_000
+        );
+        assert_eq!(link.original_goodput(now, 5_000_000, full, true), 900_000);
+        assert_eq!(link.original_goodput(now, 5_000_000, low, false), 3_600_000);
     }
 
     #[test]
