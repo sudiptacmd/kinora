@@ -226,10 +226,15 @@ fn device_listing_and_selection() {
     p.a.start_capture().unwrap();
     p.a.set_mic_state(MicState::Live);
     sleep(Duration::from_millis(400));
+    assert!(p.out_a.render_tap_enabled(), "echo reference while live");
     p.a.select_device(DeviceKind::Input, None).unwrap();
     let sent = p.a.stats().packets_sent;
     sleep(Duration::from_millis(600));
     assert!(p.a.stats().packets_sent > sent + 10);
+    assert!(
+        p.out_a.render_tap_enabled(),
+        "echo reference after changing microphones"
+    );
     let _ = &p.b;
 }
 

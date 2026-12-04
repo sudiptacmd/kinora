@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use kinora_audio::{DspControls, engine_pair_voice};
+use kinora_audio::{DspControls, EngineHandle, engine_pair_voice};
 use kinora_core::rt::{
     AudioPacket, DeviceInfo, DeviceKind, EncodedVideoFrame, KeyframeRequest, LinkStats,
     MediaTransport, RtError, RtResult, Subscription,
@@ -25,6 +25,7 @@ pub struct SimOutput {
     channels: u16,
     played: Arc<Mutex<Vec<f32>>>,
     opens: Arc<AtomicU64>,
+    handle: Arc<Mutex<Option<EngineHandle>>>,
 }
 
 impl SimOutput {
@@ -34,6 +35,7 @@ impl SimOutput {
             channels,
             played: Arc::default(),
             opens: Arc::default(),
+            handle: Arc::default(),
         }
     }
 
@@ -44,6 +46,14 @@ impl SimOutput {
 
     pub fn opens(&self) -> u64 {
         self.opens.load(Ordering::Relaxed)
+    }
+
+    pub fn render_tap_enabled(&self) -> bool {
+        self.handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(EngineHandle::render_tap_enabled)
     }
 }
 
@@ -82,7 +92,8 @@ impl OutputBackend for SimOutput {
             DspControls::new(),
         )
         .map_err(|e| RtError::Other(e.to_string()))?;
-        let handle = kinora_audio::EngineHandle::new_for_tests(shared);
+        let handle = EngineHandle::new_for_tests(shared);
+        *self.handle.lock().unwrap() = Some(handle.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, played, rate, ch) = (
             Arc::clone(&stop),

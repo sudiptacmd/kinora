@@ -335,6 +335,8 @@ impl Capture {
                 self.start_host_us = (self.sh.host_clock)();
                 self.pipeline.reset();
                 self.speaking.reset();
+                // Reopening an input can leave the mic Live while close_source stopped the tap.
+                self.sync_tap(self.sh.state() == MicState::Live);
                 let _ = self.sh.open_tx.try_send(Ok(()));
             }
             Err(e) => self.fail_open(e),

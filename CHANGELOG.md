@@ -9,6 +9,7 @@ All notable changes to Kinora are documented here. The format follows
 ### Fixed
 - Linux shows the Kinora icon in GNOME Dash to Dock by matching the window to its desktop entry.
 - Windows cameras can use a supported capture mode when their preferred format is unavailable.
+- Watch Together keeps microphone echo cancellation active when switching input devices while live.
 
 ## [0.2.1] - 2026-12-05
 

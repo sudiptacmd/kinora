@@ -730,6 +730,10 @@ impl EngineHandle {
     pub fn set_render_tap(&self, enabled: bool) {
         self.shared.tap_enabled.store(enabled, Ordering::Release);
     }
+    /// Whether the output callback is filling the echo-cancellation reference tap.
+    pub fn render_tap_enabled(&self) -> bool {
+        self.shared.tap_enabled.load(Ordering::Acquire)
+    }
     /// Callbacks where the aux voice ring ran dry after voice had started playing.
     pub fn aux_underruns(&self) -> u64 {
         self.shared.aux_underruns.load(Ordering::Relaxed)
