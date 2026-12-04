@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-05
+
 ### Fixed
 - Linux shows the Kinora icon in GNOME Dash to Dock by matching the window to its desktop entry.
 - Windows cameras can use a supported capture mode when their preferred format is unavailable.
@@ -99,7 +101,8 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/sudiptacmd/kinora/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/sudiptacmd/kinora/compare/v0.2.0-beta...v0.2.1
 [0.2.0-beta]: https://github.com/sudiptacmd/kinora/compare/v0.1.0-beta...v0.2.0-beta
 [0.1.0-beta]: https://github.com/sudiptacmd/kinora/releases/tag/v0.1.0-beta
