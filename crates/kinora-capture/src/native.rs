@@ -8,17 +8,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Sender, bounded};
-use nokhwa::Camera;
-use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{
     ApiBackend, CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
     Resolution,
 };
+use nokhwa::{Camera, NokhwaError};
 
 use crate::frame::{RawFormat, RawFrame};
 use crate::source::{
     CameraDevice, CameraError, CameraSource, CameraStream, CaptureEvent, OpenRequest,
 };
+
+const CAPTURE_FORMATS: &[FrameFormat] = &[
+    FrameFormat::MJPEG,
+    FrameFormat::YUYV,
+    FrameFormat::NV12,
+    FrameFormat::RAWRGB,
+    FrameFormat::RAWBGR,
+    FrameFormat::GRAY,
+];
 
 /// Real camera backend. Cheap to construct; touches no hardware until `devices`/`open`.
 #[derive(Debug, Default)]
@@ -135,6 +143,30 @@ impl CameraSource for NokhwaCamera {
     }
 }
 
+fn preferred_format(request: OpenRequest) -> RequestedFormat<'static> {
+    let mode = CameraFormat::new(
+        Resolution::new(request.width, request.height),
+        FrameFormat::MJPEG,
+        request.fps,
+    );
+    RequestedFormat::with_formats(RequestedFormatType::Closest(mode), CAPTURE_FORMATS)
+}
+
+fn fallback_format(error: &NokhwaError) -> Option<RequestedFormat<'static>> {
+    // Nokhwa's Closest request requires the requested pixel format and can fail when the
+    // requested resolution is absent. Let Media Foundation pick an advertised mode we decode.
+    match error {
+        NokhwaError::InitializeError {
+            backend: ApiBackend::MediaFoundation,
+            error,
+        } if error == "Failed to fulfill requested format" => Some(RequestedFormat::with_formats(
+            RequestedFormatType::None,
+            CAPTURE_FORMATS,
+        )),
+        _ => None,
+    }
+}
+
 fn capture_thread(
     index: CameraIndex,
     request: OpenRequest,
@@ -142,22 +174,14 @@ fn capture_thread(
     ready: Sender<Result<OpenRequest, CameraError>>,
     stop: Arc<AtomicBool>,
 ) {
-    let wanted = CameraFormat::new(
-        Resolution::new(request.width, request.height),
-        FrameFormat::MJPEG,
-        request.fps,
-    );
-    let formats = [
-        FrameFormat::MJPEG,
-        FrameFormat::YUYV,
-        FrameFormat::NV12,
-        FrameFormat::RAWRGB,
-        FrameFormat::RAWBGR,
-        FrameFormat::GRAY,
-    ];
-    let requested = RequestedFormat::with_formats(RequestedFormatType::Closest(wanted), &formats);
-    let _ = RgbFormat; // formats are listed explicitly; no nokhwa-side decoding
-    let mut cam = match Camera::new(index, requested) {
+    let camera = Camera::new(index.clone(), preferred_format(request)).or_else(|error| {
+        let Some(format) = fallback_format(&error) else {
+            return Err(error);
+        };
+        tracing::debug!(%error, "retrying camera with an advertised capture mode");
+        Camera::new(index, format)
+    });
+    let mut cam = match camera {
         Ok(c) => c,
         Err(e) => {
             let _ = ready.send(Err(classify(&e.to_string())));
@@ -211,4 +235,41 @@ fn capture_thread(
         }
     }
     let _ = cam.stop_stream();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_falls_back_to_the_cameras_supported_format() {
+        let error = NokhwaError::InitializeError {
+            backend: ApiBackend::MediaFoundation,
+            error: "Failed to fulfill requested format".into(),
+        };
+        for mode in [
+            CameraFormat::new_from(1280, 720, FrameFormat::NV12, 30),
+            CameraFormat::new_from(640, 480, FrameFormat::MJPEG, 30),
+        ] {
+            assert!(
+                preferred_format(OpenRequest::default())
+                    .fulfill(&[mode])
+                    .is_none()
+            );
+            assert_eq!(
+                fallback_format(&error).unwrap().fulfill(&[mode]),
+                Some(mode)
+            );
+        }
+    }
+
+    #[test]
+    fn windows_permission_errors_do_not_retry_capture() {
+        let error = NokhwaError::InitializeError {
+            backend: ApiBackend::MediaFoundation,
+            error: "0x80070005: Access is denied".into(),
+        };
+        assert!(fallback_format(&error).is_none());
+        assert_eq!(classify(&error.to_string()), CameraError::PermissionDenied);
+    }
 }
