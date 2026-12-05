@@ -25,6 +25,9 @@ tell us so we can update the bundled libraries.
 
 ## Hardening notes
 
-- Demuxing and decoding run in a separate sandboxed process (`kinora --decoderd`). `KINORA_NO_SANDBOX=1`
-  disables it and should only be used for debugging.
+- Network playback and incoming Watch Together streams use separate decoder workers
+  (`kinora --decoderd` and `kinora --decoderd-rt`). Local playback decodes in-process to support
+  hardware acceleration. Set `KINORA_SANDBOX_LOCAL=1` to use the isolated software decoder for
+  local files. `KINORA_NO_SANDBOX=1` is a debugging option for standalone network playback,
+  previews and incoming cameras.
 - Dependencies are checked in CI with `cargo deny` (RustSec advisories, licenses, sources).

@@ -88,7 +88,7 @@
           "name": "Does the default player use the GPU?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Kinora uses the GPU to render video. The sandboxed worker uses software decoding, with hardware decoding available through the in-process debugging mode."
+            "text": "Kinora uses the GPU to render video and uses hardware decoding for local video when supported. The sandboxed worker uses software decoding."
           }
         }
       ]
@@ -154,11 +154,11 @@
 </section>
 <section id="tradeoffs">
   <h2>Why there’s a separate decoder</h2>
-  <p>Kinora opens media in a sandboxed worker. It keeps an idle decoder ready to start the next file, which uses extra memory on Home. See <a href="../security/#sandbox">how decoder isolation works</a>.</p>
+  <p>These older measurements include a sandboxed decoder and its idle spare. Kinora 0.2.3 uses hardware decoding for local playback when available and starts the spare only when the local sandbox is enabled. See <a href="../security/#sandbox">how decoder isolation works</a>.</p>
 </section>
 <section id="questions"><h2>Common questions</h2><div class="question-list">
 <div class="question" id="perf-storage"><h3>How much space does Kinora take?</h3><p>The stripped app binary measured 22.91 MiB on the Linux reference build. The total installation size varies with bundled libraries and platform.</p></div>
-<div class="question" id="perf-hardware"><h3>Does the default player use the GPU?</h3><p>Kinora uses the GPU to render video. The sandboxed worker uses software decoding, with hardware decoding available through the in-process debugging mode.</p></div>
+<div class="question" id="perf-hardware"><h3>Does the default player use the GPU?</h3><p>Kinora uses the GPU to render video and uses hardware decoding for local video when supported. The sandboxed worker uses software decoding.</p></div>
 </div></section>
 </div>
 </div>

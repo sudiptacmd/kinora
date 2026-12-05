@@ -57,7 +57,27 @@ pub struct Plane {
     pub stride: u32,
 }
 
-/// A decoded video frame in system memory. (Zero-copy GPU frames come later.)
+/// One separately importable, read-only DMA-BUF video plane.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+pub struct DmaBufPlane<'a> {
+    pub fd: std::os::fd::BorrowedFd<'a>,
+    pub offset: u32,
+    pub stride: u32,
+    pub modifier: u64,
+    pub fourcc: u32,
+}
+
+/// An exported decoder surface. Keep a reference until all GPU reads have finished.
+#[cfg(target_os = "linux")]
+pub trait DmaBufFrame: std::fmt::Debug + Send + Sync {
+    fn drm_planes(&self) -> Option<[DmaBufPlane<'_>; 2]>;
+    fn cpu_planes(&self) -> &[Plane];
+    /// Ask the decoder to transfer future frames to system memory before sending them.
+    fn disable_import(&self);
+}
+
+/// A decoded video frame. GPU surfaces can be transferred to system memory on demand.
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
     pub pts: Micros,
@@ -67,6 +87,19 @@ pub struct VideoFrame {
     pub color_space: ColorSpace,
     pub color_range: ColorRange,
     pub planes: Vec<Plane>,
+    #[cfg(target_os = "linux")]
+    pub dmabuf: Option<Arc<dyn DmaBufFrame>>,
+}
+
+impl VideoFrame {
+    /// Get the CPU plane data, downloading a GPU surface on first access if necessary.
+    pub fn cpu_planes(&self) -> &[Plane] {
+        #[cfg(target_os = "linux")]
+        if let Some(frame) = &self.dmabuf {
+            return frame.cpu_planes();
+        }
+        &self.planes
+    }
 }
 
 /// Interleaved f32 PCM, already resampled to the output device format.

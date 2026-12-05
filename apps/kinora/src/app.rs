@@ -337,7 +337,8 @@ impl App {
         let now = Instant::now();
         let keymap = Keymap::from_overrides(&cfg.keybinds);
         let (wake_tx, wake_rx) = async_channel::bounded(1);
-        let mut engine = Box::new(RealEngine::new(wake_tx.clone()));
+        let (redraw_tx, redraw_rx) = async_channel::bounded(1);
+        let mut engine = Box::new(RealEngine::new(wake_tx.clone(), redraw_tx));
         engine.command(Command::SetVolume(cfg.volume));
         engine.command(Command::SetMuted(cfg.muted));
         let ap = appearance::State::new(&cfg);
@@ -429,7 +430,17 @@ impl App {
         }
         app.refresh_chrome();
         startup.phase("application initialized");
-        (app, window::oldest().map(Message::WindowId))
+        // Redraw the retained view when a picture is ready, without an application message
+        // that would rebuild the widget tree. The channel can coalesce pending redraws.
+        let redraw = Task::stream(redraw_rx).then(|()| {
+            iced_runtime::task::effect(iced_runtime::Action::Window(
+                iced_runtime::window::Action::RedrawAll,
+            ))
+        });
+        (
+            app,
+            Task::batch([window::oldest().map(Message::WindowId), redraw]),
+        )
     }
 
     // Iced delivers the redraw subscription message through its event loop, after
@@ -505,6 +516,16 @@ impl App {
     /// Controls float over the video (vs docked below it).
     pub fn overlay_controls(&self) -> bool {
         self.fullscreen || self.layout().controls.placement == kinora_theme::Placement::Overlay
+    }
+
+    /// The window clear supplies the black letterbox bars when the canvas fills the window.
+    pub fn video_clears_window(&self) -> bool {
+        self.view == View::Player
+            && !self.settings_open
+            && self.overlay_controls()
+            && (!self.frameless() || self.fullscreen || self.maximized)
+            && (!self.together_open || self.panel_floating())
+            && (!self.sidebar_open || self.fullscreen || !self.layout().sidebar.enabled)
     }
 
     fn autohide(&self) -> bool {
@@ -647,6 +668,15 @@ impl App {
         self.sync_engine();
     }
 
+    fn read_position(&mut self) {
+        if let Some(info) = &self.info {
+            self.position = self
+                .engine
+                .position()
+                .min(info.duration.unwrap_or(Micros::MAX));
+        }
+    }
+
     /// Pull any newer frame, position and events from the engine.
     fn sync_engine(&mut self) {
         if self.frame_size.is_none()
@@ -655,12 +685,7 @@ impl App {
             tracing::info!(pts_us = f.pts, width = f.width, height = f.height, format = ?f.format, "first video frame ready");
             self.frame_size = Some((f.width, f.height));
         }
-        if let Some(info) = &self.info {
-            self.position = self
-                .engine
-                .position()
-                .min(info.duration.unwrap_or(Micros::MAX));
-        }
+        self.read_position();
         if let Some(buffered) = self.engine.buffered() {
             self.buffered = buffered;
         }
@@ -1069,12 +1094,25 @@ impl App {
         if self.together_gate(&msg) {
             return Task::none();
         }
+        // Controls and shortcuts need the current clock even after the hidden timeline stopped ticking.
+        if self.playing() && self.view == View::Player {
+            self.read_position();
+            self.refresh_timecode();
+        }
         let task = self.handle_message(msg);
         let follow = self.subs_followup();
         let extra = self.extra_post();
         let together = self.together_post();
         self.rt_post();
         self.refresh_chrome();
+        let video_visible = self.view == View::Player && !self.settings_open;
+        let timeline_active = (video_visible && self.chrome_alpha() > 0.0)
+            || self.subs.active()
+            || self.ex.ab.range().is_some()
+            || self.tg.room.active();
+        self.engine
+            .frames()
+            .set_ui_activity(video_visible, timeline_active);
         Task::batch([task, follow, extra, together])
     }
 

@@ -107,7 +107,7 @@ pub fn frame_to_rgba_width(frame: &VideoFrame, max_width: u32) -> RgbaImage {
     }
     match frame.format {
         PixelFormat::Rgba8 => {
-            if let Some(p) = frame.planes.first() {
+            if let Some(p) = frame.cpu_planes().first() {
                 let stride = p.stride as usize;
                 for (y, dst) in data.chunks_exact_mut(w * 4).enumerate() {
                     let row = y * frame.height as usize / h * stride;
@@ -138,7 +138,8 @@ fn yuv_to_rgba(frame: &VideoFrame, dst_w: usize, dst_h: usize, out: &mut [u8]) {
     let high = matches!(frame.format, PixelFormat::P010 | PixelFormat::I010);
     let bits = if high { 10 } else { 8 };
     let m = Matrix::new(frame.color_space, frame.color_range, bits);
-    let Some(yp) = frame.planes.first() else {
+    let planes = frame.cpu_planes();
+    let Some(yp) = planes.first() else {
         return;
     };
     let ys = yp.stride as usize;
@@ -166,7 +167,7 @@ fn yuv_to_rgba(frame: &VideoFrame, dst_w: usize, dst_h: usize, out: &mut [u8]) {
         let cy = row / 2;
         match frame.format {
             PixelFormat::I420 | PixelFormat::I010 => {
-                let (Some(up), Some(vp)) = (frame.planes.get(1), frame.planes.get(2)) else {
+                let (Some(up), Some(vp)) = (planes.get(1), planes.get(2)) else {
                     continue;
                 };
                 let (us, vs) = (up.stride as usize, vp.stride as usize);
@@ -184,7 +185,7 @@ fn yuv_to_rgba(frame: &VideoFrame, dst_w: usize, dst_h: usize, out: &mut [u8]) {
                 }
             }
             _ => {
-                let Some(cp) = frame.planes.get(1) else {
+                let Some(cp) = planes.get(1) else {
                     continue;
                 };
                 let cs = cp.stride as usize;
@@ -259,6 +260,8 @@ mod tests {
     fn nv12(y: u8, u: u8, v: u8, cs: ColorSpace, range: ColorRange) -> VideoFrame {
         let (w, h) = (4u32, 4u32);
         VideoFrame {
+            #[cfg(target_os = "linux")]
+            dmabuf: None,
             pts: 0,
             width: w,
             height: h,

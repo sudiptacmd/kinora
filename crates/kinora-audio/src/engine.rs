@@ -434,8 +434,10 @@ impl OutputEngine {
         let settled = self.vol == vol_target && self.gate == gate_target;
         if settled {
             let g = self.vol * self.gate;
-            for s in &mut self.scratch[..n] {
-                *s *= g;
+            if g != 1.0 {
+                for s in &mut self.scratch[..n] {
+                    *s *= g;
+                }
             }
             return;
         }
@@ -460,8 +462,8 @@ impl OutputEngine {
         if take > 0 {
             self.aux.pop_slice(&mut self.aux_buf[..take]);
             self.aux_primed = true;
+            self.aux_buf[take..n].fill(0.0);
         }
-        self.aux_buf[take..n].fill(0.0);
         if take < n && self.aux_primed && self.shared.voice_active.load(Ordering::Relaxed) {
             self.shared.aux_underruns.fetch_add(1, Ordering::Relaxed);
         }

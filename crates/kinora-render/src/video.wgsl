@@ -8,8 +8,12 @@ struct Params {
     yuv: vec4<f32>,    // y_offset, y_scale, chroma_offset, chroma_scale
     coef: vec4<f32>,   // Cr->R, Cb->G, Cr->G, Cb->B
     view: vec4<f32>,   // viewport width, height in pixels, corner radius in pixels, _
-    flags: vec4<u32>,  // mode (0 NV12, 1 I420, 2 RGBA, 3 P010, 4 I010), scaler (0 linear, 1 cubic), srgb_target, mirror
+    flags: vec4<u32>,  // mode (0 NV12, 1 I420, 2 RGBA, 3 P010, 4 I010), mirror, _, _
 }
+
+override rounded = false;
+override cubic = false;
+override srgb_target = false;
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var samp: sampler;
@@ -28,8 +32,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     let xy = mix(p.dest.xy, p.dest.zw, corner);
     var o: VsOut;
     o.pos = vec4<f32>(xy.x * 2.0 - 1.0, 1.0 - xy.y * 2.0, 0.0, 1.0);
-    // flags.w = 1 mirrors the picture horizontally (self-view tiles).
-    o.uv = vec2<f32>(select(corner.x, 1.0 - corner.x, p.flags.w == 1u), corner.y);
+    // flags.y = 1 mirrors the picture horizontally (self-view tiles).
+    o.uv = vec2<f32>(select(corner.x, 1.0 - corner.x, p.flags.y == 1u), corner.y);
     return o;
 }
 
@@ -73,9 +77,6 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 // Coverage of the rounded viewport rectangle (anti-aliased), for PiP-style rounded windows.
 fn corner_alpha(uv: vec2<f32>) -> f32 {
     let r = p.view.z;
-    if r <= 0.0 {
-        return 1.0;
-    }
     let vp = mix(p.dest.xy, p.dest.zw, uv) * p.view.xy;
     let half = p.view.xy * 0.5;
     let q = abs(vp - half) - (half - vec2<f32>(r));
@@ -85,17 +86,20 @@ fn corner_alpha(uv: vec2<f32>) -> f32 {
 
 fn finish(rgb: vec3<f32>, uv: vec2<f32>) -> vec4<f32> {
     var c = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    if p.flags.z == 1u {
+    if srgb_target {
         c = srgb_to_linear(c);
     }
-    let a = corner_alpha(uv);
-    return vec4<f32>(c * a, a); // premultiplied
+    if rounded {
+        let a = corner_alpha(uv);
+        return vec4<f32>(c * a, a); // premultiplied
+    }
+    return vec4<f32>(c, 1.0);
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var s: vec4<f32>;
-    if p.flags.y == 1u {
+    if cubic {
         s = catmull_rom(in.uv);
     } else {
         s = tap(in.uv);

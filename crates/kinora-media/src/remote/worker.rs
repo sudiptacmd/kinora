@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 #[cfg(unix)]
 use std::fs::File;
-use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -11,10 +10,10 @@ use kinora_core::{
     AudioChunk, Micros, RgbaImage, SubtitleEvent, SubtitlePayload, TrackKind, VideoFrame,
 };
 
-use crate::ffmpeg::{ConfinedInput, FfmpegSource, ThumbnailExtractor};
+use crate::ffmpeg::{ConfinedInput, FfmpegSource, ThumbnailExtractor, open_local_file};
 use crate::{
-    AudioDecoder, AudioTarget, InterruptHandle, MediaError, MediaSource, Result, StreamKind,
-    SubtitleDecoder, TrackSwitch, VideoDecoder,
+    AudioDecoder, AudioTarget, InterruptHandle, MediaSource, Result, StreamKind, SubtitleDecoder,
+    TrackSwitch, VideoDecoder,
 };
 
 #[cfg(unix)]
@@ -25,22 +24,7 @@ use super::wire::{
 };
 
 fn open_file(path: &Path) -> Result<ConfinedInput> {
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    let file = opts.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(MediaError::Unsupported(
-            "decoder input must be a regular file".into(),
-        ));
-    }
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
+    let (file, name) = open_local_file(path)?;
     Ok(ConfinedInput::File(file, name))
 }
 

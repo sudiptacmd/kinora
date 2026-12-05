@@ -58,6 +58,7 @@ fn main() {
     reader_sources(&path);
     #[cfg(target_os = "linux")]
     {
+        decoder_outlives_its_setup_thread(&path);
         crash(&path);
         network(&path);
         stop_during_network_open();
@@ -154,6 +155,14 @@ impl Drop for Fixture {
 
 fn source(path: &Path) -> SandboxedSource {
     SandboxedSource::open_file(path, InterruptHandle::new()).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn decoder_outlives_its_setup_thread(path: &Path) {
+    let path = path.to_owned();
+    let source = std::thread::spawn(move || source(&path)).join().unwrap();
+    let pipeline = Pipeline::start(Box::new(source), AudioTarget::default()).unwrap();
+    assert!(pipeline.recv_video_timeout(WAIT).is_some());
 }
 
 fn play_and_seek(path: &Path) {

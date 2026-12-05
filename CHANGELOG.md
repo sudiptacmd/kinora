@@ -6,6 +6,24 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Local playback uses hardware decoding where available and falls back to software. Set
+  `KINORA_SANDBOX_LOCAL=1` to use the isolated software decoder for local files.
+- Supported Linux graphics drivers can display VAAPI frames directly without copying video
+  pixels through CPU memory.
+- Video redraws follow frame delivery. Smaller frame queues and fewer PCM copies reduce steady-state
+  resource use.
+
+### Fixed
+- Watch Together decoders stay running when the quality-switch setup thread finishes on Linux.
+
+### Playback testing
+- On Intel UHD 620, Kinora used 83% less CPU at 1080p H.264 and 93% less CPU at 4K 10-bit HEVC
+  than the prior Kinora build. VLC used slightly less CPU, while Kinora used less RAM and GPU
+  memory on both clips. [Measurements and test conditions](https://github.com/sudiptacmd/kinora/blob/v0.2.3/docs/PERF.md#kinora-023-local-playback)
+- In the throttled Watch Together test, the guest switched to 360p and Auto stayed at that
+  quality during the 34-second recovery window.
+
 ## [0.2.2] - 2026-12-05
 
 ### Fixed

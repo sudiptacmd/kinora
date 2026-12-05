@@ -76,8 +76,8 @@ maintainer: "Kinora contributors <sudiptacmd@users.noreply.github.com>"
 description: |
   Fast, light and secure media player and photo viewer.
   Kinora plays practically any audio and video format through bundled FFmpeg
-  libraries (LGPL), opens photos instantly and decodes untrusted media in a
-  sandboxed helper process.
+  libraries (LGPL), opens photos instantly and isolates network playback
+  and Watch Together streams in decoder workers.
 vendor: Kinora contributors
 homepage: https://github.com/sudiptacmd/kinora
 license: MPL-2.0 AND LGPL-3.0-or-later

@@ -80,8 +80,10 @@ pub struct VideoPipeline {
 
 impl shader::Pipeline for VideoPipeline {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let mut renderer = VideoRenderer::new(device, queue, format);
+        renderer.prepare_pipeline(false, false);
         Self {
-            renderer: VideoRenderer::new(device, queue, format),
+            renderer,
             uploaded: None,
             prepared: false,
         }

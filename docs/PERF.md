@@ -192,3 +192,62 @@ recovers (up to 6 s at the worst, caught up by about 40 s), so the "no stall ove
 switch" target is not met at 1 Mbit/s for a sudden collapse; on a steady 1.5 Mbit/s link the 360p stream
 settles with zero lag and no stalls once caught up. Joining while the link is already at 1 Mbit/s does not
 open at all within a minute, because the player opens the original file first.
+
+## Kinora 0.2.3 local playback
+
+Fullscreen playback on Intel Core i7-8665U / UHD 620 with Mesa 26.3.1, Intel iHD
+26.3.5, FFmpeg 9.1 and VLC 3.0.24. Both players used a 1920×1080 X11 surface on
+the same GNOME desktop and a dedicated 48 kHz audio sink. The optimized build
+used EGL and direct VAAPI import. A separate native Wayland run exercised the
+automatic EGL selection on this Intel desktop. Other backends use the regular
+hardware-transfer or software decode path.
+
+| Clip | Measurement | Prior Kinora build | Kinora 0.2.3 | VLC 3.0.24 |
+|---|---|---:|---:|---:|
+| 1080p30 H.264 | CPU, % of one core | 64.3% | 11.1% | 9.6% |
+| 1080p30 H.264 | Process-tree RSS | 210 MiB | 154 MiB | 207 MiB |
+| 1080p30 H.264 | GPU render engine busy | 16.9% | 3.4% | 4.4% |
+| 1080p30 H.264 | DRM resident memory | 100 MiB | 116 MiB | 138 MiB |
+| 4K24 HEVC Main 10 | CPU, % of one core | 137.3% | 10.2% | 9.6% |
+| 4K24 HEVC Main 10 | Process-tree RSS | 489 MiB | 186 MiB | 314 MiB |
+| 4K24 HEVC Main 10 | GPU render engine busy | 21.4% | 6.5% | 5.6% |
+| 4K24 HEVC Main 10 | DRM resident memory | 164 MiB | 430 MiB | 910 MiB |
+
+The clips were 30–32 seconds, with AAC audio. The H.264 clip used FFmpeg's
+`testsrc2` at CRF 19. The HEVC fixture used 10-bit 4:2:0 and was repeated once
+by remuxing. Each player warmed up for four seconds after opening the picture,
+then ran for 12 seconds of sampling. CPU and RSS come from `/proc` and include
+decoder children. RSS can count shared pages once per process. GPU counters come
+from the process DRM file descriptors, deduplicated by client ID. GPU busy time
+on the video engine was 4.1% versus 10.1% for VLC on H.264 and 17.2% versus
+13.9% on HEVC. The GPU figures exclude GNOME and the display server.
+
+The prior local release binary used software decoding in an isolated worker
+and kept a spare worker. The tested 0.2.3 binary used the release profile with
+ThinLTO for the final executable. The laptop's CPU percentages varied between
+runs. The table reports one sequential repeat with both players routed to the
+same sink. VLC still used less CPU in these runs. Kinora used less process RAM
+and DRM resident memory than VLC for both clips.
+
+EGL shader readback matched the FFmpeg CPU transfer byte for byte across both
+planes of six frames from each clip. Kinora retains the existing color
+conversion, 10-bit sample handling, scaling and SDR output. The hardware path
+uses a bounded frame queue and falls back to CPU transfer when direct import
+is unavailable.
+Fullscreen screenshots from the EGL and Vulkan paths had normalized RGB RMS
+differences of 0.005% for NV12 and 0.49% for P010 on static test clips. The
+Vulkan comparison used hardware decoding followed by CPU transfer and texture
+upload.
+
+### Watch Together verification
+
+Two local Kinora processes exercised Watch Together over a throttled loopback
+link with synthetic microphones and webcams. Both camera tiles and chat
+messages appeared, voice packets kept flowing, and the guest switched from
+Original to 360p at 1.45 Mbit/s. The decoder survived the quality handoff.
+The constrained link caused two video gaps of about 0.9 and 1.2 seconds during
+the switch. Auto stayed at 360p for 34 seconds after the cap was removed.
+
+Linux starts sandbox workers from a persistent launcher. The decoder worker
+harness opens a decoder on a short-lived thread, joins that thread, and verifies
+that playback still reads a frame.

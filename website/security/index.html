@@ -138,7 +138,7 @@
 
 <section id="sandbox">
   <h2>Decoder sandbox</h2>
-  <p>FFmpeg demuxes and decodes media in a separate process. The player checks frame metadata and bounds before it hands frames to the renderer. The sandbox uses software video decoding.</p>
+  <p>Kinora decodes network video and Watch Together streams in a separate process and validates the frames it returns. Local files use hardware decoding when available. Set <code>KINORA_SANDBOX_LOCAL=1</code> to use isolated software decoding for local playback.</p>
   <dl class="ruled-list">
     <div><dt>Linux</dt><dd>Landlock and seccomp restrict the worker. Local files are opened before confinement. Network URL playback uses a separate profile and a protocol allowlist.</dd></div>
     <div><dt>Windows</dt><dd>The player uses a restricted process token and a job object to limit the decoder worker.</dd></div>

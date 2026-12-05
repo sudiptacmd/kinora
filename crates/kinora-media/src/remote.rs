@@ -77,9 +77,15 @@ pub fn run_if_requested() {
     }
 }
 
-/// Whether desktop playback and previews should use the isolated worker.
+/// Whether standalone network playback and previews should use the isolated worker.
 pub fn enabled() -> bool {
     std::env::var_os("KINORA_NO_SANDBOX").as_deref() != Some("1".as_ref())
+}
+
+/// Local playback uses hardware decoding by default. Users can opt into the isolated
+/// software decoder while keeping the same playback controls and file access.
+pub fn local_enabled() -> bool {
+    enabled() && std::env::var_os("KINORA_SANDBOX_LOCAL").as_deref() == Some("1".as_ref())
 }
 
 struct WarmWorker {
@@ -92,15 +98,13 @@ static WARM_WORKER: OnceLock<WarmWorker> = OnceLock::new();
 /// Keep one process ready for local playback. Call after presenting the first window.
 /// Each process gets one input and installs its usual policy before probing that input.
 pub fn warm_local_decoder() {
-    if !enabled() {
+    if !local_enabled() {
         return;
     }
     WARM_WORKER.get_or_init(|| {
         let (replenish, demand) = crossbeam_channel::bounded(1);
         let spare = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&spare);
-        // On Linux the worker's parent-death signal follows its spawning thread.
-        // Keep this thread alive even after the process it started is checked out.
         let _ = thread::Builder::new()
             .name("kinora-decoder-spare".into())
             .spawn(move || {
@@ -341,6 +345,8 @@ impl SandboxedSource {
                     })
                     .collect();
                 let frame = VideoFrame {
+                    #[cfg(target_os = "linux")]
+                    dmabuf: None,
                     pts: v.pts,
                     width: v.width,
                     height: v.height,
@@ -660,7 +666,46 @@ impl std::fmt::Debug for Connection {
 }
 
 impl WorkerProcess {
+    #[cfg(target_os = "linux")]
     fn start(exe: &Path) -> Result<Self> {
+        struct Launch {
+            exe: std::path::PathBuf,
+            reply: Sender<Result<WorkerProcess>>,
+        }
+
+        static LAUNCHER: OnceLock<io::Result<Sender<Launch>>> = OnceLock::new();
+        let launcher = LAUNCHER.get_or_init(|| {
+            let (requests, launches) = crossbeam_channel::unbounded::<Launch>();
+            // Linux delivers the worker's parent-death signal when its spawning thread
+            // exits. A decoder prepared on a temporary thread must survive handover.
+            thread::Builder::new()
+                .name("kinora-decoder-launch".into())
+                .spawn(move || {
+                    for launch in launches {
+                        let _ = launch.reply.send(Self::spawn(&launch.exe));
+                    }
+                })?;
+            Ok(requests)
+        });
+        let launcher = launcher
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let (reply, result) = crossbeam_channel::bounded(1);
+        launcher
+            .send(Launch {
+                exe: exe.to_owned(),
+                reply,
+            })
+            .map_err(|_| MediaError::DecoderStopped)?;
+        result.recv().map_err(|_| MediaError::DecoderStopped)?
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn start(exe: &Path) -> Result<Self> {
+        Self::spawn(exe)
+    }
+
+    fn spawn(exe: &Path) -> Result<Self> {
         let (child, reader, writer, warning) = process::Decoder::start(exe, FLAG)?;
         log_warning(warning.as_deref());
         #[cfg(windows)]

@@ -26,6 +26,7 @@ kinora-capture.workspace = true
 tokio.workspace = true
 # The app supplies its own image codecs and theme. Preserve iced's default colour blending.
 iced = { workspace = true, features = ["svg", "advanced", "image-without-codecs", "tiny-skia", "crisp", "web-colors"] }
+iced_runtime = "0.14"
 image = { workspace = true, features = ["png"] }
 serde.workspace = true
 toml.workspace = true

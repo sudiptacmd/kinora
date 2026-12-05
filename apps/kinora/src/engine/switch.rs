@@ -130,9 +130,6 @@ pub(super) fn prepare(
     upgrade_deadline: Option<Instant>,
 ) -> Result<Pipeline, String> {
     use kinora_media::remote::SandboxedSource;
-    if !kinora_media::remote::enabled() {
-        return Err("Quality switching needs the sandboxed decoder.".into());
-    }
     let mut warm = None;
     let seek = matches!(source, SwitchSource::Original { .. });
     let source = match source {

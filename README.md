@@ -20,8 +20,9 @@ straight to [GitHub Releases][releases]. The first public release, `v0.1.0-beta`
 
 - **Playback** — Play video and audio in a wide range of formats with FFmpeg. Use playlists,
   resume per file, jump to chapters, step through frames, set an A–B loop, and save screenshots.
-  Decoding runs in a sandboxed process with software decoding; hardware decoding (D3D11VA, VideoToolbox, VAAPI) is available when the sandbox is turned off.
-- **Sandboxed decoder** — A separate worker handles media demuxing and decoding.
+  Local playback uses hardware decoding where available (D3D11VA, VideoToolbox, VAAPI), with software fallback.
+- **Sandboxed decoder** — A separate worker decodes network and Watch Together streams. Set
+  `KINORA_SANDBOX_LOCAL=1` to use it for local playback as well.
 - **Watch Together** — Invite friends to watch a local video in sync over encrypted
   peer-to-peer connections, with in-room text chat.
 - **Watch Together in v0.2 (beta)**

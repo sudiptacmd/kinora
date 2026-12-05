@@ -203,6 +203,8 @@ impl CamDecoderBackend for InProcessBackend {
             })
             .collect();
         Ok(Some(VideoFrame {
+            #[cfg(target_os = "linux")]
+            dmabuf: None,
             pts: header.timestamp_us,
             width: w,
             height: h,
@@ -494,6 +496,8 @@ mod tests {
                 return Err(DecodeError::Decoder("bad".into()));
             }
             Ok(Some(VideoFrame {
+                #[cfg(target_os = "linux")]
+                dmabuf: None,
                 pts: h.timestamp_us,
                 width: 2,
                 height: 2,

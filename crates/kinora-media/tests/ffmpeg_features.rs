@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use kinora_core::{SubtitleEvent, SubtitlePayload, TrackKind};
 use kinora_media::ffmpeg::{FfmpegSource, OpenOptions, ThumbnailExtractor, poster_frame};
 use kinora_media::{
-    AudioTarget, Pipeline, PipelineEvent, frame_to_rgba, open_source, open_source_reader, probe,
-    save_png,
+    AudioTarget, InterruptHandle, MediaError, Pipeline, PipelineEvent, frame_to_rgba, open_source,
+    open_source_reader, probe, save_png,
 };
 
 const T: Duration = Duration::from_secs(10);
@@ -163,6 +163,34 @@ fn start(p: &Path) -> Pipeline {
     Pipeline::start(src, AudioTarget::default()).unwrap()
 }
 
+#[test]
+fn native_file_uses_the_open_interrupt_and_can_seek() {
+    let f = fx!();
+    let cancelled = InterruptHandle::new();
+    cancelled.interrupt();
+    assert!(matches!(
+        FfmpegSource::open_file(&f.clip, cancelled),
+        Err(MediaError::DecoderStopped)
+    ));
+
+    let source = FfmpegSource::open_file(&f.clip, InterruptHandle::new()).unwrap();
+    let pipe = Pipeline::start(Box::new(source), AudioTarget::default()).unwrap();
+    assert!(pipe.info().seekable);
+    assert!(pipe.recv_video_timeout(T).is_some());
+    pipe.seek(1_000_000, true);
+    let frame = pipe.recv_video_timeout(T).unwrap();
+    assert!(frame.pts >= 1_000_000);
+}
+
+#[cfg(unix)]
+#[test]
+fn native_file_rejects_character_devices() {
+    assert!(matches!(
+        FfmpegSource::open_file(Path::new("/dev/null"), InterruptHandle::new()),
+        Err(MediaError::Unsupported(_))
+    ));
+}
+
 /// Consume video/audio/subtitles for up to `max` or until `done` returns true.
 #[derive(Default)]
 struct Pump {
@@ -227,6 +255,38 @@ fn frequency(samples: &[f32], rate: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------- tests
+
+#[test]
+fn decoded_planes_outlive_decoder_reuse() {
+    let f = fx!();
+    let mut source = FfmpegSource::open(path(&f.clip)).unwrap();
+    source.set_hw_decode(false);
+    let pipeline = Pipeline::start(Box::new(source), AudioTarget::default()).unwrap();
+    let retained = pipeline.recv_video_timeout(T).unwrap();
+    let original = frame_to_rgba(&retained);
+    let rest = play_to_end(&pipeline);
+    assert_eq!(rest.frames.len(), 74);
+    drop(pipeline);
+    assert_eq!(frame_to_rgba(&retained), original);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dmabuf_readback_matches_downloaded_picture() {
+    let f = fx!();
+    let source = |export| {
+        let mut source = FfmpegSource::open(path(&f.clip)).unwrap();
+        source.set_dmabuf_output(export);
+        Pipeline::start(Box::new(source), AudioTarget::default()).unwrap()
+    };
+    let baseline = source(false).recv_video_timeout(T).unwrap();
+    let exported = source(true).recv_video_timeout(T).unwrap();
+    if let Some(surface) = &exported.dmabuf {
+        assert!(surface.drm_planes().is_some());
+    }
+    assert_eq!(exported.pts, baseline.pts);
+    assert_eq!(frame_to_rgba(&exported), frame_to_rgba(&baseline));
+}
 
 #[test]
 fn track_model_and_chapters() {

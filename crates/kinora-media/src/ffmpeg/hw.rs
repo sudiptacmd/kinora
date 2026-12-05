@@ -1,8 +1,8 @@
 //! Hardware decode helpers (D3D11VA on Windows, VideoToolbox on macOS, VAAPI on Linux).
 //!
 //! ffmpeg-next has no safe API for hwaccel, so this uses `ffmpeg_sys_next` (re-exported as
-//! `ffmpeg_next::ffi`). Decoded surfaces are downloaded to system memory (NV12/P010) with
-//! `av_hwframe_transfer_data`; true zero-copy import into wgpu is a later milestone.
+//! `ffmpeg_next::ffi`). The renderer can import VAAPI surfaces on Linux. Other paths
+//! download decoded surfaces to system memory with `av_hwframe_transfer_data`.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -22,37 +22,62 @@ pub fn preferred_device_type() -> Option<ffi::AVHWDeviceType> {
     }
 }
 
-/// Whether VAAPI can be used at all. FFmpeg builds that load libva at runtime (such as the
-/// bundled BtbN builds) abort the whole process inside `av_hwdevice_ctx_create` when
-/// `libva-drm.so.2` is missing, so check for the library ourselves first. Cached.
+/// Whether the installed VA libraries are compatible with this FFmpeg build. Cached.
 pub fn vaapi_available() -> bool {
     #[cfg(target_os = "linux")]
     {
         static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *AVAILABLE.get_or_init(|| {
-            // SAFETY: dlopen/dlclose with a valid NUL-terminated name; the handle is only
-            // used to close it again, and libva-drm has no load-time side effects we rely on.
-            let ok = unsafe {
-                let handle = libc::dlopen(
+            // SAFETY: All symbol names are C strings and loader calls use live handles.
+            unsafe {
+                let drm = libc::dlopen(
                     c"libva-drm.so.2".as_ptr(),
                     libc::RTLD_NOW | libc::RTLD_LOCAL,
                 );
-                if handle.is_null() {
-                    false
-                } else {
-                    libc::dlclose(handle);
-                    true
+                if drm.is_null() {
+                    tracing::info!("libva-drm.so.2 not found; VAAPI hardware video disabled");
+                    return false;
                 }
-            };
-            if !ok {
-                tracing::info!("libva-drm.so.2 not found; VAAPI hardware video disabled");
+                // Runtime-loaded builds (including the bundled FFmpeg) abort if a
+                // requested symbol is missing. System FFmpeg linked to the installed
+                // libva can also work on versions predating vaMapBuffer2.
+                let modern = !libc::dlsym(drm, c"vaMapBuffer2".as_ptr()).is_null();
+                let compatible = modern || ffmpeg_links_libva(drm);
+                libc::dlclose(drm);
+                if !compatible {
+                    tracing::info!("libva lacks vaMapBuffer2; VAAPI hardware video disabled");
+                }
+                compatible
             }
-            ok
         })
     }
     #[cfg(not(target_os = "linux"))]
     {
         false
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn ffmpeg_links_libva(drm: *mut c_void) -> bool {
+    // SAFETY: avutil_configuration points to static storage in the loaded libavutil
+    // image. dladdr initializes info on success; we reopen that image without loading
+    // anything new, compare the symbol from its dependencies, and close our handle.
+    unsafe {
+        let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+        if libc::dladdr(ffi::avutil_configuration().cast(), info.as_mut_ptr()) == 0 {
+            return false;
+        }
+        let avutil = libc::dlopen(
+            info.assume_init().dli_fname,
+            libc::RTLD_LAZY | libc::RTLD_NOLOAD,
+        );
+        if avutil.is_null() {
+            return false;
+        }
+        let linked = libc::dlsym(avutil, c"vaInitialize".as_ptr());
+        let system = libc::dlsym(drm, c"vaInitialize".as_ptr());
+        libc::dlclose(avutil);
+        !linked.is_null() && linked == system
     }
 }
 

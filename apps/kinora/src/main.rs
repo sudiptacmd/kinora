@@ -90,8 +90,12 @@ fn main() -> iced::Result {
     .title(App::window_title)
     .subscription(App::subscription)
     .theme(App::iced_theme)
-    .style(|_, theme| iced::theme::Style {
-        background_color: Color::TRANSPARENT,
+    .style(|app, theme| iced::theme::Style {
+        background_color: if app.video_clears_window() {
+            Color::BLACK
+        } else {
+            Color::TRANSPARENT
+        },
         text_color: theme.palette().text,
     })
     .window(ws)

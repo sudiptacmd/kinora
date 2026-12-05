@@ -25,7 +25,6 @@ pub struct StretchFeeder {
     params: Arc<SharedAudioParams>,
     stretcher: TimeStretcher,
     pending: VecDeque<(AudioChunk, f64)>,
-    scratch: Vec<f32>,
     /// pts of input frame 0 since the last reset.
     origin: Option<Micros>,
     in_frames: u64,
@@ -39,7 +38,6 @@ impl StretchFeeder {
             params,
             stretcher,
             pending: VecDeque::new(),
-            scratch: Vec::new(),
             origin: None,
             in_frames: 0,
         }
@@ -96,10 +94,16 @@ impl StretchFeeder {
             }
         }
         self.stretcher.set_rate(self.params.rate());
-        self.scratch.clear();
-        let span = self.stretcher.process(&chunk.samples, &mut self.scratch);
+        let (span, samples) = if let Some(span) = self.stretcher.advance_bypass(frames) {
+            // The callback already sanitizes PCM before running effects.
+            (Some(span), chunk.samples)
+        } else {
+            let mut samples = Vec::new();
+            let span = self.stretcher.process(&chunk.samples, &mut samples);
+            (span, samples)
+        };
         self.in_frames += frames;
-        self.enqueue(span);
+        self.enqueue(span, samples);
         self.pump()?;
         Ok(PushOutcome::Pushed)
     }
@@ -138,18 +142,17 @@ impl StretchFeeder {
     }
 
     fn drain_tail(&mut self) {
-        self.scratch.clear();
-        let span = self.stretcher.finish(&mut self.scratch);
-        self.enqueue(span);
+        let mut samples = Vec::new();
+        let span = self.stretcher.finish(&mut samples);
+        self.enqueue(span, samples);
         // The stretcher restarts at zero.
         self.in_frames = 0;
     }
 
-    fn enqueue(&mut self, span: Option<MediaSpan>) {
+    fn enqueue(&mut self, span: Option<MediaSpan>, samples: Vec<f32>) {
         let ch = usize::from(self.producer.channels());
-        let out_frames = self.scratch.len() / ch;
+        let out_frames = samples.len() / ch;
         let (Some(span), Some(origin)) = (span, self.origin) else {
-            self.scratch.clear();
             return;
         };
         if out_frames == 0 {
@@ -166,7 +169,6 @@ impl StretchFeeder {
         };
         let pts0 = origin.saturating_add((span.start * 1e6 / sr).round() as Micros);
         let cap = self.producer.capacity_frames();
-        let samples = std::mem::take(&mut self.scratch);
         if out_frames <= cap {
             self.pending.push_back((
                 AudioChunk {
@@ -398,9 +400,9 @@ mod tests {
         c.pts = 30_000_000;
         r.feeder.push(c).unwrap();
         let mut out = vec![0.0f32; 480];
-        for _ in 0..4 {
+        for _ in 0..3 {
             r.eng.render(&mut out, Duration::ZERO);
         }
-        assert!(r.clock.now() >= 29_000_000, "{}", r.clock.now());
+        assert_eq!(r.clock.now(), 30_000_000);
     }
 }

@@ -11,12 +11,17 @@
 //!   ([`net`]); embedded subtitles are decoded by [`subtitle`]; [`thumbnail`] provides an
 //!   independent preview extractor.
 
+#[cfg(target_os = "linux")]
+mod dmabuf;
 pub(crate) mod hw;
 pub(crate) mod net;
+mod planes;
 mod subtitle;
 mod thumbnail;
 
 use std::io::{Read, Seek};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
@@ -85,6 +90,27 @@ impl ConfinedInput {
     }
 }
 
+/// Open only a regular file, so a FIFO or terminal cannot block the player before probing.
+pub(crate) fn open_local_file(path: &std::path::Path) -> Result<(std::fs::File, Option<String>)> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(MediaError::Unsupported(
+            "decoder input must be a regular file".into(),
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    Ok((file, name))
+}
+
 /// Stand-in so the plane-writing path type-checks where frame slots are not used.
 #[cfg(not(target_os = "linux"))]
 type NoPlaneWriter = fn(&[&[u8]]) -> Result<()>;
@@ -121,6 +147,8 @@ pub struct FfmpegSource {
     live: bool,
     #[cfg(target_os = "linux")]
     plane_writer: Option<PlaneWriter>,
+    #[cfg(target_os = "linux")]
+    dmabuf_output: bool,
     audio_target: AudioTarget,
     io: Arc<IoState>,
 }
@@ -142,12 +170,34 @@ impl FfmpegSource {
 
     /// [`Self::open`] with explicit timeouts / user agent.
     pub fn open_with(uri: &str, opts: &OpenOptions) -> Result<Self> {
+        Self::open_url(uri, opts, InterruptHandle::new())
+    }
+
+    /// Open a URL with the caller's cancellation handle active from the start of probing.
+    pub fn open_interruptible(uri: &str, interrupt: InterruptHandle) -> Result<Self> {
+        Self::open_url(uri, &OpenOptions::default(), interrupt)
+    }
+
+    /// Open a native path as a seekable reader, restricting FFmpeg to the chosen file.
+    pub fn open_file(path: &std::path::Path, interrupt: InterruptHandle) -> Result<Self> {
+        if interrupt.is_interrupted() {
+            return Err(MediaError::DecoderStopped);
+        }
+        init()?;
+        let (file, name) = open_local_file(path)?;
+        let opts = OpenOptions::default();
+        let io = IoState::with_handle(opts.stall_threshold, interrupt);
+        let input = net::open_reader(file, name.as_deref(), &opts, &io)?;
+        Self::from_input(input, io)
+    }
+
+    fn open_url(uri: &str, opts: &OpenOptions, interrupt: InterruptHandle) -> Result<Self> {
         init()?;
         let kind = classify_uri(uri);
         if matches!(kind, UriKind::Synthetic | UriKind::Unknown { .. }) {
             return Err(MediaError::Unsupported(format!("cannot open {uri}")));
         }
-        let io = IoState::new(opts.stall_threshold);
+        let io = IoState::with_handle(opts.stall_threshold, interrupt);
         let input = net::open_url(uri, &kind, opts, &io)?;
         Self::from_input(input, io)
     }
@@ -181,6 +231,12 @@ impl FfmpegSource {
     /// Enable/disable the hardware decode attempt (default on).
     pub fn set_hw_decode(&mut self, on: bool) {
         self.hw_decode = on;
+    }
+
+    /// Allow retained VAAPI frames to travel to a renderer with DMA-BUF import.
+    #[cfg(target_os = "linux")]
+    pub fn set_dmabuf_output(&mut self, on: bool) {
+        self.dmabuf_output = on;
     }
 
     /// Opens an already-authorized input after the decoder's policy is installed.
@@ -310,6 +366,8 @@ impl FfmpegSource {
             live: false,
             #[cfg(target_os = "linux")]
             plane_writer: None,
+            #[cfg(target_os = "linux")]
+            dmabuf_output: false,
             audio_target: AudioTarget::default(),
             io,
         })
@@ -396,6 +454,8 @@ impl MediaSource for FfmpegSource {
             self.hw_decode,
             #[cfg(target_os = "linux")]
             self.plane_writer.clone(),
+            #[cfg(target_os = "linux")]
+            self.dmabuf_output,
         )?;
         Ok(Some(Box::new(dec)))
     }
@@ -488,30 +548,41 @@ impl FfmpegSource {
     }
 }
 
-pub(crate) fn open_video(
-    params: &codec::Parameters,
-    time_base: Rational,
-    try_hw: bool,
-) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
-    open_video_with_threads(params, time_base, try_hw, video_threads())
-}
-
 pub(crate) fn open_video_with_threads(
     params: &codec::Parameters,
     time_base: Rational,
     try_hw: bool,
     threads: usize,
 ) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
+    open_video(params, time_base, try_hw, threads, 0)
+}
+
+fn open_video(
+    params: &codec::Parameters,
+    time_base: Rational,
+    try_hw: bool,
+    threads: usize,
+    extra_hw_frames: i32,
+) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
     let mut ctx = codec::Context::from_parameters(params.clone()).map_err(ff)?;
-    // Frame threads each hold their own reference surfaces and delay the first output.
-    let mut threading = codec::threading::Config::kind(codec::threading::Type::Frame);
-    threading.count = threads;
-    ctx.set_threading(threading);
     let hw_fmt = if try_hw {
         hw::attach(&mut ctx, params.id())
     } else {
         None
     };
+    if hw_fmt.is_some() && extra_hw_frames > 0 {
+        // SAFETY: ctx is a valid AVCodecContext, and the codec has not opened yet.
+        unsafe { (*ctx.as_mut_ptr()).extra_hw_frames = extra_hw_frames };
+    }
+    // Exported surfaces stay in the decode pool until the GPU is done. With VAAPI doing
+    // the decoding work, frame threading would extend that queue and its memory cost.
+    let mut threading = codec::threading::Config::kind(codec::threading::Type::Frame);
+    threading.count = if hw_fmt.is_some() && extra_hw_frames > 0 {
+        1
+    } else {
+        threads
+    };
+    ctx.set_threading(threading);
     let mut dec = ctx.decoder();
     dec.set_packet_time_base(time_base);
     match dec.video() {
@@ -543,6 +614,8 @@ unsafe impl Send for SendScaler {}
 struct FfmpegVideoDecoder {
     #[cfg(target_os = "linux")]
     plane_writer: Option<PlaneWriter>,
+    #[cfg(target_os = "linux")]
+    dmabuf_output: Arc<AtomicBool>,
     dec: ffmpeg::decoder::Video,
     params: codec::Parameters,
     time_base: Rational,
@@ -564,11 +637,22 @@ impl FfmpegVideoDecoder {
         start_offset: Micros,
         try_hw: bool,
         #[cfg(target_os = "linux")] plane_writer: Option<PlaneWriter>,
+        #[cfg(target_os = "linux")] dmabuf_output: bool,
     ) -> Result<Self> {
-        let (dec, hw_fmt) = open_video(&params, time_base, try_hw)?;
+        #[cfg(target_os = "linux")]
+        let dmabuf_output = dmabuf_output && plane_writer.is_none();
+        #[cfg(not(target_os = "linux"))]
+        let dmabuf_output = false;
+        // VAAPI pools also have to cover the queued frames, the displayed frame and
+        // surfaces still being read by the renderer.
+        let extra_hw_frames = if dmabuf_output { 10 } else { 0 };
+        let (dec, hw_fmt) =
+            open_video(&params, time_base, try_hw, video_threads(), extra_hw_frames)?;
         Ok(Self {
             #[cfg(target_os = "linux")]
             plane_writer,
+            #[cfg(target_os = "linux")]
+            dmabuf_output: Arc::new(AtomicBool::new(dmabuf_output)),
             dec,
             params,
             time_base,
@@ -611,6 +695,25 @@ impl FfmpegVideoDecoder {
         let is_hw = self
             .hw_fmt
             .is_some_and(|h| ffmpeg::ffi::AVPixelFormat::from(self.frame.format()) as i32 == h);
+        #[cfg(target_os = "linux")]
+        if is_hw && self.dmabuf_output.load(Ordering::Relaxed) {
+            let (width, height) = (self.frame.width(), self.frame.height());
+            let (color_space, color_range) = frame_color(&self.frame);
+            if let Some((format, surface)) =
+                dmabuf::export(&mut self.frame, Arc::clone(&self.dmabuf_output))
+            {
+                return Ok(Some(VideoFrame {
+                    pts,
+                    width,
+                    height,
+                    format,
+                    color_space,
+                    color_range,
+                    planes: Vec::new(),
+                    dmabuf: Some(surface),
+                }));
+            }
+        }
         let mut cur: &frame::Video = &self.frame;
         if is_hw {
             hw::download(&self.frame, &mut self.sw_frame).map_err(ff)?;
@@ -619,16 +722,12 @@ impl FfmpegVideoDecoder {
 
         let src_fmt = cur.format();
         let (w, h) = (cur.width(), cur.height());
-        let mut range_full = matches!(cur.color_range(), color::Range::JPEG);
-        let (format, out): (PixelFormat, &frame::Video) = match src_fmt {
-            format::Pixel::NV12 => (PixelFormat::Nv12, cur),
-            format::Pixel::P010LE => (PixelFormat::P010, cur),
-            format::Pixel::YUV420P => (PixelFormat::I420, cur),
-            format::Pixel::YUV420P10LE => (PixelFormat::I010, cur),
-            format::Pixel::YUVJ420P => {
-                range_full = true;
-                (PixelFormat::I420, cur)
-            }
+        let (format, out, scaled): (PixelFormat, &frame::Video, bool) = match src_fmt {
+            format::Pixel::NV12 => (PixelFormat::Nv12, cur, false),
+            format::Pixel::P010LE => (PixelFormat::P010, cur, false),
+            format::Pixel::YUV420P => (PixelFormat::I420, cur, false),
+            format::Pixel::YUV420P10LE => (PixelFormat::I010, cur, false),
+            format::Pixel::YUVJ420P => (PixelFormat::I420, cur, false),
             other => {
                 let dst = if is_high_bit_depth(other) {
                     format::Pixel::P010LE
@@ -653,39 +752,45 @@ impl FfmpegVideoDecoder {
                 } else {
                     PixelFormat::Nv12
                 };
-                (f, &*scaled)
+                (f, &*scaled, true)
             }
         };
+
+        let (color_space, color_range) = frame_color(cur);
 
         #[cfg(target_os = "linux")]
         let writer = self.plane_writer.as_ref();
         #[cfg(not(target_os = "linux"))]
         let writer: Option<&NoPlaneWriter> = None;
 
-        let mut planes = Vec::with_capacity(out.planes());
-        if let Some(write) = writer {
+        let planes = if let Some(write) = writer {
             let mut data = [&[][..]; 3];
             for (i, part) in data.iter_mut().take(out.planes()).enumerate() {
                 *part = out.data(i);
             }
             write(&data[..out.planes()])?;
             // The child keeps just the layout here. Bytes are held in the sealed frame slot.
-            planes.extend((0..out.planes()).map(|i| Plane {
-                data: Bytes::new(),
-                stride: out.stride(i) as u32,
-            }));
+            (0..out.planes())
+                .map(|i| Plane {
+                    data: Bytes::new(),
+                    stride: out.stride(i) as u32,
+                })
+                .collect()
+        } else if scaled {
+            // swscale writes the next converted frame into this same allocation.
+            (0..out.planes())
+                .map(|i| Plane {
+                    data: Bytes::copy_from_slice(out.data(i)),
+                    stride: out.stride(i) as u32,
+                })
+                .collect()
         } else {
-            planes.extend((0..out.planes()).map(|i| Plane {
-                data: Bytes::copy_from_slice(out.data(i)),
-                stride: out.stride(i) as u32,
-            }));
-        }
-        let color_space = match cur.color_space() {
-            color::Space::BT709 => ColorSpace::Bt709,
-            color::Space::BT470BG | color::Space::SMPTE170M => ColorSpace::Bt601,
-            color::Space::BT2020NCL | color::Space::BT2020CL => ColorSpace::Bt2020,
-            _ if h >= 720 => ColorSpace::Bt709,
-            _ => ColorSpace::Bt601,
+            let owner = if is_hw {
+                &mut self.sw_frame
+            } else {
+                &mut self.frame
+            };
+            planes::take(owner)?
         };
         Ok(Some(VideoFrame {
             pts,
@@ -693,18 +798,17 @@ impl FfmpegVideoDecoder {
             height: h,
             format,
             color_space,
-            color_range: if range_full {
-                ColorRange::Full
-            } else {
-                ColorRange::Limited
-            },
+            color_range,
             planes,
+            #[cfg(target_os = "linux")]
+            dmabuf: None,
         }))
     }
 
     fn fallback_to_software(&mut self, out: &mut Vec<VideoFrame>) -> Result<()> {
         tracing::warn!("hardware decode failed before the first frame; switching to software");
-        let (dec, _) = open_video(&self.params, self.time_base, false)?;
+        let (dec, _) =
+            open_video_with_threads(&self.params, self.time_base, false, video_threads())?;
         self.dec = dec;
         self.hw_fmt = None;
         for packet in std::mem::take(&mut self.startup_packets) {
@@ -732,6 +836,23 @@ impl FfmpegVideoDecoder {
         }
         self.receive(out)
     }
+}
+
+fn frame_color(frame: &frame::Video) -> (ColorSpace, ColorRange) {
+    let space = match frame.color_space() {
+        color::Space::BT709 => ColorSpace::Bt709,
+        color::Space::BT470BG | color::Space::SMPTE170M => ColorSpace::Bt601,
+        color::Space::BT2020NCL | color::Space::BT2020CL => ColorSpace::Bt2020,
+        _ if frame.height() >= 720 => ColorSpace::Bt709,
+        _ => ColorSpace::Bt601,
+    };
+    let range =
+        if frame.color_range() == color::Range::JPEG || frame.format() == format::Pixel::YUVJ420P {
+            ColorRange::Full
+        } else {
+            ColorRange::Limited
+        };
+    (space, range)
 }
 
 fn is_high_bit_depth(p: format::Pixel) -> bool {
@@ -797,6 +918,8 @@ struct FfmpegAudioDecoder {
     target: AudioTarget,
     resampler: Option<(ResampleKey, resampling::Context)>,
     frame: frame::Audio,
+    converted: frame::Audio,
+    converted_capacity: usize,
     /// pts of the first sample of the current contiguous run, and samples emitted since.
     base_pts: Option<Micros>,
     emitted: u64,
@@ -822,6 +945,8 @@ impl FfmpegAudioDecoder {
             target,
             resampler: None,
             frame: frame::Audio::empty(),
+            converted: frame::Audio::empty(),
+            converted_capacity: 0,
             base_pts: None,
             emitted: 0,
         })
@@ -884,27 +1009,38 @@ impl FfmpegAudioDecoder {
         let output = rs.output();
         let delay = rs.delay().map_or(0, |d| d.output as usize);
         let samples = (self.frame.samples() * output.rate as usize).div_ceil(rate as usize);
-        let mut converted = frame::Audio::new(
-            output.format,
-            (samples + delay + 1).max(1),
-            output.channel_layout,
-        );
-        rs.run(&self.frame, &mut converted).map_err(ff)?;
-        self.push(&converted, frame_pts, out);
+        let needed = samples + delay + 1;
+        if needed > self.converted_capacity {
+            let converted = frame::Audio::new(output.format, needed, output.channel_layout);
+            if converted.planes() == 0 {
+                return Err(MediaError::Decode(
+                    "could not allocate converted audio".into(),
+                ));
+            }
+            self.converted = converted;
+            self.converted_capacity = needed;
+        }
+        // swresample replaces nb_samples with the number written. Set this call's output limit.
+        self.converted.set_samples(needed);
+        rs.run(&self.frame, &mut self.converted).map_err(ff)?;
+        let samples = self.copy_samples(&self.converted);
+        self.push(samples, frame_pts, out);
         Ok(())
     }
 
-    fn push(
-        &mut self,
-        converted: &frame::Audio,
-        frame_pts: Option<Micros>,
-        out: &mut Vec<AudioChunk>,
-    ) {
-        let n = converted.samples();
-        if n == 0 {
+    fn copy_samples(&self, converted: &frame::Audio) -> Vec<f32> {
+        if converted.samples() == 0 {
+            return Vec::new();
+        }
+        let count = converted.samples() * usize::from(self.target.channels);
+        converted.plane::<f32>(0)[..count].to_vec()
+    }
+
+    fn push(&mut self, samples: Vec<f32>, frame_pts: Option<Micros>, out: &mut Vec<AudioChunk>) {
+        if samples.is_empty() {
             return;
         }
-        let ch = usize::from(self.target.channels);
+        let n = samples.len() / usize::from(self.target.channels);
         let rate = i128::from(self.target.sample_rate);
         // Contiguous run: derive pts from the sample count; re-base on discontinuities > 100 ms.
         let expected = self
@@ -923,7 +1059,6 @@ impl FfmpegAudioDecoder {
         }
         let pts =
             self.base_pts.unwrap_or(0) + (i128::from(self.emitted) * 1_000_000 / rate) as Micros;
-        let samples = converted.plane::<f32>(0)[..n * ch].to_vec();
         self.emitted += n as u64;
         out.push(AudioChunk {
             pts,
@@ -977,7 +1112,7 @@ impl AudioDecoder for FfmpegAudioDecoder {
                 if tail.samples() == 0 {
                     break;
                 }
-                self.push(&tail, None, out);
+                self.push(self.copy_samples(&tail), None, out);
             }
             self.resampler = Some((key, rs));
         }

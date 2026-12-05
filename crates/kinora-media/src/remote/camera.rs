@@ -808,6 +808,8 @@ impl Supervisor {
             })
             .collect();
         Ok(VideoFrame {
+            #[cfg(target_os = "linux")]
+            dmabuf: None,
             pts: header.timestamp_us,
             width: w,
             height: h,

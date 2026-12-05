@@ -1,7 +1,5 @@
 //! Cinema, Classic, Mini, and playback panels.
 
-use std::time::Duration;
-
 use iced::widget::{
     button, column, container, mouse_area, row, scrollable, shader, slider, stack, text, tooltip,
 };
@@ -37,17 +35,8 @@ impl App {
             Scaling::Linear
         };
         let radius = self.video_radius();
-        let hz = self
-            .info
-            .as_ref()
-            .and_then(|info| info.frame_rate)
-            .unwrap_or(30.0)
-            * self.rate;
-        let interval = (self.playing() && self.frame_size.is_some())
-            .then(|| Duration::from_secs_f64(1.0 / hz.clamp(15.0, 144.0)));
         shader(VideoStream {
             frames: self.engine.frames().clone(),
-            interval,
             scaling,
             radius,
         })
@@ -117,8 +106,12 @@ impl App {
         let width = self.win_size.width - if docked { side_width } else { 0.0 };
         let inset = if width < 720.0 { 12.0 } else { 24.0 };
         // Letterbox bars are black, as in a cinema, whatever the theme background is.
-        let bed = container(space().width(Length::Fill).height(Length::Fill))
-            .style(style::fill(Color::BLACK, self.video_radius()));
+        let bed = container(space().width(Length::Fill).height(Length::Fill));
+        let bed = if self.video_clears_window() {
+            bed
+        } else {
+            bed.style(style::fill(Color::BLACK, self.video_radius()))
+        };
         let mut layers = stack![bed, video].clip(true);
         // Subtitles sit above the video, and above the scrims when controls are overlaid.
         let mut subtitles = self.subtitle_layer(fade);
@@ -807,7 +800,6 @@ impl App {
 
 struct VideoStream {
     frames: FrameFeed,
-    interval: Option<Duration>,
     scaling: Scaling,
     radius: f32,
 }
@@ -815,21 +807,6 @@ struct VideoStream {
 impl shader::Program<Message> for VideoStream {
     type State = ();
     type Primitive = VideoPrimitive;
-
-    fn update(
-        &self,
-        _: &mut (),
-        event: &iced::Event,
-        _: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Option<shader::Action<Message>> {
-        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
-            self.interval
-                .map(|interval| shader::Action::request_redraw_at(*now + interval))
-        } else {
-            None
-        }
-    }
 
     fn draw(
         &self,

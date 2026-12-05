@@ -108,7 +108,7 @@ Follow the host’s playback with in-room text chat and reactions. In v0.2 (beta
 
 ### Decoder isolation
 
-Demuxing and decoding run in a separate sandboxed process. Kinora validates the frames the worker returns.
+Network video and Watch Together streams decode in a separate sandboxed process. Kinora validates the frames the worker returns.
 
 [Read about security](https://sudiptacmd.github.io/kinora/security/)
 
@@ -207,7 +207,7 @@ Kinora runs media decoding in a separate worker with operating-system restrictio
 
 ### Decoder sandbox
 
-FFmpeg demuxes and decodes media in a separate process. The player checks frame metadata and bounds before it hands frames to the renderer. The sandbox uses software video decoding.
+Kinora decodes network video and Watch Together streams in a separate process and validates the frames it returns. Local files use hardware decoding when available. Set `KINORA_SANDBOX_LOCAL=1` to use isolated software decoding for local playback.
 
 - **Linux** — Landlock and seccomp restrict the worker. Local files are opened before confinement. Network URL playback uses a separate profile and a protocol allowlist.
 - **Windows** — The player uses a restricted process token and a job object to limit the decoder worker.
@@ -323,7 +323,7 @@ Kinora, VLC, mpv, IINA and MPC-HC
 | Remote viewing together | Built in | No built-in feature | No built-in feature | No built-in feature | No built-in feature |
 | Photo browsing | Dedicated photo viewer | Not a focus | Not a focus | Not a focus | Not a focus |
 | Online subtitle search | Built in with provider keys | Via an extension | Via user scripts | Built in | Built in |
-| Hardware video decoding | Available in debugging mode outside the sandbox | Yes | Yes | Yes | Yes |
+| Hardware video decoding | Enabled for local video where supported | Yes | Yes | Yes | Yes |
 
 “Unconfirmed” means the comparison doesn’t establish whether another player uses an equivalent sandbox.
 
@@ -409,7 +409,7 @@ Kinora has Midnight, Daylight, Ember and OLED themes and three layouts: Cinema, 
 
 #### Does Kinora support hardware decoding?
 
-Hardware decoding is available in the in-process debugging mode. The default sandboxed player uses software video decoding.
+Kinora uses hardware decoding for local video when supported, with software fallback. The optional local sandbox uses software decoding.
 
 #### How much memory does Kinora use?
 
@@ -552,7 +552,7 @@ The measurements used an Intel UHD 620 GPU, Mesa ANV Vulkan and Wayland. Startup
 
 ### Why there’s a separate decoder
 
-Kinora opens media in a sandboxed worker. It keeps an idle decoder ready to start the next file, which uses extra memory on Home. See [how decoder isolation works](https://sudiptacmd.github.io/kinora/security/#sandbox).
+These older measurements include a sandboxed decoder and its idle spare. Kinora 0.2.3 uses hardware decoding for local playback when available and starts the spare only when the local sandbox is enabled. See [how decoder isolation works](https://sudiptacmd.github.io/kinora/security/#sandbox).
 
 ### Common questions
 
@@ -562,4 +562,4 @@ The stripped app binary measured 22.91 MiB on the Linux reference build. The tot
 
 #### Does the default player use the GPU?
 
-Kinora uses the GPU to render video. The sandboxed worker uses software decoding, with hardware decoding available through the in-process debugging mode.
+Kinora uses the GPU to render video and uses hardware decoding for local video when supported. The sandboxed worker uses software decoding.

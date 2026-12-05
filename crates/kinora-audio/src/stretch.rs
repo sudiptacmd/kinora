@@ -152,6 +152,20 @@ impl TimeStretcher {
         self.in_start + (self.inbuf.len() / self.ch) as u64
     }
 
+    /// Record passthrough frames when the caller can forward their samples directly.
+    pub(crate) fn advance_bypass(&mut self, frames: u64) -> Option<MediaSpan> {
+        if frames == 0 || self.mode != Mode::Bypass || self.target_rate != 1.0 {
+            return None;
+        }
+        let start = self.bypass_pos as f64;
+        self.bypass_pos += frames;
+        self.in_total = self.bypass_pos;
+        Some(MediaSpan {
+            start,
+            end: self.bypass_pos as f64,
+        })
+    }
+
     /// Feed interleaved input; append produced interleaved output to `out`. Returns the media
     /// span of the *new* output (`None` if nothing was produced). Non-finite samples are
     /// replaced by silence.
@@ -162,17 +176,11 @@ impl TimeStretcher {
             return None;
         }
         let input = &input[..frames * ch];
+        if let Some(span) = self.advance_bypass(frames as u64) {
+            out.extend(input.iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
+            return Some(span);
+        }
         if self.mode == Mode::Bypass {
-            if self.target_rate == 1.0 {
-                let start = self.bypass_pos as f64;
-                out.extend(input.iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
-                self.bypass_pos += frames as u64;
-                self.in_total = self.bypass_pos;
-                return Some(MediaSpan {
-                    start,
-                    end: self.bypass_pos as f64,
-                });
-            }
             self.mode = Mode::Stretch;
             self.in_start = self.bypass_pos;
             self.in_total = self.bypass_pos;
@@ -194,6 +202,7 @@ impl TimeStretcher {
     /// afterwards. Returns the media span of the tail.
     pub fn finish(&mut self, out: &mut Vec<f32>) -> Option<MediaSpan> {
         if self.mode != Mode::Stretch {
+            self.reset();
             return None;
         }
         let real_end = self.in_total as f64;

@@ -32,8 +32,9 @@ late frames dropped; early frames wait. Clock exposed via atomics.
 ## 3. Performance plan
 - **Startup:** no blocking work before first window paint; FFmpeg/codec probing and device enumeration are lazy;
   config loaded from a tiny TOML; fonts subset and embedded; no tokio runtime unless needed.
-- **Zero-copy video:** HW decode surfaces (D3D11 / VideoToolbox / VAAPI) imported into wgpu where supported;
-  fallback uploads NV12 planes directly (two textures) and converts in shader — never CPU YUV->RGB.
+- **Video rendering:** Linux can sample VAAPI NV12 and P010 surfaces directly through EGL DMA-BUF.
+  The renderer retains each surface until the GPU finishes using it. Other configurations use
+  planar texture uploads. The same shader handles color conversion and scaling for both paths.
 - **Allocation discipline:** frame/packet pools, `bytes::Bytes` for packets, bounded crossbeam channels.
 - **Idle = zero:** when paused, no timers tick, no redraw; UI auto-hide uses a single deadline.
 - **Build profile:** `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"` for release;
@@ -47,10 +48,15 @@ late frames dropped; early frames wait. Clock exposed via atomics.
 
 ### Decoder sandbox (M2)
 
-- The desktop app uses a hidden `kinora --decoderd` mode for FFmpeg playback, seek previews, and posters.
-  Using the installed executable keeps the package small and avoids a second binary lookup. The worker
-  starts before the UI and logging initialization. `KINORA_NO_SANDBOX=1` enables in-process FFmpeg for debugging.
-  Synthetic playback uses the existing Rust source.
+- Local playback opens the selected file as a seekable input to in-process FFmpeg. Hardware video
+  decoding is attempted where available, with software fallback. The optional
+  `KINORA_SANDBOX_LOCAL=1` mode uses the isolated software decoder.
+- Network playback, Watch Together movie streams, seek previews and posters use the hidden
+  `kinora --decoderd` mode. The installed executable enters worker mode before UI and logging
+  initialization. On Linux, a persistent launcher thread owns process creation so a worker
+  survives when a temporary Watch Together setup thread finishes. `KINORA_NO_SANDBOX=1` runs
+  standalone network playback and previews in-process for debugging. Synthetic playback uses
+  the built-in Rust source.
 - `kinora-media::remote::SandboxedSource` adapts decoded frames and audio/subtitle events to the existing
   `MediaSource` and pipeline. Track selection, chapters, exact seeks and timestamps still flow through the
   pipeline. Control uses versioned, length-prefixed postcard messages capped at 256 KiB. The client validates
@@ -61,7 +67,7 @@ late frames dropped; early frames wait. Clock exposed via atomics.
   `SandboxedSource::open_reader`. The parent keeps the `Read + Seek` and serves the child's `ReadAt{seq, offset,
   len}` requests (len at most 1 MiB, replies at most 128 KiB, short reads allowed) with `ReadData`/`ReadEof`/
   `ReadError` messages on the existing pipe; the child wraps that in its custom AVIO. The child gets the strict
-  local-file profile (no sockets, no file opens) and may use the warm spare. Every request is validated (offset
+  local-file profile (no sockets, no file opens). Every request is validated (offset
   within the declared size, length bounds, increasing sequence, at most 4 queued). Reads run on a dedicated
   parent thread and are never joined, so closing playback or the interrupt handle kills the child immediately
   even if the reader is stuck; the thread ends when the stuck read returns (Together's `ReadCanceller` does that).
@@ -100,8 +106,8 @@ late frames dropped; early frames wait. Clock exposed via atomics.
   as playback frames) or raw bytes on the pipe elsewhere. A worker that dies, hangs for 2 s or sends an invalid reply is
   killed and replaced with exponential back-off (250 ms up to 4 s); every stream is re-opened and refuses delta frames
   until its next keyframe, so each sender is asked for one. The worker never takes the app down.
-- The sandbox uses software video decoding. Hardware device access, including Linux VAAPI's `/dev/dri`,
-  is available through the in-process debugging mode.
+- The sandbox uses software video decoding. The local in-process path can access hardware
+  decoders, including Linux VAAPI through `/dev/dri`.
 
 - **Untrusted input parsers we own** (subtitles, playlists, Together protocol) are fuzzed with `cargo-fuzz`.
 - **Supply chain:** `cargo-deny` (licenses, advisories, bans), `cargo-audit` in CI, pinned `Cargo.lock`,

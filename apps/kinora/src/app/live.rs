@@ -441,6 +441,8 @@ fn decode_loop(
 pub fn i420_to_frame(f: &I420Frame, pts: i64) -> VideoFrame {
     let (w, h) = (f.width, f.height);
     VideoFrame {
+        #[cfg(target_os = "linux")]
+        dmabuf: None,
         pts,
         width: w,
         height: h,

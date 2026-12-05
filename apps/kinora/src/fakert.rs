@@ -532,6 +532,8 @@ pub fn pattern_frame(id: u8, t: f32, frame_no: u64) -> VideoFrame {
         }
     }
     VideoFrame {
+        #[cfg(target_os = "linux")]
+        dmabuf: None,
         pts: (t * 1_000_000.0) as i64,
         width: W as u32,
         height: H as u32,

@@ -11,7 +11,8 @@
 
 pub mod widget;
 
-use std::num::NonZeroU32;
+#[cfg(target_os = "linux")]
+mod dmabuf;
 
 use bytemuck::{Pod, Zeroable};
 use kinora_core::{ColorRange, ColorSpace, PixelFormat, VideoFrame};
@@ -111,9 +112,8 @@ fn vulkan_driver_installed() -> bool {
     .any(has_json)
 }
 
-/// Prefer the platform's native GPU API (Vulkan on Linux, DX12 on Windows, Metal on macOS) unless the
-/// user already chose one with `WGPU_BACKEND`. Probing every backend, including OpenGL, adds roughly
-/// 50–100 ms to cold start.
+/// Use EGL on supported Linux desktops for direct VAAPI rendering. Otherwise prefer the native
+/// GPU API (Vulkan, DX12 or Metal). Respect an explicit `WGPU_BACKEND` override.
 ///
 /// Must be called at the very start of `main`, before any other thread exists.
 pub fn prefer_native_backend() {
@@ -124,6 +124,8 @@ pub fn prefer_native_backend() {
         "dx12"
     } else if cfg!(target_vendor = "apple") {
         "metal"
+    } else if linux_egl_video_desktop() {
+        "gl"
     } else if vulkan_driver_installed() {
         "vulkan"
     } else {
@@ -133,6 +135,39 @@ pub fn prefer_native_backend() {
     // SAFETY: called first thing in `main` while the process is single-threaded, so no other
     // thread can read or write the environment concurrently.
     unsafe { std::env::set_var("WGPU_BACKEND", backend) };
+}
+
+fn linux_egl_video_desktop() -> bool {
+    // EGL and winit must agree on the window system. Limit the automatic preference to
+    // native Wayland on a single Intel GPU, where both VAAPI and Mesa use the same device.
+    if !cfg!(target_os = "linux")
+        || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
+    {
+        return false;
+    }
+    let Ok(devices) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    let mut render_nodes = devices
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"));
+    let Some(node) = render_nodes
+        .next()
+        .filter(|_| render_nodes.next().is_none())
+    else {
+        return false;
+    };
+    let driver = std::fs::read_link(node.path().join("device/driver")).ok();
+    matches!(
+        driver.as_deref().and_then(std::path::Path::file_name),
+        Some(driver) if driver == "i915" || driver == "xe"
+    )
+}
+
+/// DMA-BUF playback is supported by the Linux EGL video renderer.
+#[cfg(target_os = "linux")]
+pub fn prefer_dmabuf_playback() -> bool {
+    wgpu::Backends::from_env() == Some(wgpu::Backends::GL)
 }
 
 /// Aspect-correct (contain) destination rectangle as fractions of the viewport:
@@ -157,7 +192,7 @@ pub fn letterbox(video_w: f32, video_h: f32, view_w: f32, view_h: f32) -> [f32; 
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 struct Params {
     dest: [f32; 4],
     tex: [f32; 4],
@@ -179,19 +214,27 @@ struct Targets {
     height: u32,
     tex: Vec<wgpu::Texture>,
     bind_group: wgpu::BindGroup,
+    imported: bool,
 }
 
 /// GPU video renderer. Create once per device; call [`upload`](Self::upload) for each new frame and
 /// [`prepare`](Self::prepare) + [`draw`](Self::draw) on every redraw.
 pub struct VideoRenderer {
-    pipeline: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    pipelines: [Option<wgpu::RenderPipeline>; 4],
+    active_pipeline: usize,
+    target_format: wgpu::TextureFormat,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params_buf: wgpu::Buffer,
+    last_params: Option<Params>,
     dummy: wgpu::TextureView,
-    srgb_target: bool,
     max_dim: u32,
     targets: Option<Targets>,
+    #[cfg(target_os = "linux")]
+    dmabuf: std::sync::OnceLock<Option<dmabuf::Importer>>,
     yuv: YuvParams,
     mode: u32,
     visible: bool,
@@ -252,38 +295,10 @@ impl VideoRenderer {
                 tex_entry(4),
             ],
         });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("kinora-video-pl"),
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("kinora-video"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("kinora-video-sampler"),
@@ -324,14 +339,21 @@ impl VideoRenderer {
         );
         let dummy = dummy_tex.create_view(&Default::default());
         Self {
-            pipeline,
+            device: device.clone(),
+            pipelines: [None, None, None, None],
+            active_pipeline: 0,
+            target_format,
+            shader,
+            pipeline_layout,
             layout,
             sampler,
             params_buf,
+            last_params: None,
             dummy,
-            srgb_target: target_format.is_srgb(),
             max_dim: device.limits().max_texture_dimension_2d,
             targets: None,
+            #[cfg(target_os = "linux")]
+            dmabuf: std::sync::OnceLock::new(),
             yuv: YuvParams::new(ColorSpace::Bt709, ColorRange::Limited),
             mode: MODE_NV12,
             visible: false,
@@ -368,6 +390,68 @@ impl VideoRenderer {
         if w > self.max_dim || h > self.max_dim {
             return Err(UploadError::TooLarge);
         }
+        let imported = self.import_planes(device, frame);
+        if let Some(tex) = imported {
+            self.targets = Some(self.bind_targets(device, frame, tex, true));
+        } else {
+            self.upload_cpu_planes(device, queue, frame)?;
+        }
+        self.mode = match frame.format {
+            PixelFormat::Nv12 => MODE_NV12,
+            PixelFormat::I420 => MODE_I420,
+            PixelFormat::P010 => MODE_P010,
+            PixelFormat::I010 => MODE_I010,
+            PixelFormat::Rgba8 => MODE_RGBA,
+        };
+        self.yuv = YuvParams::new(frame.color_space, frame.color_range);
+        self.visible = true;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn import_planes(
+        &self,
+        device: &wgpu::Device,
+        frame: &VideoFrame,
+    ) -> Option<Vec<wgpu::Texture>> {
+        let surface = frame.dmabuf.as_ref()?;
+        let textures = self
+            .dmabuf
+            .get_or_init(|| dmabuf::Importer::new(device))
+            .as_ref()
+            .and_then(|importer| {
+                importer.import(device, surface, frame.format, frame.width, frame.height)
+            });
+        if textures.is_none() {
+            // Future frames from this decoder go through the regular download path.
+            surface.disable_import();
+            tracing::debug!(format = ?frame.format, "DMA-BUF import unavailable; using CPU transfer");
+        } else if !self
+            .targets
+            .as_ref()
+            .is_some_and(|targets| targets.imported)
+        {
+            tracing::info!(format = ?frame.format, "presenting VAAPI surfaces through EGL DMA-BUF");
+        }
+        textures
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn import_planes(
+        &self,
+        _device: &wgpu::Device,
+        _frame: &VideoFrame,
+    ) -> Option<Vec<wgpu::Texture>> {
+        None
+    }
+
+    fn upload_cpu_planes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &VideoFrame,
+    ) -> Result<(), UploadError> {
+        let (w, h) = (frame.width, frame.height);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         // (texture format, width, height, bytes per texel) per plane.
         let specs: &[(wgpu::TextureFormat, u32, u32, u32)] = match frame.format {
@@ -392,13 +476,14 @@ impl VideoRenderer {
             PixelFormat::Rgba8 => &[(wgpu::TextureFormat::Rgba8Unorm, w, h, 4)],
         };
         // Validate before touching GPU state.
-        if frame.planes.len() < specs.len() {
+        let planes = frame.cpu_planes();
+        if planes.len() < specs.len() {
             return Err(UploadError::BadPlane {
-                plane: frame.planes.len(),
+                plane: planes.len(),
             });
         }
         for (i, &(_, pw, ph, bpp)) in specs.iter().enumerate() {
-            let p = &frame.planes[i];
+            let p = &planes[i];
             let row = (pw * bpp) as usize;
             let need = (ph as usize - 1) * p.stride as usize + row;
             if (p.stride as usize) < row || p.data.len() < need {
@@ -406,7 +491,7 @@ impl VideoRenderer {
             }
         }
 
-        let reuse = matches!(&self.targets, Some(t) if t.format == frame.format && t.width == w && t.height == h);
+        let reuse = matches!(&self.targets, Some(t) if !t.imported && t.format == frame.format && t.width == w && t.height == h);
         if !reuse {
             let tex: Vec<wgpu::Texture> = specs
                 .iter()
@@ -421,55 +506,18 @@ impl VideoRenderer {
                     )
                 })
                 .collect();
-            let views: Vec<wgpu::TextureView> = tex
-                .iter()
-                .map(|t| t.create_view(&Default::default()))
-                .collect();
-            let v = |i: usize| views.get(i).unwrap_or(&self.dummy);
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("kinora-video-bg"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.params_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(v(0)),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(v(1)),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(v(2)),
-                    },
-                ],
-            });
-            self.targets = Some(Targets {
-                format: frame.format,
-                width: w,
-                height: h,
-                tex,
-                bind_group,
-            });
+            self.targets = Some(self.bind_targets(device, frame, tex, false));
         }
         let targets = self.targets.as_ref().expect("targets just created");
         for (i, &(_, pw, ph, _)) in specs.iter().enumerate() {
-            let p = &frame.planes[i];
+            let p = &planes[i];
             queue.write_texture(
                 targets.tex[i].as_image_copy(),
                 &p.data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(p.stride),
-                    rows_per_image: NonZeroU32::new(ph).map(NonZeroU32::get),
+                    rows_per_image: Some(ph),
                 },
                 wgpu::Extent3d {
                     width: pw,
@@ -478,22 +526,61 @@ impl VideoRenderer {
                 },
             );
         }
-        self.mode = match frame.format {
-            PixelFormat::Nv12 => MODE_NV12,
-            PixelFormat::I420 => MODE_I420,
-            PixelFormat::P010 => MODE_P010,
-            PixelFormat::I010 => MODE_I010,
-            PixelFormat::Rgba8 => MODE_RGBA,
-        };
-        self.yuv = YuvParams::new(frame.color_space, frame.color_range);
-        self.visible = true;
         Ok(())
+    }
+
+    fn bind_targets(
+        &self,
+        device: &wgpu::Device,
+        frame: &VideoFrame,
+        tex: Vec<wgpu::Texture>,
+        imported: bool,
+    ) -> Targets {
+        let views: Vec<wgpu::TextureView> = tex
+            .iter()
+            .map(|t| t.create_view(&Default::default()))
+            .collect();
+        let v = |i: usize| views.get(i).unwrap_or(&self.dummy);
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("kinora-video-bg"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.params_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(v(0)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(v(1)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(v(2)),
+                },
+            ],
+        });
+        Targets {
+            format: frame.format,
+            width: frame.width,
+            height: frame.height,
+            tex,
+            bind_group,
+            imported,
+        }
     }
 
     /// Update the uniform buffer for the viewport the video will be drawn into.
     /// `view_logical` is the widget size (for aspect), `view_physical` the pixel size (to detect 1:1).
     pub fn prepare(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         view_logical: (f32, f32),
         view_physical: (f32, f32),
@@ -512,7 +599,7 @@ impl VideoRenderer {
 
     /// [`prepare`](Self::prepare) with an optional horizontal mirror (self-view camera tiles).
     pub fn prepare_mirrored(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         view_logical: (f32, f32),
         view_physical: (f32, f32),
@@ -527,28 +614,48 @@ impl VideoRenderer {
         let dest_px_h = (dest[3] - dest[1]) * view_physical.1;
         let one_to_one = (dest_px_w - w).abs() < 0.75 && (dest_px_h - h).abs() < 0.75;
         let cubic = scaling == Scaling::Bicubic && !one_to_one;
+        let rounded = corner_radius_px > 0.0;
+        self.prepare_pipeline(rounded, cubic);
         let params = Params {
             dest,
             tex: [w, h, 1.0 / w, 1.0 / h],
             yuv: self.yuv.yuv,
             coef: self.yuv.coef,
             view: [view_physical.0, view_physical.1, corner_radius_px, 0.0],
-            flags: [
-                self.mode,
-                cubic as u32,
-                self.srgb_target as u32,
-                mirror as u32,
-            ],
+            flags: [self.mode, mirror as u32, 0, 0],
         };
-        queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        // Queue writes allocate staging memory. The same uniforms apply to most frames in
+        // a video, and can stay in the GPU buffer until the colour or geometry changes.
+        if self.last_params != Some(params) {
+            queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+            self.last_params = Some(params);
+        }
+    }
+
+    fn prepare_pipeline(&mut self, rounded: bool, cubic: bool) {
+        self.active_pipeline = 2 * usize::from(rounded) + usize::from(cubic);
+        self.pipelines[self.active_pipeline].get_or_insert_with(|| {
+            create_pipeline(
+                &self.device,
+                &self.shader,
+                &self.pipeline_layout,
+                self.target_format,
+                rounded,
+                cubic,
+            )
+        });
     }
 
     /// Draw into a render pass whose viewport is already the target rectangle. Returns whether
     /// anything was drawn.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> bool {
-        match (&self.targets, self.visible) {
-            (Some(t), true) => {
-                pass.set_pipeline(&self.pipeline);
+        match (
+            &self.targets,
+            self.visible,
+            &self.pipelines[self.active_pipeline],
+        ) {
+            (Some(t), true, Some(pipeline)) => {
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &t.bind_group, &[]);
                 pass.draw(0..4, 0..1);
                 true
@@ -556,6 +663,51 @@ impl VideoRenderer {
             _ => false,
         }
     }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    rounded: bool,
+    cubic: bool,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kinora-video"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[
+                    ("rounded", f64::from(rounded)),
+                    ("cubic", f64::from(cubic)),
+                    ("srgb_target", f64::from(format.is_srgb())),
+                ],
+                ..Default::default()
+            },
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: rounded.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
 }
 
 fn create_texture(

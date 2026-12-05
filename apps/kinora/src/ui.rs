@@ -232,13 +232,16 @@ impl App {
             }
         };
         let radius = if pip { t.r_lg } else { 0.0 };
-        let mut layers = stack![
-            container(body)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(style::fill(t.bg, radius))
-                .clip(true)
-        ];
+        let body = container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true);
+        let body = if self.video_clears_window() {
+            body
+        } else {
+            body.style(style::fill(t.bg, radius))
+        };
+        let mut layers = stack![body];
         if let Some(tiles) = self.tiles_layer(t) {
             layers = layers.push(tiles);
         }

@@ -14,14 +14,16 @@ use kinora_core::{
     AudioChunk, Command, Event, MasterClock, MediaInfo, Micros, PlaybackState, SharedAudioParams,
     TrackKind, VideoFrame,
 };
-use kinora_media::{
-    AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source, open_source_reader,
-};
+use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source};
 
 use crate::subs::{SubBatch, SubFeed};
 
 /// A gap this long between presented frames while playing is logged as a stall.
 const STALL_LOG: Duration = Duration::from_millis(500);
+/// Retry promptly while waiting for the decoder or refilling a nearly empty audio ring.
+const PLAYBACK_RETRY: Duration = Duration::from_millis(4);
+/// Keep checking device state and feeding audio during gaps between video frames.
+const PLAYBACK_MAX_WAIT: Duration = Duration::from_millis(20);
 
 mod switch;
 mod tracks;
@@ -132,16 +134,32 @@ struct FrameSlot {
     revision: u64,
     serial: u64,
     frame: Option<Arc<VideoFrame>>,
+    visible: bool,
+    position_updates: bool,
 }
 
 /// Latest video frame, shared with the retained shader widget. Drawing does not send an app
 /// message or rebuild the UI. A seek rejects stale arrivals while keeping the last picture.
-#[derive(Debug, Default, Clone)]
-pub struct FrameFeed(Arc<Mutex<FrameSlot>>);
+#[derive(Debug, Clone)]
+pub struct FrameFeed {
+    slot: Arc<Mutex<FrameSlot>>,
+    redraw: async_channel::Sender<()>,
+}
 
 impl FrameFeed {
+    pub fn set_ui_activity(&self, visible: bool, position_updates: bool) {
+        let mut slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
+        slot.visible = visible;
+        slot.position_updates = position_updates;
+    }
+
+    fn wants_position_updates(&self) -> bool {
+        let slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
+        slot.position_updates
+    }
+
     fn select(&self, session: u64, revision: u64) {
-        let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
         if slot.session != session {
             slot.frame = None;
         }
@@ -150,18 +168,24 @@ impl FrameFeed {
     }
 
     fn publish(&self, session: u64, revision: u64, frame: VideoFrame) -> bool {
-        let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
         if slot.session != session || slot.revision != revision {
             return false;
         }
         let first = slot.frame.is_none();
         slot.serial += 1;
-        slot.frame = Some(Arc::new(frame));
+        let previous = slot.frame.replace(Arc::new(frame));
+        let visible = slot.visible;
+        drop(slot);
+        if visible {
+            let _ = self.redraw.try_send(());
+        }
+        drop(previous);
         first
     }
 
     pub fn snapshot(&self) -> (u64, Option<Arc<VideoFrame>>) {
-        let slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let slot = self.slot.lock().unwrap_or_else(|error| error.into_inner());
         (slot.serial, slot.frame.clone())
     }
 }
@@ -197,7 +221,7 @@ impl std::fmt::Debug for CancelHook {
 }
 
 impl RealEngine {
-    pub fn new(wake: async_channel::Sender<()>) -> Self {
+    pub fn new(wake: async_channel::Sender<()>, redraw: async_channel::Sender<()>) -> Self {
         let (event_tx, events) = mpsc::channel();
         let (switch_event_tx, switch_events) = mpsc::channel();
         Self {
@@ -207,7 +231,10 @@ impl RealEngine {
             requests: None,
             events,
             event_tx,
-            frame: FrameFeed::default(),
+            frame: FrameFeed {
+                slot: Arc::default(),
+                redraw,
+            },
             subs: SubFeed::default(),
             buffering: Arc::new(AtomicBool::new(false)),
             session: 0,
@@ -477,6 +504,36 @@ struct Worker {
 }
 
 impl Worker {
+    fn playback_wait(&self) -> Duration {
+        let Some(session) = &self.session else {
+            return PLAYBACK_RETRY;
+        };
+        if self.state != PlaybackState::Playing
+            || self.switch.is_some()
+            || self.buffering.load(Ordering::Relaxed)
+        {
+            return PLAYBACK_RETRY;
+        }
+        let audio_wait = match &session.audio {
+            Some(audio) => audio
+                .feeder
+                .queued_duration()
+                .saturating_sub(PLAYBACK_MAX_WAIT)
+                .clamp(PLAYBACK_RETRY, PLAYBACK_MAX_WAIT),
+            None if session.pipeline.has_audio() => PLAYBACK_RETRY,
+            None => PLAYBACK_MAX_WAIT,
+        };
+        let video_wait = match &session.early_frame {
+            Some(frame) => {
+                let until = frame.pts.saturating_sub(self.clock.now()).max(0);
+                Duration::from_micros((until as f64 / self.params.rate()) as u64)
+            }
+            None if !session.video_eof => PLAYBACK_RETRY,
+            None => PLAYBACK_MAX_WAIT,
+        };
+        audio_wait.min(video_wait)
+    }
+
     fn run(mut self, requests: crossbeam_channel::Receiver<Request>) {
         let no_events = crossbeam_channel::never();
         let no_deadline = crossbeam_channel::never();
@@ -494,7 +551,7 @@ impl Worker {
             let poll = self.state == PlaybackState::Playing
                 || self.session.as_ref().is_some_and(|session| session.preview);
             let request = if poll {
-                match requests.recv_timeout(Duration::from_millis(4)) {
+                match requests.recv_timeout(self.playback_wait()) {
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         self.update();
                         continue;
@@ -941,7 +998,9 @@ impl Worker {
             self.emit(Event::EndOfStream);
         } else if playing && self.last_position_event.elapsed() >= Duration::from_millis(100) {
             self.last_position_event = Instant::now();
-            self.emit(Event::Position(now.max(0)));
+            if self.frame.wants_position_updates() {
+                self.emit(Event::Position(now.max(0)));
+            }
         }
     }
 }
@@ -1023,60 +1082,71 @@ impl Session {
         };
         let mut target = AudioTarget::default();
         #[cfg(feature = "ffmpeg")]
-        let isolated = kinora_media::remote::enabled()
-            && (reader.is_some()
-                || live.is_some()
-                || matches!(
-                    kinora_media::classify_uri(&uri),
-                    kinora_media::UriKind::File(_) | kinora_media::UriKind::Network { .. }
-                ));
+        let kind = kinora_media::classify_uri(&uri);
+        #[cfg(feature = "ffmpeg")]
+        let isolated = reader.is_some()
+            || live.is_some()
+            || match kind {
+                kinora_media::UriKind::File(_) => kinora_media::remote::local_enabled(),
+                kinora_media::UriKind::Network { .. } => kinora_media::remote::enabled(),
+                _ => false,
+            };
         #[cfg(not(feature = "ffmpeg"))]
         let isolated = false;
         let live_meta = live.as_ref().map(|live| (live.start_us, live.duration_us));
         let probe = || {
             #[cfg(feature = "ffmpeg")]
-            if let Some(live) = live {
-                if !isolated {
-                    return Err(kinora_media::MediaError::Open(
-                        "Quality tiers need the sandboxed decoder.".into(),
-                    ));
-                }
-                return kinora_media::remote::SandboxedSource::open_live_reader(
-                    live.reader,
-                    live.start_us,
-                    interrupt,
-                )
-                .map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
-            }
-            #[cfg(not(feature = "ffmpeg"))]
-            let _ = live;
-            // Together streams come from a reader. The sandboxed worker decodes them too,
-            // with this process serving its byte requests.
-            if let Some((reader, size)) = reader {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned());
-                #[cfg(feature = "ffmpeg")]
-                if isolated {
-                    return kinora_media::remote::SandboxedSource::open_reader(
-                        reader,
-                        name.as_deref(),
-                        size,
+            {
+                use kinora_media::{UriKind, ffmpeg::FfmpegSource, remote::SandboxedSource};
+
+                if let Some(live) = live {
+                    return SandboxedSource::open_live_reader(
+                        live.reader,
+                        live.start_us,
                         interrupt,
                     )
                     .map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
                 }
-                return open_source_reader(reader, name.as_deref(), size);
+                if let Some((reader, size)) = reader {
+                    let name = path.file_name().map(|name| name.to_string_lossy());
+                    return SandboxedSource::open_reader(reader, name.as_deref(), size, interrupt)
+                        .map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
+                }
+                match kind {
+                    UriKind::File(file) => {
+                        let file = if uri.contains("://") { &file } else { path };
+                        return if isolated {
+                            SandboxedSource::open_file(file, interrupt).map(|source| {
+                                Box::new(source) as Box<dyn kinora_media::MediaSource>
+                            })
+                        } else {
+                            let source = FfmpegSource::open_file(file, interrupt)?;
+                            #[cfg(target_os = "linux")]
+                            let source = {
+                                let mut source = source;
+                                source.set_dmabuf_output(kinora_render::prefer_dmabuf_playback());
+                                source
+                            };
+                            Ok(Box::new(source))
+                        };
+                    }
+                    UriKind::Network { .. } => {
+                        return if isolated {
+                            SandboxedSource::open(&uri, interrupt).map(|source| {
+                                Box::new(source) as Box<dyn kinora_media::MediaSource>
+                            })
+                        } else {
+                            FfmpegSource::open_interruptible(&uri, interrupt).map(|source| {
+                                Box::new(source) as Box<dyn kinora_media::MediaSource>
+                            })
+                        };
+                    }
+                    _ => {}
+                }
             }
-            #[cfg(feature = "ffmpeg")]
-            if isolated {
-                use kinora_media::remote::SandboxedSource;
-                let source = if uri.contains("://") {
-                    SandboxedSource::open(&uri, interrupt)
-                } else {
-                    SandboxedSource::open_file(path, interrupt)
-                };
-                return source.map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
+            #[cfg(not(feature = "ffmpeg"))]
+            if let Some((reader, size)) = reader {
+                return kinora_media::open_source_reader(reader, None, size);
             }
             open_source(&uri, target)
         };
@@ -1127,16 +1197,18 @@ impl Session {
             queues.video_frames = 4;
             queues.video_packets = 256;
             queues.audio_packets = 512;
-        } else if isolated {
-            // These slots already contain full decoded frames.
-            queues.video_packets = 1;
+        } else {
             let info = source.info();
             queues.video_frames = if info.width >= 3840 || info.height >= 2160 {
                 2
             } else {
                 3
             };
-            queues.audio_packets = 4;
+            if isolated {
+                // These packet slots already contain full decoded frames.
+                queues.video_packets = 1;
+                queues.audio_packets = 4;
+            }
         }
         let pipeline =
             Pipeline::start_with(source, target, queues).map_err(|err| err.to_string())?;
@@ -1569,9 +1641,46 @@ mod tests {
     }
 
     #[test]
+    fn redraw_requests_follow_new_frames_and_coalesce() {
+        let (redraw, requests) = async_channel::bounded(1);
+        let feed = FrameFeed {
+            slot: Arc::default(),
+            redraw,
+        };
+        let frame = |pts| VideoFrame {
+            pts,
+            width: 1,
+            height: 1,
+            format: kinora_core::PixelFormat::Rgba8,
+            color_space: Default::default(),
+            color_range: Default::default(),
+            planes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            dmabuf: None,
+        };
+
+        feed.select(1, 2);
+        feed.publish(1, 2, frame(0));
+        assert!(requests.is_empty());
+
+        feed.set_ui_activity(true, false);
+        feed.publish(1, 1, frame(10));
+        assert!(requests.is_empty());
+
+        feed.publish(1, 2, frame(20));
+        feed.publish(1, 2, frame(150));
+        assert_eq!(requests.try_recv(), Ok(()));
+        assert!(requests.is_empty());
+        assert_eq!(feed.snapshot().1.unwrap().pts, 150);
+
+        feed.publish(1, 2, frame(185));
+        assert_eq!(requests.try_recv(), Ok(()));
+    }
+
+    #[test]
     fn synthetic_transport_seeks_stops_and_reaches_end() {
         let (wake, _rx) = async_channel::bounded(1);
-        let mut engine = RealEngine::new(wake);
+        let mut engine = RealEngine::new(wake, async_channel::bounded(1).0);
         engine.command(Command::SetMuted(true));
         engine.open(Path::new("synthetic://test?duration=2"));
         wait_for_event(&mut engine, |event| matches!(event, Event::Opened(_)));

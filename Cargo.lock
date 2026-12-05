@@ -3486,13 +3486,14 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kinora"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-channel",
  "blake3",
  "bytes",
  "crossbeam-channel",
  "iced",
+ "iced_runtime",
  "image",
  "kinora-audio",
  "kinora-capture",
@@ -3518,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-audio"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpal",
  "criterion",
@@ -3531,7 +3532,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-capture"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -3544,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "crossbeam-channel",
@@ -3554,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-image"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "criterion",
  "fast_image_resize",
@@ -3569,7 +3570,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-media"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytes",
  "crossbeam-channel",
@@ -3591,17 +3592,19 @@ dependencies = [
 
 [[package]]
 name = "kinora-render"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytemuck",
+ "glow",
  "iced",
  "kinora-core",
+ "tracing",
  "wgpu",
 ]
 
 [[package]]
 name = "kinora-subtitle"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "encoding_rs",
  "serde_json",
@@ -3612,7 +3615,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-theme"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3621,7 +3624,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-together"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-channel",
  "blake3",
@@ -3641,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-voice"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpal",
  "criterion",

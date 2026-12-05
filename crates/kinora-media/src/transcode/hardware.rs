@@ -12,7 +12,7 @@ pub(super) fn configure(name: &str, encoder: &mut codec::encoder::video::Video) 
     }
     if !crate::ffmpeg::hw::vaapi_available() {
         return Err(MediaError::Ffmpeg(
-            "VAAPI is unavailable (libva-drm.so.2 not found)".into(),
+            "VAAPI is unavailable with the installed libva".into(),
         ));
     }
     let mut device = ptr::null_mut();

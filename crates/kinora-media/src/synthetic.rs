@@ -344,6 +344,8 @@ impl Template {
         debug_assert_eq!(y.len(), w * h);
 
         VideoFrame {
+            #[cfg(target_os = "linux")]
+            dmabuf: None,
             pts: frame_pts(idx),
             width: WIDTH,
             height: HEIGHT,

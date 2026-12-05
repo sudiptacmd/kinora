@@ -11,8 +11,8 @@
   <description>
     <p>
       Kinora is an open-source media player and photo viewer written in Rust. It plays practically
-      any audio and video format through FFmpeg, opens photos instantly, and decodes untrusted media
-      in a sandboxed helper process.
+      any audio and video format through FFmpeg, opens photos instantly, and isolates network playback
+      and Watch Together streams in decoder workers.
     </p>
     <ul>
       <li>Wide format coverage, hardware decoding and subtitles (SRT, ASS/SSA, WebVTT, bitmap)</li>
