@@ -50,7 +50,7 @@ image = { version = "0.25", default-features = false }
 jxl-oxide = "0.12"
 kamadak-exif = "0.6"
 fast_image_resize = { version = "6", features = ["rayon"] }
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
