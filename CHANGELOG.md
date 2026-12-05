@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-05
+
 ### Changed
 - Local playback uses hardware decoding where available and falls back to software. Set
   `KINORA_SANDBOX_LOCAL=1` to use the isolated software decoder for local files.
@@ -119,7 +121,8 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/sudiptacmd/kinora/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/sudiptacmd/kinora/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/sudiptacmd/kinora/compare/v0.2.0-beta...v0.2.1
 [0.2.0-beta]: https://github.com/sudiptacmd/kinora/compare/v0.1.0-beta...v0.2.0-beta
