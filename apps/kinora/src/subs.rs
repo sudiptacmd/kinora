@@ -4,7 +4,6 @@
 //! Everything slow (directory scans, parsing, network) runs off the UI thread; the UI thread
 //! only does binary-search lookups and rebuilds the visible cue list when a cue boundary passes.
 
-mod feed;
 pub mod online;
 pub mod render;
 
@@ -19,7 +18,6 @@ use kinora_core::{Command, MediaInfo, Micros, TrackInfo, TrackKind};
 use kinora_subtitle::online::{Quota, SubtitleResult};
 use kinora_subtitle::{Track, find_sidecar_subtitles, normalize_language, parse_any};
 
-pub use self::feed::{SubBatch, SubFeed};
 use self::online::{Downloaded, Keys, SearchOutcome, SearchParams};
 use self::render::{AssContext, RenderCue, cue_to_render, decode_event};
 #[cfg(debug_assertions)]
@@ -27,6 +25,7 @@ use crate::app::ExtraMsg;
 use crate::app::{App, Menu, Message, View};
 use crate::config::Config;
 use crate::keymap::Action;
+pub use kinora_player::subs_feed::SubBatch;
 
 /// Subtitle delay step of the Z / X keys.
 pub const SUB_DELAY_STEP: Micros = 100_000;

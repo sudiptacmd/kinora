@@ -536,6 +536,13 @@ impl Output<'_> {
                 }),
             )
         }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            // The isolated decoder worker is not available on this platform (Android's app sandbox
+            // plays that role); `remote::enabled()` is false there, so this is never reached.
+            let _ = (reply, len);
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
     }
 
     #[cfg(target_os = "linux")]

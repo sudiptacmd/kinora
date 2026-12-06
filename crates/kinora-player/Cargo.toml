@@ -1,0 +1,29 @@
+[package]
+name = "kinora-player"
+description = "Kinora playback engine shared by the desktop and Android apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+ffmpeg = ["kinora-media/ffmpeg"]
+
+[dependencies]
+kinora-core.workspace = true
+kinora-media.workspace = true
+kinora-audio.workspace = true
+kinora-together.workspace = true
+kinora-voice.workspace = true
+async-channel = "2"
+crossbeam-channel.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kinora-render.workspace = true
+
+[lints]
+workspace = true

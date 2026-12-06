@@ -1,0 +1,29 @@
+[package]
+name = "kinora-android"
+description = "Kinora for Android: JNI bridge between the Kotlin app and the Rust playback engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Only does anything when built for Android (`cargo ndk`); on other targets it compiles to an empty library
+# so `cargo test --workspace` on the desktop is unaffected.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+kinora-core.workspace = true
+kinora-media = { workspace = true, features = ["ffmpeg"] }
+kinora-player = { workspace = true, features = ["ffmpeg"] }
+async-channel = "2"
+crossbeam-channel.workspace = true
+jni = "0.21"
+ndk = { version = "0.9", features = ["api-level-26"] }
+ndk-context = "0.1"
+serde_json = "1"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-android = "0.2"
+
+[lints]
+workspace = true

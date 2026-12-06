@@ -16,7 +16,7 @@ use kinora_core::{
 };
 use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source};
 
-use crate::subs::{SubBatch, SubFeed};
+use crate::subs_feed::{SubBatch, SubFeed};
 
 /// A gap this long between presented frames while playing is logged as a stall.
 const STALL_LOG: Duration = Duration::from_millis(500);

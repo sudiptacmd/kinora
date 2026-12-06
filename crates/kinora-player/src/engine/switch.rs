@@ -63,6 +63,16 @@ pub struct SwitchSpec {
     pub cancel: Option<Box<dyn Fn() + Send>>,
 }
 
+impl std::fmt::Debug for SwitchSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwitchSpec")
+            .field("id", &self.id)
+            .field("start_us", &self.start_us)
+            .field("jump", &self.jump)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Progress of a requested switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchEvent {
