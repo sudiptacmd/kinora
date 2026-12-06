@@ -11,9 +11,14 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import io.github.sudiptacmd.kinora.core.PlayState
+import io.github.sudiptacmd.kinora.ui.about.AboutScreen
 import io.github.sudiptacmd.kinora.ui.home.HomeScreen
+import io.github.sudiptacmd.kinora.ui.photo.PhotoScreen
 import io.github.sudiptacmd.kinora.ui.player.PlayerScreen
 import io.github.sudiptacmd.kinora.ui.theme.KinoraTheme
 
@@ -39,6 +44,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val uri: Uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
+        if ((intent?.type ?: contentResolver.getType(uri))?.startsWith("image/") == true) {
+            model.openPhotos(listOf(uri))
+            return
+        }
         model.open(uri)
         // Debug builds only (test automation): `--es subs <file>` loads a subtitle file once the media is open.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
@@ -50,9 +59,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun KinoraRoot(model: KinoraViewModel) {
     val state by model.player.state.collectAsState()
+    val photos by model.photos.collectAsState()
     val recents by model.recents.collectAsState()
     val context = LocalContext.current
-    if (state.hasMedia) {
+    var about by remember { mutableStateOf(false) }
+    val photoSet = photos
+    if (about) {
+        BackHandler { about = false }
+        AboutScreen(onClose = { about = false })
+    } else if (photoSet != null) {
+        BackHandler { model.closePhotos() }
+        PhotoScreen(photoSet.uris, photoSet.index, onClose = model::closePhotos)
+    } else if (state.hasMedia) {
         BackHandler { model.close() }
         PlayerScreen(model.player, onClose = model::close)
     } else {
@@ -65,8 +83,13 @@ private fun KinoraRoot(model: KinoraViewModel) {
                 }
                 model.open(uri)
             },
+            onOpenPhotos = { uris ->
+                uris.forEach { runCatching { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                model.openPhotos(uris)
+            },
             onOpenRecent = { model.open(Uri.parse(it.uri)) },
             onForget = { model.forget(it.uri) },
+            onAbout = { about = true },
         )
     }
 }

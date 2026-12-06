@@ -17,6 +17,9 @@ class KinoraViewModel(app: Application) : AndroidViewModel(app) {
     private val store = RecentStore(app)
     private var current: Uri? = null
 
+    private val _photos = MutableStateFlow<PhotoSet?>(null)
+    val photos: StateFlow<PhotoSet?> = _photos.asStateFlow()
+
     private val _recents = MutableStateFlow(store.all())
     val recents: StateFlow<List<Recent>> = _recents.asStateFlow()
 
@@ -39,6 +42,12 @@ class KinoraViewModel(app: Application) : AndroidViewModel(app) {
         _recents.value = store.all()
     }
 
+    fun openPhotos(uris: List<Uri>, index: Int = 0) {
+        if (uris.isNotEmpty()) _photos.value = PhotoSet(uris, index)
+    }
+
+    fun closePhotos() { _photos.value = null }
+
     fun close() {
         saveProgress()
         player.stop()
@@ -54,3 +63,5 @@ class KinoraViewModel(app: Application) : AndroidViewModel(app) {
         saveProgress()
     }
 }
+
+data class PhotoSet(val uris: List<Uri>, val index: Int)

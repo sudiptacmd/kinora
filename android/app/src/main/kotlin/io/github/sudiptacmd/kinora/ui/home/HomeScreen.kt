@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -42,10 +43,13 @@ fun HomeScreen(
     recents: List<Recent>,
     error: String?,
     onOpen: (Uri) -> Unit,
+    onOpenPhotos: (List<Uri>) -> Unit,
     onOpenRecent: (Recent) -> Unit,
     onForget: (Recent) -> Unit,
+    onAbout: () -> Unit,
 ) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) onOpenPhotos(uris) }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
@@ -56,7 +60,11 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
                     KIcon(R.drawable.ic_film, null, tint = KinoraColors.Accent, size = 28.dp)
                     Spacer(Modifier.size(10.dp))
-                    Text("Kinora", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
+                    Text("Kinora", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
+                    Box(
+                        Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable(role = Role.Button, onClickLabel = "About and licenses", onClick = onAbout),
+                        contentAlignment = Alignment.Center,
+                    ) { KIcon(R.drawable.ic_info, "About", tint = KinoraColors.TextMuted) }
                 }
             }
             item {
@@ -75,6 +83,16 @@ fun HomeScreen(
                     KIcon(R.drawable.ic_folder_open, null, tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.size(10.dp))
                     Text("Open a video", style = MaterialTheme.typography.titleSmall)
+                }
+                OutlinedButton(
+                    onClick = { photoPicker.launch(arrayOf("image/*")) },
+                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    KIcon(R.drawable.ic_slideshow, null, tint = MaterialTheme.colorScheme.onBackground)
+                    Spacer(Modifier.size(10.dp))
+                    Text("Open photos", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
                 }
                 if (error != null) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))
