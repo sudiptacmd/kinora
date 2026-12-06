@@ -36,3 +36,21 @@ dialog, subtitle search, 720x450 Cinema.
 
 Performance: no per-frame work was added. The black video bed is a static container; chrome fade, auto-hide and the
 0% paused CPU path are untouched.
+
+## Round 2 (2026-12-07): contrast and text size
+Checked all four themes numerically (text, muted, accent, danger, success, focus, seek track all pass WCAG AA).
+- **Fixed:** input and unselected-chip outlines were 1.6-2.2:1 against their surroundings (WCAG 1.4.11 asks 3:1).
+  New derived `Tokens::edge` (faintest text-colour mix that reads 3:1 on background, surface and surface_alt) is used by
+  text inputs, settings chips and Watch Together chips; unit-tested for every built-in theme.
+- **Fixed:** smallest text size 11 -> 12 px in all themes (captions, hints, the new Connection lines).
+- **Added earlier today:** Watch Together Connection block (upload, download, ping, loss).
+- **Still open, cannot be fixed in iced 0.14:** buttons take no keyboard focus (#15) and there is no screen-reader
+  tree (iced has no AccessKit support), so assistive-tech names and focus rings need a toolkit change or a custom
+  focus layer. Not attempted. The skill's `impeccable context` launcher was not run (it downloads a binary).
+- **Volume with the mouse:** a slider is now always visible next to the speaker (wide layouts), and the mouse wheel
+  over the video or the speaker changes volume in 5 % steps with a toast. It used to live behind an unhinted right
+  click on the speaker.
+- **Click targets:** shortcut-editor Replace/Cancel, per-person gain reset (28 -> 32 px) and reaction picks enlarged.
+- Round-2 method note: done by reading code and screenshots (Midnight and Daylight, Cinema and Classic captured in
+  `target/ux/pol`), without the impeccable skill, which was removed at the owner's request. Daylight and Classic
+  shots were captured but not reviewed in detail.

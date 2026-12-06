@@ -65,6 +65,8 @@ pub struct Participant {
     pub cam_allowed: bool,
     pub cam_cap: Option<CamTier>,
     pub cam_limit: CamLimit,
+    /// Host only: speed and loss of this guest's connection to me.
+    pub link: kinora_core::rt::LinkRates,
     /// Smoothed speaking ring, 0.0 to 1.0.
     pub ring: f32,
 }
@@ -87,6 +89,7 @@ impl Participant {
             cam_allowed: true,
             cam_cap: None,
             cam_limit: CamLimit::Full,
+            link: kinora_core::rt::LinkRates::default(),
             ring: 0.0,
         }
     }
@@ -236,6 +239,8 @@ pub struct State {
     pub fake: bool,
     pub svc: Services,
     pub parts: Vec<Participant>,
+    /// One meter per guest connection, for the host's per-guest speeds.
+    link_meters: std::collections::HashMap<u8, kinora_core::rt::LinkMeter>,
     pub tiles: TileSet,
     pub tiles_hidden: bool,
     /// Voice-only mode: every tile is an avatar chip.
@@ -461,6 +466,7 @@ impl State {
             fake,
             svc,
             parts: vec![Participant::new(me, "You", true)],
+            link_meters: Default::default(),
             tiles: TileSet::new(preset),
             tiles_hidden: false,
             collapsed: false,
@@ -1420,6 +1426,13 @@ impl State {
             part.host = p.id.is_host();
             part.signal = live::quality_of_route(p.route_quality.rtt_ms, p.route_quality.loss);
             part.rtt_ms = p.route_quality.rtt_ms;
+            if !you && !p.id.is_host() {
+                part.link = self
+                    .link_meters
+                    .entry(p.id.0)
+                    .or_default()
+                    .observe(std::time::Instant::now(), &p.route_quality);
+            }
             part.tier = p.quality.choice;
             part.mic_allowed = p.policy.is_none_or(|x| x.allow_mic);
             part.cam_allowed = p.policy.is_none_or(|x| x.allow_cam);
@@ -1650,6 +1663,11 @@ impl App {
                 direct: Some(true),
                 rtt_ms: Some(34),
                 buffered_bytes: 14 * 1_048_576,
+                link: kinora_core::rt::LinkRates {
+                    up_bps: 410_000,
+                    down_bps: 3_200_000,
+                    loss: 0.01,
+                },
             });
         } else {
             self.tg

@@ -31,7 +31,7 @@ border_width = 1
 
 [typography]
 font_family = "Manrope"
-size_xs = 11
+size_xs = 12
 size_sm = 13
 size_md = 14
 size_lg = 17

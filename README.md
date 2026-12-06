@@ -10,7 +10,7 @@ Kinora is a free, open-source media player and photo viewer for Windows, macOS a
 ## Download
 
 Use the [download page][download] for installation and verification instructions, or go
-straight to [GitHub Releases][releases]. The first public release, `v0.1.0-beta`, is a beta.
+straight to [GitHub Releases][releases]. From v0.5, **Linux is stable; Windows and macOS are beta**.
 
 - **Windows (x64 and ARM64)** — MSI installer or portable ZIP.
 - **macOS (Intel and Apple silicon)** — one universal DMG.

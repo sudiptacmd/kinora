@@ -103,6 +103,8 @@ pub enum Message {
     Next,
     Prev,
     SetVolume(f32),
+    /// Mouse wheel over the video or the speaker: one notch is 5 %.
+    VolumeWheel(iced::mouse::ScrollDelta),
     ToggleMute,
     SetRate(f64),
     ToggleFullscreen,
@@ -1347,6 +1349,18 @@ impl App {
                     return self.open(p);
                 } else {
                     self.goto_chapter(false);
+                }
+            }
+            Message::VolumeWheel(delta) => {
+                let notches = match delta {
+                    iced::mouse::ScrollDelta::Lines { y, .. } => y,
+                    iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                };
+                if notches != 0.0 {
+                    let v = self.cfg.volume + notches.clamp(-3.0, 3.0) * 0.05;
+                    self.set_volume(v);
+                    self.toast(format!("Volume {:.0}%", self.cfg.volume * 100.0));
+                    return self.save_config_debounced();
                 }
             }
             Message::SetVolume(v) => {

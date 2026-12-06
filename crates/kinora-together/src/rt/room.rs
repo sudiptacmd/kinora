@@ -605,7 +605,7 @@ impl Room {
         let mut data = self.data();
         if let Some(id) = remote {
             if let Ok(peer) = data.peer_mut(id) {
-                peer.uplink_probe = Some((Instant::now(), bps));
+                peer.uplink_probe = Some(smooth_probe(peer.uplink_probe, bps));
                 data.update_roster();
                 self.publish(&data);
             }
@@ -617,7 +617,7 @@ impl Room {
     pub(crate) fn downlink_probe(&self, id: ParticipantId, bps: u64) {
         let mut data = self.data();
         if let Ok(peer) = data.peer_mut(id) {
-            peer.downlink_probe = Some((Instant::now(), bps));
+            peer.downlink_probe = Some(smooth_probe(peer.downlink_probe, bps));
             data.update_roster();
             self.publish(&data);
         }
@@ -809,6 +809,20 @@ impl MovieBudget {
             _ => transcoded.unwrap_or(original_bps),
         }
     }
+}
+
+/// Fold a new camera-probe result into the last one. The probe is a few KiB, so on a slow or
+/// laggy link one result swings wildly (and a timeout reports 1 bit/s): a single bad sample
+/// halves the estimate instead of zeroing it, and a good one recovers it at once.
+fn smooth_probe(prev: Option<(Instant, u64)>, bps: u64) -> (Instant, u64) {
+    let now = Instant::now();
+    let fresh = prev.filter(|(at, _)| now.duration_since(*at) <= Duration::from_secs(12));
+    let bps = match fresh {
+        Some((_, old)) if bps <= 1 => (old / 2).max(1),
+        Some((_, old)) => bps.max(old / 4 * 3),
+        None => bps,
+    };
+    (now, bps)
 }
 
 impl Peer {

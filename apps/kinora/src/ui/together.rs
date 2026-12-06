@@ -53,6 +53,19 @@ fn route_text(quality: Option<Quality>) -> String {
     }
 }
 
+/// Throughput as Mbit/s, or kbit/s below one megabit.
+fn speed_text(bps: u64) -> String {
+    if bps >= 1_000_000 {
+        format!("{:.1} Mbit/s", bps as f64 / 1_000_000.0)
+    } else {
+        format!("{} kbit/s", bps / 1000)
+    }
+}
+
+fn loss_text(loss: f32) -> String {
+    format!("{:.0}%", (loss * 100.0).clamp(0.0, 100.0))
+}
+
 fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
@@ -116,6 +129,7 @@ impl App {
         let mut body = column![top].width(Length::Fill).height(Length::Fill);
         if matches!(room.phase, Phase::Hosting | Phase::Guest) {
             body = body
+                .push(self.connection_block(t))
                 .push(space().height(24))
                 .push(if self.rt.fake || self.rt.live.is_some() {
                     self.rt_roster(t)
@@ -265,6 +279,83 @@ impl App {
         col.into()
     }
 
+    /// Live speed, ping and loss. A guest sees their own link; the host sees the total over all
+    /// guests and one line per guest, to tell whose connection is struggling.
+    fn connection_block(&self, t: Tokens) -> El<'_> {
+        let room = &self.tg.room;
+        let mut col = column![].spacing(4);
+        if room.hosting() {
+            let guests: Vec<_> = self.rt.parts.iter().filter(|p| !p.you && !p.host).collect();
+            if guests.is_empty() {
+                return col.into();
+            }
+            let up: u64 = guests.iter().map(|p| p.link.up_bps).sum();
+            let down: u64 = guests.iter().map(|p| p.link.down_bps).sum();
+            col = col
+                .push(txt("Connection", t.md, t.text).font(style::bold()))
+                .push(txt(
+                    format!(
+                        "Upload {}  ·  Download {}",
+                        speed_text(up),
+                        speed_text(down)
+                    ),
+                    t.sm,
+                    t.text,
+                ));
+            for p in guests {
+                col = col.push(txt(
+                    format!(
+                        "{}: {} ms · {} loss · ↑ {} ↓ {}",
+                        p.name,
+                        p.rtt_ms,
+                        loss_text(p.link.loss),
+                        speed_text(p.link.up_bps),
+                        speed_text(p.link.down_bps),
+                    ),
+                    t.xs,
+                    if p.link.loss > 0.05 || p.rtt_ms > 250 {
+                        t.danger
+                    } else {
+                        t.muted
+                    },
+                ));
+            }
+        } else if let Some(q) = room.quality {
+            let ping = q.rtt_ms.map_or("–".to_owned(), |ms| format!("{ms} ms"));
+            col = col
+                .push(txt("Connection", t.md, t.text).font(style::bold()))
+                .push(txt(
+                    format!(
+                        "Upload {}  ·  Download {}",
+                        speed_text(q.link.up_bps),
+                        speed_text(q.link.down_bps)
+                    ),
+                    t.sm,
+                    t.text,
+                ))
+                .push(txt(
+                    format!("Ping {ping}  ·  Loss {}", loss_text(q.link.loss)),
+                    t.sm,
+                    if q.link.loss > 0.05 {
+                        t.danger
+                    } else {
+                        t.muted
+                    },
+                ))
+                .push(txt(
+                    "Current traffic, not your line's top speed.",
+                    t.xs,
+                    t.muted,
+                ));
+        }
+        container(col)
+            .padding(Padding {
+                top: 16.0,
+                ..Padding::ZERO
+            })
+            .into()
+    }
+
     fn guest_notes(&self, t: Tokens) -> El<'_> {
         let room = &self.tg.room;
         let mut col = column![txt("The host controls playback.", t.sm, t.muted)].spacing(4);
@@ -333,7 +424,7 @@ impl App {
             for (i, emoji) in room::REACTIONS.iter().enumerate() {
                 picks = picks.push(
                     button(txt(*emoji, t.lg, t.text))
-                        .padding([4, 8])
+                        .padding([7, 10])
                         .style(style::ghost(t))
                         .on_press(msg(TogetherMsg::React(i))),
                 );
@@ -449,11 +540,7 @@ fn mini_chip<'a>(t: Tokens, label: &'a str, selected: bool, msg: Message) -> El<
         s.border = iced::Border::default()
             .rounded(t.r_sm)
             .width(if selected { 2.0 } else { 1.0 })
-            .color(if selected {
-                t.accent
-            } else {
-                style::alpha(t.text, 0.12)
-            });
+            .color(if selected { t.accent } else { t.edge });
         s
     })
     .on_press(msg)

@@ -228,6 +228,8 @@ mod linux {
                 SYS_geteuid,
                 SYS_getgid,
                 SYS_getegid,
+                // NSS hostname modules (myhostname, resolve) call uname while resolving `localhost`.
+                SYS_uname,
                 SYS_ppoll,
                 SYS_fstat,
                 SYS_newfstatat,

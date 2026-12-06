@@ -120,6 +120,15 @@ pub struct ConnectionQuality {
     /// Range reads of the original file outstanding right now. Most of the read-ahead window
     /// outstanding means the link is not keeping up with the player.
     pub reads_in_flight: usize,
+    /// Cumulative UDP bytes sent and received and QUIC packets sent and lost on the connection:
+    /// differences give the live upload, download and loss (see `kinora_core::rt::LinkMeter`).
+    pub tx_bytes: u64,
+    /// See `tx_bytes`: UDP bytes received.
+    pub rx_bytes: u64,
+    /// See `tx_bytes`: QUIC packets sent.
+    pub sent_packets: u64,
+    /// See `tx_bytes`: QUIC packets declared lost.
+    pub lost_packets: u64,
 }
 
 impl GuestSession {
@@ -350,7 +359,12 @@ impl GuestSession {
             .remote_stats
             .as_ref()
             .map_or((0, 0, 0), |stats| stats.snapshot());
+        let totals = self.connection.stats();
         ConnectionQuality {
+            tx_bytes: totals.udp_tx.bytes,
+            rx_bytes: totals.udp_rx.bytes,
+            sent_packets: totals.sent_packets,
+            lost_packets: totals.lost_packets,
             route,
             path_rtt,
             clock: self.clock_estimate(),
@@ -823,6 +837,24 @@ struct InFlight(Arc<RemoteStats>);
 impl Drop for InFlight {
     fn drop(&mut self) {
         self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for RemoteFile {
+    /// A file that is no longer read (the viewer switched to a lower quality, or the player moved
+    /// on) must stop downloading. The fetch tasks hold their own handle on the shared state, so
+    /// without this they would finish the whole read-ahead window next to the new stream, which
+    /// on a slow link is bandwidth the new stream needs.
+    fn drop(&mut self) {
+        self.ranges.cancelled.store(true, Ordering::Release);
+        let state = self
+            .ranges
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for cancel in state.pending.values() {
+            cancel.send_replace(true);
+        }
     }
 }
 

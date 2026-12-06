@@ -379,12 +379,12 @@ impl App {
                                 .center_y(Length::Fill),
                         )
                         .padding([0, 10])
-                        .height(28)
+                        .height(32)
                         .style(style::primary(t))
                         .on_press(kb(Msg::Replace)),
                         button(container(txt("Cancel", t.sm, t.text)).center_y(Length::Fill))
                             .padding([0, 10])
-                            .height(28)
+                            .height(32)
                             .style(style::action(t, Some(t.surface_alt)))
                             .on_press(kb(Msg::Cancel)),
                     ]

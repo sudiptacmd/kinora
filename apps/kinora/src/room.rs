@@ -78,6 +78,8 @@ pub struct Quality {
     pub direct: Option<bool>,
     pub rtt_ms: Option<u32>,
     pub buffered_bytes: u64,
+    /// Current upload and download speed and recent packet loss of the connection.
+    pub link: kinora_core::rt::LinkRates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

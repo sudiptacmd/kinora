@@ -43,6 +43,9 @@ pub struct Tokens {
     pub accent: Color,
     pub accent_text: Color,
     pub border: Color,
+    /// Outline of inputs and unselected chips: at least 3:1 against the page and both surfaces
+    /// (WCAG 1.4.11), which the decorative `border` hairline is not.
+    pub edge: Color,
     pub focus: Color,
     pub danger: Color,
     pub success: Color,
@@ -77,6 +80,7 @@ impl Tokens {
             accent: c(k.accent),
             accent_text: c(k.accent_text),
             border: c(k.border),
+            edge: edge_color(c(k.text), [c(k.background), c(k.surface), c(k.surface_alt)]),
             focus: c(k.focus),
             danger: c(k.danger),
             success: c(k.success),
@@ -110,6 +114,7 @@ impl Tokens {
             &mut self.accent,
             &mut self.accent_text,
             &mut self.border,
+            &mut self.edge,
             &mut self.focus,
             &mut self.danger,
             &mut self.success,
@@ -224,6 +229,36 @@ pub fn primary(t: Tokens) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+fn luminance(c: Color) -> f32 {
+    let f = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+}
+
+fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The faintest mix of the text colour over each surface that still reads at 3:1 on all of them.
+fn edge_color(text: Color, surfaces: [Color; 3]) -> Color {
+    let base = surfaces[0];
+    let mut amount = 0.2;
+    while amount < 1.0 {
+        let edge = mix(base, text, amount);
+        if surfaces.iter().all(|s| contrast(edge, *s) >= 3.05) {
+            return edge;
+        }
+        amount += 0.02;
+    }
+    text
+}
+
 fn mix(a: Color, b: Color, amount: f32) -> Color {
     Color {
         r: a.r + (b.r - a.r) * amount,
@@ -239,7 +274,7 @@ pub fn composer(t: Tokens) -> impl Fn(&Theme, text_input::Status) -> text_input:
         border: if matches!(state, text_input::Status::Focused { .. }) {
             Border::default().color(t.focus).width(2.0).rounded(t.r_sm)
         } else {
-            Border::default().rounded(t.r_sm)
+            Border::default().color(t.edge).width(1.0).rounded(t.r_sm)
         },
         icon: t.text,
         placeholder: t.muted,
@@ -267,5 +302,20 @@ pub fn volume(t: Tokens) -> impl Fn(&Theme, slider::Status) -> slider::Style {
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
         },
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn edge_reads_at_three_to_one_on_every_theme_surface() {
+        for theme in kinora_theme::builtin_themes() {
+            let t = Tokens::new(&theme);
+            for surface in [t.bg, t.surface, t.surface_alt] {
+                assert!(contrast(t.edge, surface) >= 3.0, "{}", theme.meta.id);
+            }
+        }
     }
 }

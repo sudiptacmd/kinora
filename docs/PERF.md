@@ -251,3 +251,11 @@ the switch. Auto stayed at 360p for 34 seconds after the cap was removed.
 Linux starts sandbox workers from a persistent launcher. The decoder worker
 harness opens a decoder on a short-lived thread, joins that thread, and verifies
 that playback still reads a frame.
+
+## Weak-wifi guest check (2026-12-07)
+`scripts/tv2-throttled-run.sh <tag> 1mbit` (one run each, debug build, guest mic+cam, 720p H.264 test file, shared
+1 Mbit/s tbf on loopback from 16 s). Before the governor/probe/FEC changes vs after:
+- longest voice gap 118 ms vs 100 ms; concealed frames 32 vs 23; video stalls > 500 ms: none in both.
+- Result: this scenario does **not** reproduce the owner's problem in either build (it is symmetric, has no
+  jitter/RTT spikes and no relay). Still needed: an asymmetric low-uplink profile with loss, jitter and RTT swings
+  (netem) to show the camera/voice flapping before the fix.

@@ -147,11 +147,7 @@ pub(super) fn chip_with<'a>(
             s.border = Border::default()
                 .rounded(t.r_sm)
                 .width(if selected { 2.0 } else { 1.0 })
-                .color(if selected {
-                    t.accent
-                } else {
-                    style::alpha(t.text, 0.12)
-                });
+                .color(if selected { t.accent } else { t.edge });
             s
         })
         .on_press(msg)

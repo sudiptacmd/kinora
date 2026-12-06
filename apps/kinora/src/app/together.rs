@@ -104,6 +104,8 @@ pub struct State {
     /// Chat and reactions with their room-local author (v2 hosts).
     authored: Option<tokio::sync::broadcast::Receiver<kinora_together::protocol::AuthoredSocial>>,
     pub(super) ticks: u32,
+    /// Turns the connection's byte and packet counters into speeds and recent loss.
+    link_meter: kinora_core::rt::LinkMeter,
     #[cfg(debug_assertions)]
     debug: DebugPlan,
 }
@@ -144,6 +146,7 @@ impl State {
             tier: super::tier::TierState::default(),
             authored: None,
             ticks: 0,
+            link_meter: kinora_core::rt::LinkMeter::default(),
             #[cfg(debug_assertions)]
             debug: debug_plan(),
         }
@@ -235,6 +238,7 @@ fn quality_of(q: &ConnectionQuality) -> Quality {
                     .filter(|ms| *ms > 0)
             }),
         buffered_bytes: q.buffered_ahead_bytes,
+        link: kinora_core::rt::LinkRates::default(),
     }
 }
 
@@ -883,7 +887,19 @@ impl App {
         }
         let tier = self.tier_tick();
         if let Some(guest) = &self.tg.guest {
-            self.tg.room.quality = Some(quality_of(&guest.quality()));
+            let conn = guest.quality();
+            let mut quality = quality_of(&conn);
+            quality.link = self.tg.link_meter.observe(
+                std::time::Instant::now(),
+                &kinora_core::rt::LinkStats {
+                    tx_bytes: conn.tx_bytes,
+                    rx_bytes: conn.rx_bytes,
+                    sent_packets: conn.sent_packets,
+                    lost_packets: conn.lost_packets,
+                    ..Default::default()
+                },
+            );
+            self.tg.room.quality = Some(quality);
             if self.tg.ticks.is_multiple_of(BANDWIDTH_EVERY) {
                 // On a lower tier the movie needs less than the original: no warning.
                 let original = self.tg.tier.is_original();

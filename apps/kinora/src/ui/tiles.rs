@@ -771,7 +771,7 @@ impl App {
                         .center_y(Length::Fill)
                     )
                     .padding(0)
-                    .height(28)
+                    .height(32)
                     .style(style::ghost(t))
                     .on_press(msg(RtMsg::GainReset(id))),
                 ]

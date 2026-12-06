@@ -264,6 +264,7 @@ struct Capture {
     prev_state: MicState,
     speaking: SpeakingTracker,
     live_frames: u64,
+    link_meter: kinora_core::rt::LinkMeter,
 }
 
 impl Capture {
@@ -497,9 +498,12 @@ impl Capture {
                     }
                 }
                 if self.live_frames.is_multiple_of(100) {
-                    let loss = f64::from(sh.transport.stats().loss);
+                    // Loss over the last seconds, not the lifetime ratio: the FEC the encoder
+                    // spends follows the link as it is now, in both directions.
+                    let link = sh.transport.stats();
+                    let loss = f64::from(self.link_meter.observe(Instant::now(), &link).loss);
                     self.pipeline
-                        .set_loss_perc((loss * 100.0 * 1.5).clamp(5.0, 15.0) as u8);
+                        .set_loss_perc((loss * 100.0 * 2.0).clamp(8.0, 30.0) as u8);
                     if let Some(h) = &self.out_handle {
                         let ms = h.latency().as_millis() as u32 + 20;
                         self.pipeline.apm_mut().set_delay_hint_ms(ms);
@@ -778,6 +782,7 @@ impl RtVoiceEngine {
             prev_state: MicState::Off,
             speaking: SpeakingTracker::new(),
             live_frames: 0,
+            link_meter: kinora_core::rt::LinkMeter::default(),
         };
         let mut threads = Vec::new();
         threads.push(

@@ -75,7 +75,9 @@ pub(crate) fn video_tier(
     cameras: usize,
 ) -> Option<CamLimit> {
     if stats.relayed && stats.rtt_ms > 300 {
-        return Some(CamLimit::Paused);
+        // A laggy relay path swings across this line all the time on home wifi: shrink the
+        // camera instead of switching it off.
+        return Some(CamLimit::Tier(CamTier::Low));
     }
     if stats.goodput_bps == 0 {
         return None;
@@ -95,12 +97,17 @@ pub(crate) fn video_tier(
 }
 
 const CAM_UP_AFTER: Duration = Duration::from_secs(10);
+/// Switching a camera off must be a steady verdict: one slow probe on a busy wifi link says
+/// little, and each flip off and on is seen by every viewer as the picture coming and going.
+const CAM_PAUSE_AFTER: Duration = Duration::from_secs(8);
 
-/// Lower the camera ceiling immediately. Recover one tier at a time.
+/// Lower the camera ceiling quickly, but pause it only when the link stays too slow for even
+/// the smallest tier. Recover one tier at a time.
 #[derive(Debug, Default)]
 pub(crate) struct CamGovernor {
     level: CamLimit,
     better_since: Option<Instant>,
+    worse_since: Option<Instant>,
 }
 
 impl CamGovernor {
@@ -109,10 +116,22 @@ impl CamGovernor {
             self.better_since = None;
             return self.level;
         };
+        if affordable != CamLimit::Paused || self.level == CamLimit::Paused {
+            self.worse_since = None;
+        }
         match affordable.cmp(&self.level) {
             std::cmp::Ordering::Less => {
-                self.level = affordable;
                 self.better_since = None;
+                let mut target = affordable;
+                if affordable == CamLimit::Paused {
+                    let since = *self.worse_since.get_or_insert(now);
+                    if now.duration_since(since) < CAM_PAUSE_AFTER {
+                        // Not yet: hold the smallest tier meanwhile.
+                        target = CamLimit::Tier(CamTier::Low);
+                    }
+                }
+                // Never skip below the smallest tier before the pause is confirmed.
+                self.level = target.min(self.level);
             }
             std::cmp::Ordering::Equal => self.better_since = None,
             std::cmp::Ordering::Greater => {
@@ -277,11 +296,16 @@ mod tests {
         assert_eq!(update(1, Some(Full)), low);
         assert_eq!(update(10, Some(Full)), low);
         assert_eq!(update(11, Some(Full)), standard);
-        assert_eq!(update(12, Some(Paused)), Paused);
-        assert_eq!(update(13, Some(low)), Paused);
-        assert_eq!(update(20, None), Paused);
-        assert_eq!(update(22, Some(low)), Paused);
-        assert_eq!(update(32, Some(low)), low);
+        // A pause needs a steady verdict: the smallest tier is held meanwhile.
+        assert_eq!(update(12, Some(Paused)), low);
+        assert_eq!(update(15, Some(low)), low);
+        assert_eq!(update(16, Some(Paused)), low);
+        assert_eq!(update(23, Some(Paused)), low);
+        assert_eq!(update(24, Some(Paused)), Paused);
+        assert_eq!(update(25, Some(low)), Paused);
+        assert_eq!(update(30, None), Paused);
+        assert_eq!(update(32, Some(low)), Paused);
+        assert_eq!(update(42, Some(low)), low);
     }
 
     #[test]
@@ -311,7 +335,7 @@ mod tests {
                 1,
                 1,
             ),
-            Some(CamLimit::Paused),
+            Some(CamLimit::Tier(CamTier::Low)),
         );
     }
 

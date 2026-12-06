@@ -24,7 +24,12 @@ pub(crate) fn link_stats(connection: &Connection, goodput_bps: u64) -> LinkStats
             let stats = p.stats();
             stats.lost_packets as f32 / stats.sent_packets.max(1) as f32
         });
+    let totals = connection.stats();
     LinkStats {
+        tx_bytes: totals.udp_tx.bytes,
+        rx_bytes: totals.udp_rx.bytes,
+        sent_packets: totals.sent_packets,
+        lost_packets: totals.lost_packets,
         goodput_bps,
         rtt_ms: rtt.map_or(0, |d| d.as_millis().min(u128::from(u32::MAX)) as u32),
         loss: loss.clamp(0.0, 1.0),

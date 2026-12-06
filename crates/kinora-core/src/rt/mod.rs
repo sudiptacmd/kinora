@@ -292,6 +292,80 @@ pub struct LinkStats {
     /// Bandwidth ceiling on this participant's outgoing camera.
     #[serde(skip)]
     pub cam_send_limit: CamLimit,
+    /// Cumulative UDP bytes this end has sent and received on the connection (local only).
+    #[serde(skip)]
+    pub tx_bytes: u64,
+    #[serde(skip)]
+    pub rx_bytes: u64,
+    /// Cumulative QUIC packets sent and declared lost (local only). Differences over a window
+    /// give the recent loss, which the lifetime ratio in `loss` cannot show.
+    #[serde(skip)]
+    pub sent_packets: u64,
+    #[serde(skip)]
+    pub lost_packets: u64,
+}
+
+/// Recent rates and loss derived from the cumulative counters of [`LinkStats`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LinkRates {
+    /// Current upload and download throughput of the connection in bits per second.
+    pub up_bps: u64,
+    pub down_bps: u64,
+    /// Packet loss over the last few seconds, 0.0 to 1.0.
+    pub loss: f32,
+}
+
+/// Turns the cumulative counters of [`LinkStats`] into smoothed throughput and recent loss.
+#[derive(Debug, Default)]
+pub struct LinkMeter {
+    last: Option<(std::time::Instant, LinkStats)>,
+    rates: LinkRates,
+}
+
+impl LinkMeter {
+    const MIN_WINDOW: std::time::Duration = std::time::Duration::from_millis(900);
+    /// Weight of the newest window; older windows fade by the rest.
+    const NEW: f64 = 0.5;
+
+    /// Feed a fresh sample. Returns the smoothed rates; calls closer than a second apart
+    /// return the previous result.
+    pub fn observe(&mut self, now: std::time::Instant, stats: &LinkStats) -> LinkRates {
+        let Some((at, prev)) = self.last else {
+            self.last = Some((now, *stats));
+            return self.rates;
+        };
+        let dt = now.saturating_duration_since(at);
+        if dt < Self::MIN_WINDOW {
+            return self.rates;
+        }
+        self.last = Some((now, *stats));
+        if stats.tx_bytes < prev.tx_bytes || stats.sent_packets < prev.sent_packets {
+            // A new connection: start over.
+            self.rates = LinkRates::default();
+            return self.rates;
+        }
+        let secs = dt.as_secs_f64();
+        let mix = |old: u64, bytes: u64| {
+            let now_bps = bytes as f64 * 8.0 / secs;
+            (old as f64 * (1.0 - Self::NEW) + now_bps * Self::NEW) as u64
+        };
+        self.rates.up_bps = mix(self.rates.up_bps, stats.tx_bytes - prev.tx_bytes);
+        self.rates.down_bps = mix(
+            self.rates.down_bps,
+            stats.rx_bytes.saturating_sub(prev.rx_bytes),
+        );
+        let sent = stats.sent_packets - prev.sent_packets;
+        let lost = stats.lost_packets.saturating_sub(prev.lost_packets);
+        let window_loss = if sent >= 10 {
+            (lost as f64 / sent as f64).min(1.0)
+        } else {
+            // Too little traffic to judge: let the old figure fade.
+            f64::from(self.rates.loss) * 0.5
+        };
+        self.rates.loss =
+            (f64::from(self.rates.loss) * (1.0 - Self::NEW) + window_loss * Self::NEW) as f32;
+        self.rates
+    }
 }
 
 /// Cameras sent to one person, as limited by their link.
@@ -592,5 +666,44 @@ mod tests {
             RoomPolicy::default().clamp_viewer_choice(Tier::Original),
             Tier::Original
         );
+    }
+}
+
+#[cfg(test)]
+mod link_meter_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn at(base: Instant, s: u64) -> Instant {
+        base + Duration::from_secs(s)
+    }
+
+    #[test]
+    fn rates_follow_the_counters_and_loss_recovers() {
+        let t0 = Instant::now();
+        let mut meter = LinkMeter::default();
+        let mut stats = LinkStats::default();
+        meter.observe(t0, &stats);
+        let mut last = LinkRates::default();
+        for s in 1..=6 {
+            // 1 Mbit/s up, 2 Mbit/s down, 10% loss.
+            stats.tx_bytes += 125_000;
+            stats.rx_bytes += 250_000;
+            stats.sent_packets += 100;
+            stats.lost_packets += 10;
+            last = meter.observe(at(t0, s), &stats);
+        }
+        assert!((900_000..=1_000_000).contains(&last.up_bps), "{last:?}");
+        assert!((1_800_000..=2_000_000).contains(&last.down_bps), "{last:?}");
+        assert!(last.loss > 0.08 && last.loss <= 0.1, "{last:?}");
+        for s in 7..=14 {
+            stats.sent_packets += 100;
+            last = meter.observe(at(t0, s), &stats);
+        }
+        assert!(
+            last.loss < 0.01,
+            "loss must fade once the link is clean: {last:?}"
+        );
+        assert!(last.up_bps < 10_000);
     }
 }

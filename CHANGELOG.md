@@ -6,6 +6,22 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+Linux is stable in this release. The Windows and macOS builds are beta.
+
+### Added
+- Watch Together shows upload and download speed, ping and packet loss (guests see their own link; hosts see the
+  total and one line per guest).
+- Always-visible volume slider; the mouse wheel changes volume over the video and the speaker button.
+
+### Changed
+- Weak-wifi guests keep camera and voice much longer: cameras pause only after 8 s of steady shortage, high relay
+  latency lowers quality instead of pausing, camera probes are smoothed, and voice error correction follows recent loss.
+- Inputs and chips have 3:1 outlines, text is at least 12 px, and controls have 32 px targets.
+
+### Fixed
+- Linux: playing a network URL whose host name is resolved through systemd (for example `localhost`) no longer
+  kills the sandboxed decoder.
+
 ## [0.2.3] - 2026-12-05
 
 ### Changed

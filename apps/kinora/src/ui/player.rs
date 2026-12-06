@@ -76,7 +76,7 @@ impl App {
         let controls = t.faded(fade);
         // A frameless window has no title bar to grab, so the video doubles as a drag handle:
         // a click toggles playback, a press-and-drag moves the window.
-        let video = mouse_area(self.video());
+        let video = mouse_area(self.video()).on_scroll(Message::VolumeWheel);
         let video = if self.frameless() && !self.fullscreen {
             video
                 .on_press(Message::VideoDown)
@@ -367,8 +367,25 @@ impl App {
             Message::ToggleMute,
             false,
         ))
+        .on_scroll(Message::VolumeWheel)
         .on_right_press(Message::ToggleMenu(Menu::Volume));
         left = left.push(speaker);
+        if wide {
+            // Always there: the slider used to hide behind a right click that nothing hinted at.
+            let level = if self.cfg.muted { 0.0 } else { self.cfg.volume };
+            left = left.push(
+                container(
+                    slider(0.0..=1.0, level, Message::SetVolume)
+                        .step(0.01_f32)
+                        .height(24)
+                        .width(84)
+                        .style(style::volume(t)),
+                )
+                .padding([0, 8])
+                .height(t.ctl_h)
+                .center_y(t.ctl_h),
+            );
+        }
         if self.seekable() {
             let remaining = self.show_remaining;
             let suffix = if remaining {

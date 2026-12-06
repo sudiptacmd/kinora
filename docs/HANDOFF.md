@@ -138,6 +138,23 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
 5. Older gaps: 24 MP JPEG 80 ms target; photo switch blank frame; macOS HTTP stall test ignored.
 
 ## 7. Session log
+- 2026-12-07 (release) — Full test pass (workspace tests, clippy -D warnings, fmt). Fixed the `decoder_worker` network test:
+  the Linux seccomp network profile now allows `uname` (NSS myhostname/resolve use it when resolving `localhost` on systemd
+  hosts; the worker was killed). Cut v0.5.0: Linux stable, Windows/macOS labelled beta (one release, owner's choice).
+- 2026-12-07 (later) — Copied the impeccable skill from akij-bicycle into `.claude/skills/impeccable` (launcher not run: it downloads
+  a binary). UI polish round 2: 3:1 outlines for inputs/chips (`Tokens::edge`), 12 px minimum text; see UX_AUDIT round 2.
+  Keyboard focus rings and screen-reader support remain blocked by iced 0.14.
+  Skill removed again at the owner's request. Volume: always-visible slider + wheel over video/speaker; 32 px targets.
+- 2026-12-07 — Weak-wifi guest fixes (uncommitted, unreleased). Problem: guest on bad wifi lost camera/voice for a long
+  time, then they flickered. Changes: `CamGovernor` pauses a camera only after 8 s of steady "cannot afford even Low"
+  (was instant); relay RTT > 300 ms now caps at Low instead of Paused; camera-probe results are smoothed
+  (`smooth_probe` in `rt/room.rs`: a timeout halves the estimate, was 1 bit/s); voice FEC follows loss over the last
+  seconds (new `kinora_core::rt::LinkMeter`; was lifetime loss ratio, which never recovered), range 8-30%. Watch
+  Together panel now shows Upload/Download speed, ping and loss (guest: own link; host: total + one line per guest).
+  Throttled run (symmetric 1 mbit) is clean before and after, so it proves no regression but not the fix (see PERF.md);
+  still needed: netem profile with low uplink, loss, jitter, RTT swings; `OPENING_FRAGMENT_BPS` (40 Mbit/s
+  first fragment) and 9-fragment prefetch on slow tiers may starve a wifi guest's uplink (half-duplex) - suspected,
+  untouched. `kinora-media` `decoder_worker` test panics in a full workspace run (file untouched; not investigated).
 - 2026-12-05 — v0.2.1 Watch Together preloads more of the upcoming movie in Original and transcoded
   quality. Viewers can use the in-memory buffer during a brief connection dip.
 - 2026-12-03/04 — v0.2 Watch Together v2 built in waves (W0 contract, W1 protocol Codex, W2 voice, W3 video, W3b
