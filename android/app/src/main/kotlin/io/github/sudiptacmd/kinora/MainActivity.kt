@@ -1,0 +1,68 @@
+package io.github.sudiptacmd.kinora
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import io.github.sudiptacmd.kinora.core.PlayState
+import io.github.sudiptacmd.kinora.ui.home.HomeScreen
+import io.github.sudiptacmd.kinora.ui.player.PlayerScreen
+import io.github.sudiptacmd.kinora.ui.theme.KinoraTheme
+
+class MainActivity : ComponentActivity() {
+    private val model: KinoraViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null) handleIntent(intent)
+        setContent { KinoraTheme { KinoraRoot(model) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        model.saveProgress()
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val uri: Uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
+        model.open(uri)
+    }
+}
+
+@Composable
+private fun KinoraRoot(model: KinoraViewModel) {
+    val state by model.player.state.collectAsState()
+    val recents by model.recents.collectAsState()
+    val context = LocalContext.current
+    if (state.hasMedia) {
+        BackHandler { model.close() }
+        PlayerScreen(model.player, onClose = model::close)
+    } else {
+        HomeScreen(
+            recents = recents,
+            error = state.error.takeIf { state.state == PlayState.Error },
+            onOpen = { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                model.open(uri)
+            },
+            onOpenRecent = { model.open(Uri.parse(it.uri)) },
+            onForget = { model.forget(it.uri) },
+        )
+    }
+}
