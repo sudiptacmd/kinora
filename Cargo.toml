@@ -19,7 +19,6 @@ kinora-together = { path = "crates/kinora-together" }
 kinora-capture = { path = "crates/kinora-capture", default-features = false }
 kinora-voice = { path = "crates/kinora-voice" }
 kinora-player = { path = "crates/kinora-player" }
-kinora-android = { path = "crates/kinora-android" }
 
 thiserror = "2"
 tracing = "0.1"

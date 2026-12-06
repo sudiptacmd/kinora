@@ -8,6 +8,8 @@ import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -49,6 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,6 +131,9 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
     }
     LaunchedEffect(hudTick) {
         if (hud != null) { delay(900); hud = null }
+    }
+    LaunchedEffect(state.noticeSerial) {
+        state.notice?.let { hud = it; hudTick++ }
     }
 
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -213,6 +226,9 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
                     }
                 },
         )
+
+        // Subtitles
+        SubtitleOverlay(player, controlsVisible && !locked, Modifier.align(Alignment.BottomCenter))
 
         // Buffering / loading
         if (state.state == PlayState.Loading || state.buffering) {
@@ -311,8 +327,7 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
                             IconTap(R.drawable.ic_speed, "Playback speed") { sheet = Sheet.Speed }
                         }
                         Row {
-                            if (state.info?.subtitleTracks.orEmpty().isNotEmpty())
-                                IconTap(R.drawable.ic_subtitles, "Subtitles") { sheet = Sheet.Subtitles }
+                            IconTap(R.drawable.ic_subtitles, "Subtitles") { sheet = Sheet.Subtitles }
                             if ((state.info?.audioTracks?.size ?: 0) > 1)
                                 IconTap(R.drawable.ic_audio_track, "Audio track") { sheet = Sheet.Audio }
                         }
@@ -331,6 +346,9 @@ enum class Sheet { Speed, Subtitles, Audio }
 @Composable
 private fun TrackSheet(sheet: Sheet, player: PlayerController, onDismiss: () -> Unit) {
     val state by player.state.collectAsState()
+    val pickSubtitle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && player.loadSubtitleFile(uri)) onDismiss()
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
@@ -343,9 +361,14 @@ private fun TrackSheet(sheet: Sheet, player: PlayerController, onDismiss: () -> 
                     SheetRow(if (r == 1f) "Normal" else "${r}×", selected = state.rate == r) { player.setRate(r); onDismiss() }
                 }
                 Sheet.Subtitles -> {
-                    SheetRow("Off", selected = state.subtitleTrack == null) { player.selectSubtitle(null); onDismiss() }
+                    SheetRow("Off", selected = state.subtitleTrack == null && state.externalSubtitle == null) { player.selectSubtitle(null); onDismiss() }
+                    state.externalSubtitle?.let { SheetRow(it, selected = true) { onDismiss() } }
                     state.info?.subtitleTracks.orEmpty().forEach { t ->
                         SheetRow(t.label, selected = state.subtitleTrack == t.id) { player.selectSubtitle(t.id); onDismiss() }
+                    }
+                    SheetRow("Load subtitle file…", selected = false) { pickSubtitle.launch(arrayOf("*/*")) }
+                    SheetRow("Delay: ${state.subtitleDelayMs} ms  (tap: +100, long: reset)", selected = false) {
+                        player.setSubtitleDelay(player.subtitleDelayUs + 100_000)
                     }
                 }
                 Sheet.Audio -> state.info?.audioTracks.orEmpty().forEach { t ->
@@ -391,4 +414,47 @@ fun formatTime(us: Long): String {
     val m = total % 3600 / 60
     val s = total % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+/** Draws the current subtitle cue: bold white text with a soft shadow, above the controls when they are showing. */
+@Composable
+private fun SubtitleOverlay(player: PlayerController, controlsVisible: Boolean, modifier: Modifier) {
+    val state by player.state.collectAsState()
+    var cue by remember { mutableStateOf<io.github.sudiptacmd.kinora.core.Cue?>(null) }
+    val playing = state.state == PlayState.Playing
+    LaunchedEffect(playing, state.state, state.positionUs, state.subtitleTrack, state.externalSubtitle) {
+        while (true) {
+            val next = player.subtitles.at(player.positionUs(), player.subtitleDelayUs)
+            if (next != cue) cue = next
+            delay(if (playing) 100 else 400)
+        }
+    }
+    val current = cue ?: return
+    val text = buildAnnotatedString {
+        current.spans.forEach { span ->
+            withStyle(
+                SpanStyle(
+                    fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
+                    fontWeight = if (span.bold) FontWeight.Bold else FontWeight.SemiBold,
+                ),
+            ) { append(span.text) }
+        }
+    }
+    Text(
+        text.text.trim().let { text },
+        modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = if (controlsVisible) 132.dp else 40.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0x66000000))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        color = Color.White,
+        textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontSize = 18.sp,
+            lineHeight = 24.sp,
+            shadow = Shadow(Color.Black, Offset(0f, 1f), 4f),
+        ),
+    )
 }

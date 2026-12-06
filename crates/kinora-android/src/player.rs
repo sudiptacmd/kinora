@@ -164,10 +164,8 @@ impl Player {
                     }
                 }
                 Event::EndOfStream => shared.ended = true,
-                Event::Error(message) => {
-                    shared.error = Some(message);
-                    shared.state = PlaybackState::Error;
-                }
+                // Fatal failures also arrive as `StateChanged(Error)`; a bare `Error` is a warning to show once.
+                Event::Error(message) => shared.error = Some(message),
                 Event::Position(_) | Event::Buffered { .. } => {}
             }
         }
@@ -196,6 +194,12 @@ impl Player {
 
     pub fn take_info_json(&self) -> Option<String> {
         lock(&self.shared).info_json.take()
+    }
+
+    /// New embedded subtitle cues since the last call, as JSON (see `subs::batch_json`).
+    pub fn poll_subtitles(&self) -> Option<String> {
+        let batch = lock(&self.engine).poll_subtitles()?;
+        Some(crate::subs::batch_json(batch.generation, &batch.events))
     }
 
     pub fn take_error(&self) -> Option<String> {

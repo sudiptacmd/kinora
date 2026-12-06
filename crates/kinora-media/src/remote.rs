@@ -888,8 +888,12 @@ impl Connection {
         #[cfg(windows)]
         let data = self.mapping.read(blob)?;
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let data: bytes::Bytes = return Err(io::Error::from(io::ErrorKind::Unsupported));
-        #[allow(unreachable_code)]
+        let data: bytes::Bytes = {
+            // The isolated decoder worker does not exist on this platform (`enabled()` is false).
+            let unsupported: io::Result<bytes::Bytes> =
+                Err(io::Error::from(io::ErrorKind::Unsupported));
+            unsupported?
+        };
         self.finish();
         Ok(data)
     }

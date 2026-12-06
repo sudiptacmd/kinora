@@ -11,8 +11,12 @@ repository.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[target.'cfg(target_os = "android")'.dependencies]
+[dependencies]
 kinora-core.workspace = true
+kinora-subtitle.workspace = true
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
 kinora-media = { workspace = true, features = ["ffmpeg"] }
 kinora-player = { workspace = true, features = ["ffmpeg"] }
 async-channel = "2"
@@ -20,7 +24,6 @@ crossbeam-channel.workspace = true
 jni = "0.21"
 ndk = { version = "0.9", features = ["api-level-26"] }
 ndk-context = "0.1"
-serde_json = "1"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-android = "0.2"

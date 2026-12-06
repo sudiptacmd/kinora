@@ -40,6 +40,10 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val uri: Uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
         model.open(uri)
+        // Debug builds only (test automation): `--es subs <file>` loads a subtitle file once the media is open.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            intent.getStringExtra("subs")?.let { model.player.loadSubtitleFile(Uri.parse(it)) }
+        }
     }
 }
 

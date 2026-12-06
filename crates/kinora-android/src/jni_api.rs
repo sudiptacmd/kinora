@@ -13,6 +13,11 @@ use ndk::native_window::NativeWindow;
 
 use crate::player::Player;
 
+unsafe extern "C" {
+    /// libavcodec: tell FFmpeg which JavaVM to use for MediaCodec.
+    fn av_jni_set_java_vm(vm: *mut std::ffi::c_void, log_ctx: *mut std::ffi::c_void) -> i32;
+}
+
 fn guard<T: Default>(what: &str, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         tracing::error!("panic in {what}");
@@ -45,6 +50,10 @@ pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_native
         let Ok(vm) = env.get_java_vm() else {
             return;
         };
+        // SAFETY: FFmpeg keeps the VM pointer for its MediaCodec wrappers; it stays valid for the process life.
+        unsafe {
+            av_jni_set_java_vm(vm.get_java_vm_pointer().cast(), std::ptr::null_mut());
+        }
         let Ok(global) = env.new_global_ref(&context) else {
             return;
         };
@@ -182,4 +191,35 @@ pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_native
     with_player(handle, "nativeSetVisible", |player| {
         player.set_visible(visible != 0);
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativePollSubtitles<
+    'l,
+>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+) -> jstring {
+    let json = with_player(handle, "nativePollSubtitles", Player::poll_subtitles);
+    optional_string(&env, json)
+}
+
+/// Parse an external subtitle file (a `/proc/self/fd/N` path or any readable path).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativeParseSubtitles<
+    'l,
+>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+    extension: JString<'l>,
+) -> jstring {
+    let path = env.get_string(&path).map(String::from).ok();
+    let extension = env.get_string(&extension).map(String::from).ok();
+    let json = guard("nativeParseSubtitles", || {
+        let bytes = std::fs::read(path?).ok()?;
+        crate::subs::file_json(&bytes, extension.as_deref())
+    });
+    optional_string(&env, json)
 }

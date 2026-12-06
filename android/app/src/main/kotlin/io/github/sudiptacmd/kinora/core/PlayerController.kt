@@ -31,10 +31,15 @@ data class PlayerState(
     val title: String? = null,
     val info: MediaInfo? = null,
     val error: String? = null,
+    /** A non-fatal message (e.g. the audio device changed); show it briefly. `noticeSerial` changes for each one. */
+    val notice: String? = null,
+    val noticeSerial: Int = 0,
     val volume: Float = 1f,
     val muted: Boolean = false,
     val audioTrack: Int? = null,
     val subtitleTrack: Int? = null,
+    val externalSubtitle: String? = null,
+    val subtitleDelayMs: Int = 0,
 ) {
     val isPlaying get() = state == PlayState.Playing || (state == PlayState.Buffering)
     val hasMedia get() = state != PlayState.Idle
@@ -52,6 +57,8 @@ class PlayerController(private val appContext: Context) {
     private var fd: ParcelFileDescriptor? = null
     private var lastInfoSerial = 0L
     private var fallbackTitle: String? = null
+    val subtitles = SubtitleCues()
+    @Volatile var subtitleDelayUs = 0L
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -91,6 +98,7 @@ class PlayerController(private val appContext: Context) {
         }
         _state.update { PlayerState(state = PlayState.Loading, title = fallbackTitle, volume = it.volume, muted = it.muted) }
         anchorUs = 0; running = false; rate = 1f; lastInfoSerial = 0
+        subtitles.clear(); subtitleDelayUs = 0
         NativePlayer.nativeOpen(handle, path)
         if (autoPlay) NativePlayer.nativeCommand(handle, NativePlayer.PLAY, 0)
         startPolling()
@@ -122,6 +130,7 @@ class PlayerController(private val appContext: Context) {
             lastInfoSerial = infoSerial
             NativePlayer.nativeTakeInfo(handle)?.let { info = runCatching { MediaInfo.parse(it) }.getOrNull() }
         }
+        NativePlayer.nativePollSubtitles(handle)?.let { runCatching { subtitles.absorb(it) } }
         val error = NativePlayer.nativeTakeError(handle)
         val state = when (snapshot[0].toInt()) {
             1 -> PlayState.Loading
@@ -147,8 +156,10 @@ class PlayerController(private val appContext: Context) {
                 videoHeight = snapshot[5].toInt(),
                 rate = newRate,
                 info = info,
-                title = info?.title ?: fallbackTitle,
-                error = error ?: it.error,
+                title = fallbackTitle?.substringBeforeLast(".")?.takeIf { it.isNotBlank() } ?: info?.title,
+                error = if (state == PlayState.Error) (error ?: it.error ?: "Playback failed.") else null,
+                notice = if (error != null && state != PlayState.Error) error else it.notice,
+                noticeSerial = if (error != null && state != PlayState.Error) it.noticeSerial + 1 else it.noticeSerial,
             )
         }
     }
@@ -186,11 +197,31 @@ class PlayerController(private val appContext: Context) {
     }
 
     fun selectAudio(id: Int) { send(NativePlayer.SELECT_AUDIO, id.toLong()); _state.update { it.copy(audioTrack = id) } }
-    fun selectSubtitle(id: Int?) { send(NativePlayer.SELECT_SUBTITLE, (id ?: -1).toLong()); _state.update { it.copy(subtitleTrack = id) } }
+    fun selectSubtitle(id: Int?) {
+        subtitles.useExternal(null)
+        send(NativePlayer.SELECT_SUBTITLE, (id ?: -1).toLong())
+        _state.update { it.copy(subtitleTrack = id, externalSubtitle = null) }
+    }
+
+    /** Use a subtitle file (SRT, WebVTT, ASS) the user picked. */
+    fun loadSubtitleFile(uri: Uri): Boolean {
+        val name = displayName(uri) ?: "Subtitles"
+        val pfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull() ?: return false
+        val json = pfd.use { NativePlayer.nativeParseSubtitles("/proc/self/fd/${it.fd}", name.substringAfterLast('.', "")) } ?: return false
+        val (_, cues) = runCatching { parseCues(json) }.getOrNull() ?: return false
+        if (cues.isEmpty()) return false
+        send(NativePlayer.SELECT_SUBTITLE, -1)
+        subtitles.useExternal(cues)
+        _state.update { it.copy(subtitleTrack = null, externalSubtitle = name) }
+        return true
+    }
+
+    fun setSubtitleDelay(us: Long) { subtitleDelayUs = us; _state.update { it.copy(subtitleDelayMs = (us / 1000).toInt()) } }
     fun stepFrame(forward: Boolean) = send(if (forward) NativePlayer.STEP_FORWARD else NativePlayer.STEP_BACK)
 
     fun stop() {
         pollJob?.cancel()
+        subtitles.clear()
         send(NativePlayer.STOP)
         running = false
         _state.update { PlayerState(volume = it.volume, muted = it.muted) }

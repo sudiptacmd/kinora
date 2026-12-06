@@ -16,6 +16,7 @@ mod dmabuf;
 pub(crate) mod hw;
 pub(crate) mod net;
 mod planes;
+pub mod rgba;
 mod subtitle;
 mod thumbnail;
 
@@ -564,6 +565,10 @@ fn open_video(
     threads: usize,
     extra_hw_frames: i32,
 ) -> Result<(ffmpeg::decoder::Video, Option<i32>)> {
+    #[cfg(target_os = "android")]
+    if try_hw && let Some(video) = open_mediacodec(params, time_base) {
+        return Ok((video, None));
+    }
     let mut ctx = codec::Context::from_parameters(params.clone()).map_err(ff)?;
     let hw_fmt = if try_hw {
         hw::attach(&mut ctx, params.id())
@@ -592,6 +597,40 @@ fn open_video(
             open_video_with_threads(params, time_base, false, threads)
         }
         Err(e) => Err(MediaError::Open(format!("video decoder: {e}"))),
+    }
+}
+
+/// Android hardware decode: FFmpeg's MediaCodec wrappers. They run the codec on the device's decoder hardware and
+/// hand back system-memory frames (NV12), so the rest of the pipeline is unchanged. Returns `None` when the device
+/// has no decoder for the codec (the caller then decodes in software).
+#[cfg(target_os = "android")]
+fn open_mediacodec(
+    params: &codec::Parameters,
+    time_base: Rational,
+) -> Option<ffmpeg::decoder::Video> {
+    let name = match params.id() {
+        codec::Id::H264 => "h264_mediacodec",
+        codec::Id::HEVC => "hevc_mediacodec",
+        codec::Id::VP9 => "vp9_mediacodec",
+        codec::Id::VP8 => "vp8_mediacodec",
+        codec::Id::AV1 => "av1_mediacodec",
+        codec::Id::MPEG4 => "mpeg4_mediacodec",
+        codec::Id::MPEG2VIDEO => "mpeg2_mediacodec",
+        _ => return None,
+    };
+    let decoder = ffmpeg::decoder::find_by_name(name)?;
+    let ctx = codec::Context::from_parameters(params.clone()).ok()?;
+    let mut dec = ctx.decoder();
+    dec.set_packet_time_base(time_base);
+    match dec.open_as(decoder).and_then(|opened| opened.video()) {
+        Ok(video) => {
+            tracing::info!(decoder = name, "using the MediaCodec hardware decoder");
+            Some(video)
+        }
+        Err(error) => {
+            tracing::info!(decoder = name, %error, "MediaCodec decoder unavailable, using software");
+            None
+        }
     }
 }
 

@@ -38,4 +38,6 @@ object NativePlayer {
     @JvmStatic external fun nativeTakeInfo(handle: Long): String?
     @JvmStatic external fun nativeTakeError(handle: Long): String?
     @JvmStatic external fun nativeSetVisible(handle: Long, visible: Boolean)
+    @JvmStatic external fun nativePollSubtitles(handle: Long): String?
+    @JvmStatic external fun nativeParseSubtitles(path: String, extension: String): String?
 }

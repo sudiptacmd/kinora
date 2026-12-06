@@ -1,20 +1,23 @@
 //! Draws decoded frames onto an Android `Surface` through `ANativeWindow`.
 //!
-//! The window's buffer is set to the video's own size and the system compositor scales it to the view, so the
-//! app does no scaling work. Frames above `MAX_WIDTH` are decimated first to bound CPU and memory.
+//! The window buffer is set to the video's own size (capped) and swscale converts and scales straight into the
+//! locked buffer, so a frame costs one NEON pass and no intermediate image. The system compositor then scales
+//! the buffer to the view in hardware.
 
 use kinora_core::VideoFrame;
+use kinora_media::ffmpeg::rgba::RgbaConverter;
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 use ndk::native_window::NativeWindow;
 
-/// Software-decoded frames are shown at most this wide (the compositor scales them up).
-const MAX_WIDTH: u32 = 1280;
+/// Frames wider than this are scaled down while converting (the compositor scales them back up).
+const MAX_WIDTH: u32 = 1920;
 
 /// Which frame is on screen, so an unchanged one is not drawn twice.
 #[derive(Debug, Default)]
 pub struct Presented {
     serial: u64,
     size: (i32, i32),
+    converter: RgbaConverter,
 }
 
 /// Draw `frame` (identified by `serial`) onto `window` if it is not already there.
@@ -22,8 +25,13 @@ pub fn present(window: &NativeWindow, serial: u64, frame: &VideoFrame, presented
     if presented.serial == serial && presented.size != (0, 0) {
         return;
     }
-    let image = kinora_media::frame_to_rgba_width(frame, MAX_WIDTH);
-    let (w, h) = (image.width as i32, image.height as i32);
+    let width = frame.width.min(MAX_WIDTH);
+    let height = if width < frame.width {
+        (u64::from(frame.height) * u64::from(width) / u64::from(frame.width)).max(1) as u32
+    } else {
+        frame.height
+    };
+    let (w, h) = (width as i32, height as i32);
     if w == 0 || h == 0 {
         return;
     }
@@ -39,18 +47,19 @@ pub fn present(window: &NativeWindow, serial: u64, frame: &VideoFrame, presented
     let Ok(mut guard) = window.lock(None) else {
         return;
     };
-    let (gw, stride) = (guard.width(), guard.stride());
-    let Some(lines) = guard.lines() else {
+    let stride = guard.stride() * 4;
+    let rows = guard.height();
+    if guard.width() < width as usize || rows < height as usize {
         return;
-    };
-    let row_bytes = w as usize * 4;
-    let _ = (gw, stride);
-    for (dst, src) in lines.zip(image.data.chunks_exact(row_bytes)) {
-        let n = dst.len().min(src.len());
-        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`; both slices are at least `n` long and distinct.
-        unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<u8>(), n);
-        }
     }
-    presented.serial = serial;
+    let bits = guard.bits().cast::<u8>();
+    // SAFETY: `bits` points at the locked buffer of `stride * rows` bytes, which stays valid and exclusively ours
+    // until `guard` drops (that unlocks and posts it).
+    let buffer = unsafe { std::slice::from_raw_parts_mut(bits, stride * rows) };
+    if presented
+        .converter
+        .convert(frame, buffer, stride, width, height)
+    {
+        presented.serial = serial;
+    }
 }
