@@ -10,6 +10,7 @@ name: Release
 #   Windows x64      windows-2022       msi, zip
 #   Windows arm64    windows-11-arm     msi, zip
 #   macOS   universal (arm64 on macos-15 + x86_64 on macos-15-intel, merged with lipo)   dmg
+#   Android arm64    ubuntu-24.04       apk (signed with the ANDROID_* repository secrets; see docs/RELEASING.md)
 #
 # Other ways to run it:
 #   * "Cut release" calls it (workflow_call) with the tag it just pushed (publishes; draft optional).
@@ -494,10 +495,212 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
 
+  # Signed arm64 APK. Release signing needs the four ANDROID_* secrets (docs/RELEASING.md); without them a
+  # build-only run still builds, but signs with a throwaway key and names the file so it can't be mistaken for a
+  # release, and a publishing run fails before doing any work.
+  android:
+    name: android-arm64
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NDK_VERSION: "29.0.14206865"
+      BUILD_TOOLS: "35.0.1"
+      CARGO_NDK_VERSION: "4.1.2"
+      ABI: arm64-v8a
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      # Secrets are only ever read through step env vars, never echoed. The keystore is written to RUNNER_TEMP
+      # (mode 600) and removed by the always() step at the end.
+      - name: Check the signing secrets and unpack the keystore
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          missing=()
+          [ -n "$KS_B64" ]   || missing+=(ANDROID_KEYSTORE_B64)
+          [ -n "$KS_PASS" ]  || missing+=(ANDROID_KEYSTORE_PASSWORD)
+          [ -n "$KS_ALIAS" ] || missing+=(ANDROID_KEY_ALIAS)
+          [ -n "$KEY_PASS" ] || missing+=(ANDROID_KEY_PASSWORD)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::Cannot publish the Android APK: missing repository secret(s): ${missing[*]}. Set them as described in docs/RELEASING.md (Android signing). Re-run the failed jobs after adding them."
+              exit 1
+            fi
+            echo "::warning::Missing secret(s): ${missing[*]}. Building with a throwaway test key; this APK is NOT a release build and cannot update an installed Kinora."
+            echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ks="$RUNNER_TEMP/kinora-release.jks"
+          (umask 077; printf '%s' "$KS_B64" | base64 -d > "$ks") || { echo "::error::ANDROID_KEYSTORE_B64 is not valid base64"; rm -f "$ks"; exit 1; }
+          # Fail fast on a wrong password/alias (output suppressed; the passwords never reach a command line).
+          export KS_PASS KEY_PASS
+          keytool -list -keystore "$ks" -storepass:env KS_PASS -alias "$KS_ALIAS" >/dev/null 2>&1 \
+            || { echo "::error::The keystore could not be opened with ANDROID_KEYSTORE_PASSWORD, or has no key named ANDROID_KEY_ALIAS"; exit 1; }
+          echo "mode=release" >> "$GITHUB_OUTPUT"
+          echo "KINORA_KEYSTORE=$ks" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Android SDK (platform 35, build-tools, NDK r29)
+        run: |
+          # The runner image ships the SDK (ANDROID_HOME); install exactly the pieces build.gradle.kts pins.
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-35" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          grep -q "ndkVersion = \"$NDK_VERSION\"" android/app/build.gradle.kts \
+            || { echo "::error::NDK_VERSION in this workflow differs from android/app/build.gradle.kts"; exit 1; }
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-android-arm64
+          workspaces: ". -> target-android"
+
+      - name: Cache cargo-ndk
+        id: ndkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ env.CARGO_NDK_VERSION }}-${{ runner.os }}
+      - name: Install cargo-ndk
+        if: steps.ndkcache.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+
+      - name: Cache the Android FFmpeg build
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: third_party/ffmpeg-android
+          # The script holds the FFmpeg/libvpx versions and every configure flag, so its hash is the cache key.
+          key: ffmpeg-android-${{ env.ABI }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('android/scripts/build-ffmpeg.sh') }}
+
+      - name: Build tools (libclang for bindgen, pkg-config, make)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config make
+
+      - name: Build an LGPL-only FFmpeg 9.1 for Android from source
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: android/scripts/build-ffmpeg.sh "$ABI"
+
+      - name: Check the FFmpeg build
+        run: |
+          out="third_party/ffmpeg-android/$ABI"
+          ls "$out"/lib/libavcodec*.so "$out/COPYING.LGPLv2.1" "$out/LIBVPX-LICENSE.txt" "$out/FFMPEG-BUILD-INFO.txt"
+          # LGPL-only: neither --enable-gpl nor --enable-nonfree may appear in the recorded configure line.
+          cat "$out/FFMPEG-BUILD-INFO.txt"
+          if grep -E -- '--enable-(gpl|nonfree)' "$out/FFMPEG-BUILD-INFO.txt"; then echo "::error::FFmpeg must stay LGPL-only"; exit 1; fi
+
+      # The FFmpeg source tarball is NOT attached from this job: it is the same upstream n9.1 archive the macOS
+      # build attaches as ffmpeg-source-n9.1.tar.gz (the release job checks it is there). libvpx source is attached.
+      - name: Collect the LGPL source offer files
+        run: |
+          mkdir -p target/dist target/ffmpeg-compliance
+          cp "third_party/ffmpeg-android/$ABI/FFMPEG-BUILD-INFO.txt" target/ffmpeg-compliance/FFMPEG-BUILD-INFO-android-arm64.txt
+          curl -fsSL -o target/ffmpeg-compliance/libvpx-source-v1.15.0.tar.gz https://github.com/webmproject/libvpx/archive/refs/tags/v1.15.0.tar.gz
+
+      - name: Build the release APK
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+          KINORA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KINORA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KINORA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: android
+        run: |
+          if [ "$MODE" = ephemeral ]; then
+            ks="$RUNNER_TEMP/kinora-ephemeral.jks"
+            export KINORA_KEYSTORE_PASSWORD=ci-test-key KINORA_KEY_PASSWORD=ci-test-key KINORA_KEY_ALIAS=ci-test
+            keytool -genkeypair -keystore "$ks" -storepass "$KINORA_KEYSTORE_PASSWORD" -keypass "$KINORA_KEY_PASSWORD" \
+              -alias "$KINORA_KEY_ALIAS" -keyalg RSA -keysize 3072 -validity 2 -dname "CN=Kinora CI test key" >/dev/null
+            export KINORA_KEYSTORE="$ks"
+          fi
+          ./gradlew --no-daemon assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          name="Kinora-$VERSION-android-arm64.apk"
+          [ "$MODE" = release ] || name="Kinora-$VERSION-android-arm64-TEST-KEY-not-a-release.apk"
+          cp "$apk" "$GITHUB_WORKSPACE/target/dist/$name"
+          echo "APK=$GITHUB_WORKSPACE/target/dist/$name" >> "$GITHUB_ENV"
+
+      - name: Verify the APK
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+          EXPECTED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          echo "size: $(stat -c %s "$APK") bytes ($(du -h "$APK" | cut -f1))"
+          # Signature: print only the certificate digest, not the subject.
+          "$bt/apksigner" verify --verbose --print-certs "$APK" > certs.txt
+          cert="$(grep -m1 'certificate SHA-256 digest' certs.txt | awk '{print $NF}')"
+          echo "signer certificate SHA-256: $cert"
+          if [ "$MODE" = release ]; then
+            if [ -n "$EXPECTED_CERT" ]; then
+              [ "${cert,,}" = "$(echo "$EXPECTED_CERT" | tr -d ': ' | tr 'A-F' 'a-f')" ] \
+                || { echo "::error::APK is signed with a different key than the repository variable ANDROID_CERT_SHA256 (users could not update in place)"; exit 1; }
+            else
+              echo "::notice::Set the repository variable ANDROID_CERT_SHA256 to $cert to have CI refuse any other signing key."
+            fi
+          fi
+          # Version metadata matches the Cargo version.
+          "$bt/aapt2" dump badging "$APK" | grep -m1 '^package:' | tee badging.txt
+          grep -q "versionName='$VERSION'" badging.txt || { echo "::error::APK versionName differs from Cargo version $VERSION"; exit 1; }
+          # Page alignment: zip entries 16 KB aligned (uncompressed .so), and the ELF segments themselves.
+          "$bt/zipalign" -c -P 16 -v 4 "$APK" | tail -3
+          # Native libraries: ours and FFmpeg's, arm64 only.
+          unzip -l "$APK" | awk '{print $4}' | grep '^lib/' | tee libs.txt
+          grep -qx 'lib/arm64-v8a/libkinora_android.so' libs.txt
+          for l in avcodec avformat avutil swscale swresample; do grep -qE "^lib/arm64-v8a/lib$l\.so" libs.txt || { echo "::error::lib$l.so missing from the APK"; exit 1; }; done
+          if grep -v '^lib/arm64-v8a/' libs.txt; then echo "::error::the release APK must contain arm64-v8a libraries only"; exit 1; fi
+          # Notices travel inside the APK.
+          unzip -l "$APK" | grep -E 'assets/licenses/(FFMPEG-LICENSE.txt|FFMPEG-SOURCE-OFFER.txt|FFMPEG-BUILD-INFO.txt)' | wc -l | grep -qx 3
+          # ELF LOAD segments aligned to 16 KB (Android 15+ devices with 16 KB pages).
+          d="$(mktemp -d)"; unzip -q "$APK" 'lib/arm64-v8a/*.so' -d "$d"
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for so in "$d"/lib/arm64-v8a/*.so; do
+            bad="$("$readelf" -lW "$so" | awk '$1=="LOAD" && $NF!="0x4000" && $NF!="0x10000" {print}')"
+            [ -z "$bad" ] || { echo "::error::$(basename "$so") has LOAD segments not aligned to 16 KB:"; echo "$bad"; exit 1; }
+          done
+          echo "OK: signed, 16 KB aligned, native libraries present"
+
+      - name: Remove the keystores
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP"/kinora-release.jks "$RUNNER_TEMP"/kinora-ephemeral.jks
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-android-arm64
+          path: target/dist/*
+          if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffsrc-android-arm64
+          path: target/ffmpeg-compliance/*
+          if-no-files-found: error
+          retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
+
   release:
     # Build-only runs (publish=false) stop above: their packages are the workflow artifacts.
     if: ${{ needs.prepare.outputs.publish == 'true' }}
-    needs: [prepare, linux, windows, macos-universal]
+    needs: [prepare, linux, windows, macos-universal, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write      # create the release
@@ -530,6 +733,10 @@ jobs:
               cp "$f" "$dest"
             fi
           done
+          # The Android APK ships the same upstream FFmpeg n9.1 source as macOS (identical archive, attached once).
+          if ls dist/*-android-arm64.apk >/dev/null 2>&1; then
+            test -e dist/ffmpeg-source-n9.1.tar.gz || { echo "::error::ffmpeg-source-n9.1.tar.gz (FFmpeg source for the Android build) is missing"; exit 1; }
+          fi
 
       - name: Checksums
         working-directory: dist
@@ -555,6 +762,7 @@ jobs:
           ## Which file?
           - **Windows:** `-windows-x64.msi` (Intel/AMD) or `-windows-arm64.msi` (Snapdragon etc.); `.zip` is the portable build.
           - **macOS:** `-macos-universal.dmg` runs natively on Apple Silicon and Intel Macs.
+          - **Android:** `-android-arm64.apk` (Android 8+, 64-bit ARM). Sideload it; Android has no auto-update, so install a newer APK over the old one.
           - **Linux:** `.deb` (Debian, Ubuntu, Mint), `.rpm` (Fedora, openSUSE), `.AppImage` or `.tar.gz` (any distribution), each for `x86_64` and `aarch64`.
 
           ## Verify your download

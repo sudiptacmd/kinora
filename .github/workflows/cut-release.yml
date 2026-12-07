@@ -93,6 +93,7 @@ jobs:
     with:
       tag: ${{ needs.tag.outputs.tag }}
       draft: ${{ inputs.draft }}
+    secrets: inherit       # the Android signing secrets
     permissions:
       contents: write      # create the release
       id-token: write      # sigstore signing for the attestation

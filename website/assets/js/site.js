@@ -13,13 +13,14 @@
   const onDownloadPage = Boolean(document.getElementById('platforms'));
   const api = 'https://api.github.com/repos/sudiptacmd/kinora/releases?per_page=10';
   const releaseBase = 'https://github.com/sudiptacmd/kinora/releases/';
-  const cacheKey = 'kinora.release.v2';
+  const cacheKey = 'kinora.release.v3';
   const formats = {
     'msi-x64': /-windows-x64\.msi$/i,
     'zip-x64': /-windows-x64\.zip$/i,
     'msi-arm64': /-windows-arm64\.msi$/i,
     'zip-arm64': /-windows-arm64\.zip$/i,
     'dmg-universal': /-macos-universal\.dmg$/i,
+    'apk-arm64': /-android-arm64\.apk$/i,
     'appimage-x64': /-linux-x86_64\.AppImage$/i,
     'targz-x64': /-linux-x86_64\.tar\.gz$/i,
     'deb-x64': /-linux-x86_64\.deb$/i,
@@ -34,6 +35,7 @@
     windows: { name: 'Windows', package: 'msi', detail: 'MSI', arch: { x64: 'x64', arm64: 'ARM64' } },
     macos: { name: 'macOS', package: 'dmg', detail: 'DMG', arch: { universal: 'Universal' } },
     linux: { name: 'Linux', package: 'appimage', detail: 'AppImage', arch: { x64: 'x86_64', arm64: 'aarch64' } },
+    android: { name: 'Android', package: 'apk', detail: 'APK', arch: { arm64: 'arm64' } },
   };
 
   function detectPlatform() {
@@ -43,7 +45,9 @@
     const signature = platform + ' ' + ua;
     const chromeOS = /CrOS|Chrome OS/i.test(signature);
     let os;
-    if (hints?.mobile || /Android|iPhone|iPad|iPod|\biOS\b/i.test(signature)
+    if (/Android/i.test(ua)) {
+      os = 'android';
+    } else if (hints?.mobile || /iPhone|iPad|iPod|\biOS\b/i.test(signature)
         || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
       os = 'mobile';
     } else if (/Win/i.test(platform) || /Windows/i.test(ua)) {
@@ -59,6 +63,8 @@
     } else if (/armv\d/i.test(signature)) {
       architecture = 'arm-32';
     }
+    // The Android build is arm64 only; its user agent rarely says so (and 32-bit userlands report armv8l).
+    if (os === 'android') architecture = 'arm64';
     return { os, chromeOS, architecture };
   }
 
@@ -180,7 +186,7 @@
       if (unsupported) {
         setButton('Build Kinora from source', anchor('build'));
       } else {
-        const arch = os === 'macos' ? 'universal' : architecture;
+        const arch = os === 'macos' ? 'universal' : os === 'android' ? 'arm64' : architecture;
         const asset = release?.assets[platform.package + '-' + arch];
         setButton(
           asset ? 'Download for ' + platform.name : 'Install on ' + platform.name,
