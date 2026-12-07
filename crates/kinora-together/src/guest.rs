@@ -250,6 +250,7 @@ impl GuestSession {
                     Arc::clone(stats),
                     qos::movie_bps(file_meta.size, file_meta.duration_us),
                     file_meta.size,
+                    options.tuning.clamped(),
                 )
             });
         let task_movie = movie.clone();

@@ -152,6 +152,14 @@ impl State {
         }
     }
 
+    /// New rooms use `tuning`; a room being hosted also takes the new send cap at once.
+    pub(super) fn apply_tuning(&mut self, tuning: kinora_together::NetTuning) {
+        self.service = self.service.with_tuning(tuning);
+        if let Some(host) = &self.host {
+            host.movie().set_send_cap(tuning);
+        }
+    }
+
     /// The panel should be visible from the start (scripted two-instance runs).
     #[cfg(debug_assertions)]
     pub fn debug_active(&self) -> bool {

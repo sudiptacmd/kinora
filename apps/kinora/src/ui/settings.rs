@@ -50,12 +50,7 @@ impl App {
             Tab::Shortcuts => self.keybinds_tab(t),
             Tab::Subtitles => self.subtitles_tab(t),
             Tab::Audio => self.audio_tab(t),
-            Tab::Together => settings_section(
-                t,
-                "Watch Together",
-                "Start or join a room from the Watch Together button. Video streams directly between devices, and nothing is uploaded to a server.",
-                None,
-            ),
+            Tab::Together => self.together_tab(t),
             Tab::Privacy => settings_section(
                 t,
                 "Privacy",

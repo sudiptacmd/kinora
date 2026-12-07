@@ -640,6 +640,33 @@ impl Room {
             .map_or(Tier::P360, |p| p.quality.cap)
     }
 
+    /// The viewer's last reported downlink goodput (0 before the first report).
+    ///
+    /// A fresh downlink probe (measured outside the paced movie) raises it, as for the camera
+    /// budget: a paced movie alone cannot show that a link has room.
+    pub(crate) fn viewer_goodput(&self, id: ParticipantId) -> u64 {
+        let mut data = self.data();
+        let Ok(peer) = data.peer_mut(id) else {
+            return 0;
+        };
+        let reported = peer.participant.route_quality.goodput_bps;
+        let probe = peer
+            .downlink_probe
+            .filter(|(at, _)| at.elapsed() <= Duration::from_secs(6))
+            .map_or(0, |(_, bps)| bps);
+        reported.max(probe)
+    }
+
+    /// Voice streams this viewer receives: every other modern participant.
+    pub(crate) fn viewer_voice_streams(&self, id: ParticipantId) -> usize {
+        self.data()
+            .snapshot
+            .participants
+            .iter()
+            .filter(|p| p.id != id && !p.legacy)
+            .count()
+    }
+
     pub(crate) fn viewer_choice(&self, id: ParticipantId, choice: Tier) {
         let mut data = self.data();
         if let Ok(peer) = data.peer_mut(id) {
