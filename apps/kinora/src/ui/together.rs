@@ -799,6 +799,13 @@ impl App {
                 p.allow_cam,
                 |v| Message::Rt(RtMsg::Policy(PolicyEdit::AllowCam(v)))
             ),
+            small_toggle(
+                t,
+                "Guests can control playback",
+                "Guests can play, pause and seek. You stay in charge of speed.",
+                self.rt.anyone_controls,
+                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AnyoneControls(v)))
+            ),
             column![
                 txt("Guest camera quality", t.md, t.text).font(style::semibold()),
                 cap_row,

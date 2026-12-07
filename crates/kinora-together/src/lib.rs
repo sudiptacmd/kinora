@@ -16,7 +16,7 @@ pub mod sync;
 
 pub use guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 pub use host::{HostEvent, HostSession, JoinApproval};
-pub use protocol::{FileIdentity, FileMeta, JoinMode, SocialMessage, Sync};
+pub use protocol::{FileIdentity, FileMeta, JoinMode, PlaybackAction, SocialMessage, Sync};
 pub use service::{
     GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, PeerId, Pending, TogetherService,
 };

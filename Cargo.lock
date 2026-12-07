@@ -3526,7 +3526,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-android"
-version = "0.2.3"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "crossbeam-channel",
@@ -3620,7 +3620,7 @@ dependencies = [
 
 [[package]]
 name = "kinora-player"
-version = "0.2.3"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "bytes",

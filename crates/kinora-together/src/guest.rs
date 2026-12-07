@@ -21,7 +21,8 @@ use tokio::time::MissedTickBehavior;
 use crate::cache::{BLOCK_SIZE, BlockCache, DEFAULT_CACHE_CAP};
 use crate::protocol::{
     self, AuthoredSocial, CAMERA_BUDGET_FEATURE, ClosedReason, Dialect, FileIdentity, FileMeta,
-    JoinMode, JoinRequestV2, Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
+    JoinMode, JoinRequestV2, Message, PLAYBACK_CONTROL_FEATURE, Profile, ProtocolError, Range,
+    SocialMessage, Sync, Welcome,
 };
 use crate::rt::movie::{GuestMovie, MOVIE_FEATURE};
 use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
@@ -505,7 +506,7 @@ async fn join_host(
             local_file,
             profile,
             client_version: env!("CARGO_PKG_VERSION").into(),
-            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE,
+            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE | PLAYBACK_CONTROL_FEATURE,
         }),
     };
     write_control(dialect, &mut send, &request).await?;

@@ -18,8 +18,8 @@ use tokio::time::{sleep, timeout};
 use super::{Room, RoomSnapshot};
 use crate::protocol::media::{encode_audio, encode_video_header};
 use crate::protocol::{
-    ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, LEGACY_ALPN, Message, Profile,
-    Range, SocialMessage,
+    ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, LEGACY_ALPN, Message,
+    PlaybackAction, Profile, Range, SocialMessage,
 };
 use crate::session::{CLOCK_SAMPLES, bind_endpoint, decode_ticket, encode_ticket};
 use crate::{Error, GuestOptions, GuestSession, HostEvent, HostSession, NetworkMode};
@@ -585,4 +585,145 @@ async fn stale_video_is_stopped_without_closing_the_room() {
     drop(host);
     timeout(TIMEOUT, guest.disconnected()).await.unwrap();
     assert_eq!(guest.closed_reason(), Some(ClosedReason::Ended));
+}
+
+async fn next_event(events: &mut tokio::sync::broadcast::Receiver<HostEvent>) -> HostEvent {
+    timeout(TIMEOUT, events.recv()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn guests_control_playback_only_while_the_host_allows_it() {
+    let clip = Clip::new();
+    let host = HostSession::bind(&clip.0, 1_000_000, NetworkMode::Loopback, |_| async {
+        true
+    })
+    .await
+    .unwrap();
+    let mut events = host.subscribe_events();
+    let room = host.room();
+    let ticket = host.ticket().unwrap();
+    let viewer = GuestSession::connect(&ticket, options()).await.unwrap();
+    let guest = viewer.room();
+    let id = guest.participant_id().unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        HostEvent::Joined(_)
+    ));
+    latest(&room, |s| s.participants.iter().any(|p| p.id == id)).await;
+
+    // Off by default: a guest has nothing to send, exactly as against a host without the feature.
+    assert!(!guest.anyone_controls());
+    assert!(matches!(
+        guest.request_playback(PlaybackAction::Play),
+        Err(RtError::Denied(_))
+    ));
+    assert!(matches!(
+        guest.set_anyone_controls(true),
+        Err(RtError::Denied(_))
+    ));
+    assert!(matches!(
+        room.request_playback(PlaybackAction::Play),
+        Err(RtError::Denied(_))
+    ));
+
+    let before = room.subscribe().borrow().state.epoch;
+    room.set_anyone_controls(true).unwrap();
+    assert_eq!(room.subscribe().borrow().state.epoch, before + 1);
+    room.set_anyone_controls(true).unwrap();
+    assert_eq!(room.subscribe().borrow().state.epoch, before + 1);
+    latest(&guest, |s| s.state.anyone_controls).await;
+
+    // Seeks are clamped to the 1 s movie; skips stay relative; the sender is the roster id.
+    for action in [
+        PlaybackAction::Pause,
+        PlaybackAction::Seek(9_000_000),
+        PlaybackAction::Skip(-10_000_000),
+        PlaybackAction::Play,
+    ] {
+        guest.request_playback(action).unwrap();
+    }
+    for expected in [
+        PlaybackAction::Pause,
+        PlaybackAction::Seek(1_000_000),
+        PlaybackAction::Skip(-10_000_000),
+        PlaybackAction::Play,
+    ] {
+        match next_event(&mut events).await {
+            HostEvent::PlaybackRequest {
+                participant,
+                action,
+                ..
+            } => assert_eq!((participant, action), (id, expected)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // The host turns it off: guests revert at once and send nothing more.
+    room.set_anyone_controls(false).unwrap();
+    latest(&guest, |s| !s.state.anyone_controls).await;
+    assert!(guest.request_playback(PlaybackAction::Play).is_err());
+}
+
+#[tokio::test]
+async fn host_drops_requests_that_arrive_after_the_policy_is_off_or_too_fast() {
+    let clip = Clip::new();
+    let host = HostSession::bind(&clip.0, 1_000_000, NetworkMode::Loopback, |_| async {
+        true
+    })
+    .await
+    .unwrap();
+    let mut events = host.subscribe_events();
+    let room = host.room();
+    let ticket = host.ticket().unwrap();
+    let viewer = GuestSession::connect(&ticket, options()).await.unwrap();
+    let guest = viewer.room();
+    let id = guest.participant_id().unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        HostEvent::Joined(_)
+    ));
+    latest(&room, |s| s.participants.iter().any(|p| p.id == id)).await;
+
+    // Simulate a request that crosses the host's toggle-off on the wire: the guest still
+    // believes the policy is on, the host knows it is off.
+    let mut stale = guest.subscribe().borrow().state;
+    stale.epoch += 100;
+    stale.anyone_controls = true;
+    guest.receive_room(stale);
+    guest.request_playback(PlaybackAction::Pause).unwrap();
+    viewer
+        .send_social(SocialMessage::Chat("still here".into()))
+        .unwrap();
+    // The dropped request produced no event and did not end the connection.
+    assert!(matches!(
+        next_event(&mut events).await,
+        HostEvent::Social { .. }
+    ));
+
+    // With the policy on, a flood is limited to the burst plus a trickle.
+    room.set_anyone_controls(true).unwrap();
+    for _ in 0..12 {
+        guest
+            .request_playback(PlaybackAction::Skip(1_000_000))
+            .unwrap();
+    }
+    viewer
+        .send_social(SocialMessage::Chat("done".into()))
+        .unwrap();
+    let mut accepted = 0;
+    loop {
+        match next_event(&mut events).await {
+            HostEvent::PlaybackRequest { .. } => accepted += 1,
+            HostEvent::Social { .. } => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!((5..=6).contains(&accepted), "accepted {accepted}");
+
+    // A removed guest is ignored by the room-level check.
+    let when = std::time::Instant::now();
+    assert!(
+        room.accept_playback(ParticipantId(200), PlaybackAction::Play, when, 1)
+            .is_none()
+    );
 }

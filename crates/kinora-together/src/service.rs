@@ -32,10 +32,13 @@ use crate::bandwidth::{self, BandwidthWarning};
 use crate::fingerprint::fingerprint;
 use crate::guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 use crate::host::{HostEvent, HostSession, JoinApproval};
-use crate::protocol::{AuthoredSocial, FileMeta, JoinMode, Profile, SocialMessage, Sync};
+use crate::protocol::{
+    AuthoredSocial, FileMeta, JoinMode, PlaybackAction, Profile, SocialMessage, Sync,
+};
 use crate::session::decode_ticket;
 use crate::sync::{LocalPlayback, SyncAction, SyncController};
 use crate::{Error, NetworkMode, Result, local_time_us, runtime};
+use kinora_core::rt::ParticipantId;
 
 /// An authenticated remote participant. Opaque, cheap to copy and hashable.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +103,18 @@ pub enum HostUiEvent {
         peer: PeerId,
         /// The reaction text (validated, at most 64 bytes).
         emoji: String,
+    },
+    /// A guest asked to control playback while [`HostHandle::set_anyone_controls`] is on.
+    /// Validated and rate limited already: apply it to the host's own player and publish the
+    /// result with [`HostHandle::broadcast_sync`], which moves every guest.
+    PlaybackRequest {
+        /// The guest.
+        peer: PeerId,
+        /// The guest's room-local ID, to find its display name in the roster.
+        participant: ParticipantId,
+        /// What it asked for. Seeks are clamped to the movie; skips are relative to the
+        /// host's position.
+        action: PlaybackAction,
     },
 }
 
@@ -389,6 +404,15 @@ impl HostHandle {
                             roster.remove(&PeerId(peer));
                             HostUiEvent::Left { peer: PeerId(peer) }
                         }
+                        HostEvent::PlaybackRequest {
+                            peer,
+                            participant,
+                            action,
+                        } => HostUiEvent::PlaybackRequest {
+                            peer: PeerId(peer),
+                            participant,
+                            action,
+                        },
                         HostEvent::Social { peer, message } => match message {
                             SocialMessage::Chat(text) => HostUiEvent::Chat {
                                 peer: PeerId(peer),
@@ -471,6 +495,20 @@ impl HostHandle {
     pub fn broadcast_sync(&self, state: PlaybackState, pos_us: Micros, rate: f64) -> Result<Sync> {
         self.session
             .broadcast_sync(state, pos_us, rate, local_time_us())
+    }
+
+    /// Let guests play, pause and seek (off by default). Mirrored to every guest at once; turning
+    /// it off also drops requests already in flight.
+    pub fn set_anyone_controls(&self, allow: bool) -> Result<()> {
+        self.session
+            .room()
+            .set_anyone_controls(allow)
+            .map_err(|_| Error::Closed)
+    }
+
+    /// Whether guests may currently control playback.
+    pub fn anyone_controls(&self) -> bool {
+        self.session.room().anyone_controls()
     }
 
     /// Send a chat message to all guests.
@@ -688,6 +726,24 @@ impl GuestHandle {
         }
         let meta = self.file_meta();
         bandwidth::check(quality.download_bps, meta.size, meta.duration_us)
+    }
+
+    /// True while the host lets guests control playback. Always false for hosts that predate the
+    /// feature, so [`Self::request_playback`] is never sent to them.
+    pub fn can_control(&self) -> bool {
+        self.session.room().anyone_controls()
+    }
+
+    /// Ask the host to play, pause or seek. The host applies it and the normal sync follows.
+    /// Fails (sending nothing) unless [`Self::can_control`].
+    pub fn request_playback(&self, action: PlaybackAction) -> Result<()> {
+        self.session
+            .room()
+            .request_playback(action)
+            .map_err(|error| match error {
+                kinora_core::rt::RtError::Closed => Error::Closed,
+                _ => Error::Configuration("the host controls playback"),
+            })
     }
 
     /// Send a chat message.

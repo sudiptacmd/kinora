@@ -194,6 +194,13 @@ private fun RoomPanel(together: TogetherController, room: RoomState, context: Co
                     TextButton(onClick = { together.approve(p.id) }) { Text("Allow") }
                 }
             }
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Guests can control playback", style = MaterialTheme.typography.bodyMedium)
+                    Text("They can play, pause and seek. You stay in charge of speed.", style = MaterialTheme.typography.bodySmall, color = KinoraColors.TextMuted)
+                }
+                androidx.compose.material3.Switch(checked = room.anyoneControls, onCheckedChange = { together.setAnyoneControls(it) })
+            }
             Text(
                 if (room.guests == 0) "No one has joined yet" else "${room.guests} watching with you",
                 style = MaterialTheme.typography.bodyMedium,

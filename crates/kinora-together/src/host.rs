@@ -22,7 +22,8 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::fingerprint::fingerprint_file;
 use crate::protocol::{
     AuthoredSocial, CAMERA_BUDGET_FEATURE, CameraLimits, ClosedReason, Dialect, FileMeta, JoinMode,
-    JoinRejectReason, Message, Profile, ProtocolError, RosterDelta, SocialMessage, Sync,
+    JoinRejectReason, Message, PLAYBACK_CONTROL_FEATURE, PlaybackAction, Profile, ProtocolError,
+    RosterDelta, SocialMessage, Sync,
 };
 use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePacer, MoviePeer, serve_movie};
 use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
@@ -63,6 +64,16 @@ pub enum HostEvent {
         peer: EndpointId,
         /// The validated message.
         message: SocialMessage,
+    },
+    /// A guest asked to play, pause or seek and the room allows it. The request is already
+    /// validated: policy on, sender admitted, rate limited and the position clamped.
+    PlaybackRequest {
+        /// The author.
+        peer: EndpointId,
+        /// The author's room-local ID, for roster names.
+        participant: ParticipantId,
+        /// What to do.
+        action: PlaybackAction,
     },
 }
 
@@ -403,6 +414,9 @@ where
     if camera_budget {
         shared.room.enable_camera_budget(id);
     }
+    if features & PLAYBACK_CONTROL_FEATURE != 0 && dialect == Dialect::V2 {
+        shared.room.enable_playback_control(id);
+    }
     let sync = shared.sync.subscribe();
     let social = shared.social.subscribe();
     write_control(
@@ -459,6 +473,7 @@ where
         room: &shared.room,
         goodput: &goodput,
         camera_budget,
+        duration_us: shared.file_meta.duration_us,
         movie: (mode == JoinMode::Stream && features & MOVIE_FEATURE != 0).then_some(&shared.movie),
     };
     let control = async {
@@ -540,6 +555,7 @@ struct GuestControl<'a> {
     room: &'a Room,
     goodput: &'a AtomicU64,
     camera_budget: bool,
+    duration_us: Micros,
     movie: Option<&'a HostMovie>,
 }
 
@@ -576,6 +592,23 @@ async fn read_guest_control(
             }
             Message::Chat(text) => SocialMessage::Chat(text),
             Message::Reaction(text) => SocialMessage::Reaction(text),
+            Message::PlaybackRequest(action) => {
+                // A request that loses a race with the host turning control off, or that
+                // exceeds the rate limit, is dropped without ending the connection.
+                if let Some(action) = pass.room.accept_playback(
+                    pass.id,
+                    action,
+                    std::time::Instant::now(),
+                    pass.duration_us,
+                ) {
+                    let _ = events.send(HostEvent::PlaybackRequest {
+                        peer,
+                        participant: pass.id,
+                        action,
+                    });
+                }
+                continue;
+            }
             message => {
                 // Bound roster and policy fan-out even if a peer floods reliable control updates.
                 sleep_until(next_control_update).await;

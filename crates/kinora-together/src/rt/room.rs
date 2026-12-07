@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use iroh::EndpointId;
+use kinora_core::Micros;
 use kinora_core::rt::consts::{KEYFRAME_REQUEST_MIN_INTERVAL_MS, MAX_PARTICIPANTS};
 use kinora_core::rt::{
     AudioPacket, CamBudget, CamLimit, CamState, CamTier, EncodedVideoFrame, KeyframeRequest,
@@ -18,9 +19,14 @@ use tokio::sync::{mpsc, watch};
 use super::media::PeerLink;
 use super::qos::{self, Bucket, CamGovernor};
 use crate::protocol::{
-    CameraLimits, ClosedReason, Dialect, JoinMode, JoinRejectReason, Message, MovieStream,
-    Participant, Profile, RoomState, RosterDelta, ViewerQuality, Welcome,
+    CameraLimits, ClosedReason, Dialect, JoinMode, JoinRejectReason, MAX_SKIP_US, Message,
+    MovieStream, Participant, PlaybackAction, Profile, RoomState, RosterDelta, ViewerQuality,
+    Welcome,
 };
+
+/// A guest may send this many playback requests at once, then this many per second.
+const PLAYBACK_BURST: f64 = 5.0;
+const PLAYBACK_PER_SECOND: f64 = 5.0;
 
 const REJOIN_WINDOW: Duration = Duration::from_secs(60);
 const KEYFRAME_INTERVAL: Duration = Duration::from_millis(KEYFRAME_REQUEST_MIN_INTERVAL_MS as u64);
@@ -127,6 +133,10 @@ struct Peer {
     upload_limit: CamLimit,
     camera_budget_supported: bool,
     last_probe: Option<Instant>,
+    /// The guest advertised `PLAYBACK_CONTROL_FEATURE`.
+    control_capable: bool,
+    control_tokens: f64,
+    control_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -411,6 +421,9 @@ impl Room {
                 upload_limit: CamLimit::Full,
                 camera_budget_supported: false,
                 last_probe: None,
+                control_capable: false,
+                control_tokens: PLAYBACK_BURST,
+                control_at: None,
             },
         );
         let mut roster = data.snapshot.participants.clone();
@@ -542,6 +555,85 @@ impl Room {
             .filter(|p| p.media.cam == CamState::On && data.accepts(id, p.id, MediaKind::Camera))
             .count() as u64;
         voice + cameras * u64::from(data.snapshot.state.cam_budget.tier.wire_kbps()) * 1_000
+    }
+
+    /// Host only. Let guests drive playback (`true`) or return control to the host alone.
+    /// Mirrored to guests like the rest of the room state.
+    pub fn set_anyone_controls(&self, allow: bool) -> RtResult<()> {
+        let mut data = self.data();
+        data.authority()?;
+        if data.snapshot.state.anyone_controls != allow {
+            data.snapshot.state.anyone_controls = allow;
+            data.snapshot.state.epoch += 1;
+            self.publish(&data);
+        }
+        Ok(())
+    }
+
+    /// Whether the host currently lets guests control playback. A guest only sends
+    /// requests while this is true, which no host without the feature ever reports.
+    pub fn anyone_controls(&self) -> bool {
+        self.data().snapshot.state.anyone_controls
+    }
+
+    pub(crate) fn enable_playback_control(&self, id: ParticipantId) {
+        if let Ok(peer) = self.data().peer_mut(id) {
+            peer.control_capable = true;
+        }
+    }
+
+    /// Guest side: ask the host to play, pause or seek. Errors when the room does not allow it
+    /// (including every host that predates the feature) so nothing unknown reaches an old host.
+    pub fn request_playback(&self, action: PlaybackAction) -> RtResult<()> {
+        let data = self.data();
+        data.check_open()?;
+        match &data.role {
+            Role::Guest(guest) if data.snapshot.state.anyone_controls => {
+                guest_message(guest, Message::PlaybackRequest(action))
+            }
+            Role::Guest(_) => Err(RtError::Denied("the host controls playback".into())),
+            Role::Host(_) => Err(RtError::Denied("the host plays the file itself".into())),
+        }
+    }
+
+    /// Host side validation of a guest's request. `None` means drop it silently: the policy is
+    /// off, the sender is unknown, removed or never advertised the feature, or it is sending
+    /// faster than a burst of 5 and 5 per second. Seeks are clamped to the movie.
+    pub(crate) fn accept_playback(
+        &self,
+        id: ParticipantId,
+        action: PlaybackAction,
+        now: Instant,
+        duration_us: Micros,
+    ) -> Option<PlaybackAction> {
+        let mut data = self.data();
+        if data.closed || !data.snapshot.state.anyone_controls {
+            return None;
+        }
+        let Role::Host(host) = &mut data.role else {
+            return None;
+        };
+        let peer = host.peers.get_mut(&id)?;
+        if !peer.active || !peer.control_capable {
+            return None;
+        }
+        let elapsed = peer
+            .control_at
+            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f64());
+        peer.control_tokens =
+            (peer.control_tokens + elapsed * PLAYBACK_PER_SECOND).min(PLAYBACK_BURST);
+        peer.control_at = Some(now);
+        if peer.control_tokens < 1.0 {
+            return None;
+        }
+        peer.control_tokens -= 1.0;
+        Some(match action {
+            PlaybackAction::Seek(pos) => PlaybackAction::Seek(pos.clamp(0, duration_us.max(0))),
+            PlaybackAction::Skip(delta) => {
+                PlaybackAction::Skip(delta.clamp(-MAX_SKIP_US, MAX_SKIP_US))
+            }
+            other => other,
+        })
     }
 
     pub(crate) fn enable_camera_budget(&self, id: ParticipantId) {
@@ -1399,6 +1491,27 @@ mod tests {
         assert_eq!(
             movie_cap(JoinMode::SyncOnly, false, Tier::P480, Tier::P720),
             Tier::Original
+        );
+    }
+
+    #[test]
+    fn playback_requests_need_the_policy_and_a_known_guest() {
+        let room = Room::host(0);
+        let now = Instant::now();
+        let who = ParticipantId(3);
+        assert!(
+            room.accept_playback(who, PlaybackAction::Play, now, 10)
+                .is_none()
+        );
+        room.set_anyone_controls(true).unwrap();
+        assert!(room.anyone_controls());
+        assert!(
+            room.accept_playback(who, PlaybackAction::Play, now, 10)
+                .is_none()
+        );
+        assert!(
+            room.accept_playback(ParticipantId::HOST, PlaybackAction::Play, now, 10)
+                .is_none()
         );
     }
 

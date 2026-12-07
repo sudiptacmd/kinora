@@ -45,6 +45,8 @@ Status: `todo` | `done` | `emu` (verified on emulator) | `unverified-hw` (needs 
 - Resume, queue/folder, A-B loop, screenshot: emu
 - Photo viewer: emu
 - Watch Together as guest (stream or local file, sync within ms, chat, reactions): emu against a desktop host
+- Guests control playback (host toggle in the room sheet; guest play/pause/seek/skip become requests, `together_act` ops 7 and 8,
+  poll fields `anyoneControls`/`canControl`): written, unverified-hw (not built or run yet)
 - Watch Together as host: UI and join-request path emu; media serving to a guest not verified, the emulator NAT and relay
   rate limit block it. Needs two real devices on one Wi-Fi: unverified-hw
 - Voice receive + mic send: emu with a synthetic mic. Real microphone and echo cancellation: unverified-hw
