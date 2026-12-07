@@ -217,3 +217,7 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
 - 2026-12-03 (keybinds) — Editable shortcuts: `keymap.rs` (Action enum, scopes Global/Player/Photo, defaults, parse/format, overrides,
   conflicts), `ui/keybinds.rs` (Settings, Keyboard shortcuts editor + recorder), `[keybinds]` in config.toml, tooltips use current keys.
   `CycleLayout` (Primary+L) is bound but a no-op until the layout cycler lands: hook it up in `App::key` (`Action::CycleLayout`).
+- 2026-12-08 (Android CI) — `release.yml` has an `android` job (signed arm64 APK, cached LGPL FFmpeg build, verification,
+  assets + SHA256SUMS + attestation) and a `targets` input (all|desktop|android) so Android can release on its own version.
+  Secrets ANDROID_* are set. versionName/versionCode derive from Cargo.toml (scheme in docs/ANDROID.md; 0.5.0-beta was 500).
+  Never run on GitHub yet: first run is the verification (try a build-only `targets=android` run before cutting a release).

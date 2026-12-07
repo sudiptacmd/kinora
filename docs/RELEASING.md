@@ -20,6 +20,20 @@ and `CHANGELOG.md` by hand and run `cargo update -w`), commit, then `git tag -a 
 git push origin main vX.Y.Z`. The tag push triggers `release.yml` directly; the tag must equal `v` + the Cargo version.
 An existing tag can also be released with Actions -> Release -> Run workflow: tick *publish* and enter the tag.
 
+### Separate Android and desktop releases (`targets`)
+Android can ship on its own version track (for example desktop `v0.6.0`, then an Android-only `v0.6.1`). Cut release,
+Release (workflow_dispatch) and the `workflow_call` interface take `targets`:
+- `all` (default; also what a tag push does): every desktop package and the APK.
+- `desktop`: Linux, Windows and macOS only; the `android` job is skipped (no signing secrets needed).
+- `android`: only the APK. The desktop jobs are skipped, the release gets `Kinora-<version>-android-arm64.apk`,
+  `SHA256SUMS`, an attestation, `FFMPEG-BUILD-INFO-android-arm64.txt`, `ffmpeg-source-n9.1.tar.gz` and
+  `libvpx-source-v1.15.0.tar.gz`, and is created with `--latest=false` so it does not displace the desktop release as
+  "latest" on GitHub. The website button takes each package from the newest release that has it, so desktop
+  visitors still get the desktop installers.
+Cut release for an Android-only version still bumps the workspace version and tags `vX.Y.Z` like any release (the tag
+must equal the Cargo version), so the desktop version number moves too; put the notes under `## [Unreleased]` as usual.
+Build-only runs accept `targets` as well (e.g. `android` to test just the APK).
+
 ### Build only (verify before tagging)
 Actions -> Release -> Run workflow with **publish unticked** (the default) builds every package from `ref`
 (any branch or tag; blank = the branch the workflow is started from) and uploads them as workflow artifacts
@@ -75,7 +89,7 @@ in the `android` job, before building anything, if one of the four secrets is mi
 A build-only run without them still builds, but signs with a throwaway key and names the file
 `...-TEST-KEY-not-a-release.apk`. Forks therefore build fine and can never publish.
 
-Set the secrets yourself (this repository; the commands read the keystore and never print it):
+The four secrets are already set on `sudiptacmd/kinora`. To rotate or re-set them (the commands read the keystore and never print it):
 ```
 base64 -w0 ~/.kinora-signing/kinora-release.jks | gh secret set ANDROID_KEYSTORE_B64 -R sudiptacmd/kinora
 gh secret set ANDROID_KEYSTORE_PASSWORD -R sudiptacmd/kinora    # paste storePassword from ~/.kinora-signing/signing.properties

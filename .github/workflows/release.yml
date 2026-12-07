@@ -12,7 +12,8 @@ name: Release
 #   macOS   universal (arm64 on macos-15 + x86_64 on macos-15-intel, merged with lipo)   dmg
 #   Android arm64    ubuntu-24.04       apk (signed with the ANDROID_* repository secrets; see docs/RELEASING.md)
 #
-# Other ways to run it:
+# Other ways to run it (all of them accept targets = all | desktop | android; an Android-only release has its own
+# version/tag, e.g. desktop v0.6.0 and an Android-only v0.6.1):
 #   * "Cut release" calls it (workflow_call) with the tag it just pushed (publishes; draft optional).
 #   * Actions -> Release -> Run workflow:
 #       publish = false (default): BUILD ONLY. Builds every package from `ref` (a branch or tag) and uploads
@@ -39,6 +40,11 @@ on:
         required: false
         type: boolean
         default: true
+      targets:
+        description: "What to build: all, desktop (Linux, Windows, macOS) or android (only the APK)"
+        required: false
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       ref:
@@ -59,6 +65,12 @@ on:
         required: false
         type: boolean
         default: false
+      targets:
+        description: "What to build: all, desktop (Linux, Windows, macOS) or android (only the APK)"
+        required: false
+        type: choice
+        options: [all, desktop, android]
+        default: all
 
 permissions:
   contents: read
@@ -75,6 +87,9 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       publish: ${{ steps.meta.outputs.publish }}
       draft: ${{ steps.meta.outputs.draft }}
+      targets: ${{ steps.meta.outputs.targets }}
+      desktop: ${{ steps.meta.outputs.desktop }}
+      android: ${{ steps.meta.outputs.android }}
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Work out what to build
@@ -86,12 +101,19 @@ jobs:
           IN_TAG: ${{ inputs.tag }}
           IN_REF: ${{ inputs.ref }}
           IN_DRAFT: ${{ inputs.draft }}
+          IN_TARGETS: ${{ inputs.targets }}
         run: |
           if [ "$EVENT" = push ]; then
-            publish=true; tag="$REF_NAME"; draft=false
+            publish=true; tag="$REF_NAME"; draft=false; targets=all
           else
-            publish="${IN_PUBLISH:-false}"; tag="$IN_TAG"; draft="${IN_DRAFT:-false}"
+            publish="${IN_PUBLISH:-false}"; tag="$IN_TAG"; draft="${IN_DRAFT:-false}"; targets="${IN_TARGETS:-all}"
           fi
+          case "$targets" in
+            all) desktop=true; android=true ;;
+            desktop) desktop=true; android=false ;;
+            android) desktop=false; android=true ;;
+            *) echo "::error::targets must be all, desktop or android (got '$targets')"; exit 1 ;;
+          esac
           if [ "$publish" = true ]; then
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::publishing needs a tag like v1.0.0 (got '$tag')"; exit 1; }
             ref="refs/tags/$tag"
@@ -100,8 +122,9 @@ jobs:
             [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref '$ref'"; exit 1; }
             draft=false
           fi
-          { echo "ref=$ref"; echo "tag=$tag"; echo "publish=$publish"; echo "draft=$draft"; } >> "$GITHUB_OUTPUT"
-          echo "publish=$publish tag=$tag ref=$ref draft=$draft"
+          { echo "ref=$ref"; echo "tag=$tag"; echo "publish=$publish"; echo "draft=$draft"
+            echo "targets=$targets"; echo "desktop=$desktop"; echo "android=$android"; } >> "$GITHUB_OUTPUT"
+          echo "publish=$publish tag=$tag ref=$ref draft=$draft targets=$targets"
 
       - uses: actions/checkout@v4
         with:
@@ -127,6 +150,7 @@ jobs:
   linux:
     name: linux-${{ matrix.arch }}
     needs: prepare
+    if: ${{ needs.prepare.outputs.desktop == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -232,6 +256,7 @@ jobs:
   windows:
     name: windows-${{ matrix.arch }}
     needs: prepare
+    if: ${{ needs.prepare.outputs.desktop == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -349,6 +374,7 @@ jobs:
   macos-app:
     name: macos-app-${{ matrix.arch }}
     needs: prepare
+    if: ${{ needs.prepare.outputs.desktop == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -452,6 +478,7 @@ jobs:
   # ... merged into one universal (arm64 + x86_64) Kinora.app, ad-hoc signed and wrapped in a dmg.
   macos-universal:
     needs: [prepare, macos-app]
+    if: ${{ needs.prepare.outputs.desktop == 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -501,6 +528,7 @@ jobs:
   android:
     name: android-arm64
     needs: prepare
+    if: ${{ needs.prepare.outputs.android == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -510,6 +538,7 @@ jobs:
       ABI: arm64-v8a
       VERSION: ${{ needs.prepare.outputs.version }}
       PUBLISH: ${{ needs.prepare.outputs.publish }}
+      DESKTOP: ${{ needs.prepare.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -609,13 +638,17 @@ jobs:
           cat "$out/FFMPEG-BUILD-INFO.txt"
           if grep -E -- '--enable-(gpl|nonfree)' "$out/FFMPEG-BUILD-INFO.txt"; then echo "::error::FFmpeg must stay LGPL-only"; exit 1; fi
 
-      # The FFmpeg source tarball is NOT attached from this job: it is the same upstream n9.1 archive the macOS
-      # build attaches as ffmpeg-source-n9.1.tar.gz (the release job checks it is there). libvpx source is attached.
+      # The FFmpeg source tarball is the same upstream n9.1 archive the macOS build attaches as
+      # ffmpeg-source-n9.1.tar.gz (identical bytes must not be attached twice), so this job only attaches it when the
+      # desktop jobs are skipped (android-only run). The release job checks it is there. libvpx source is attached.
       - name: Collect the LGPL source offer files
         run: |
           mkdir -p target/dist target/ffmpeg-compliance
           cp "third_party/ffmpeg-android/$ABI/FFMPEG-BUILD-INFO.txt" target/ffmpeg-compliance/FFMPEG-BUILD-INFO-android-arm64.txt
           curl -fsSL -o target/ffmpeg-compliance/libvpx-source-v1.15.0.tar.gz https://github.com/webmproject/libvpx/archive/refs/tags/v1.15.0.tar.gz
+          if [ "$DESKTOP" != true ]; then
+            curl -fsSL -o target/ffmpeg-compliance/ffmpeg-source-n9.1.tar.gz https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz
+          fi
 
       - name: Build the release APK
         env:
@@ -663,7 +696,8 @@ jobs:
           "$bt/aapt2" dump badging "$APK" | grep -m1 '^package:' | tee badging.txt
           grep -q "versionName='$VERSION'" badging.txt || { echo "::error::APK versionName differs from Cargo version $VERSION"; exit 1; }
           # Page alignment: zip entries 16 KB aligned (uncompressed .so), and the ELF segments themselves.
-          "$bt/zipalign" -c -P 16 -v 4 "$APK" | tail -3
+          "$bt/zipalign" -c -P 16 -v 4 "$APK" > zipalign.txt || { tail -20 zipalign.txt; echo "::error::APK is not 16 KB zip-aligned"; exit 1; }
+          tail -2 zipalign.txt
           # Native libraries: ours and FFmpeg's, arm64 only.
           unzip -l "$APK" | awk '{print $4}' | grep '^lib/' | tee libs.txt
           grep -qx 'lib/arm64-v8a/libkinora_android.so' libs.txt
@@ -698,8 +732,9 @@ jobs:
           retention-days: ${{ needs.prepare.outputs.publish == 'true' && 1 || 14 }}
 
   release:
-    # Build-only runs (publish=false) stop above: their packages are the workflow artifacts.
-    if: ${{ needs.prepare.outputs.publish == 'true' }}
+    # Build-only runs (publish=false) stop above: their packages are the workflow artifacts. Jobs skipped by
+    # `targets` count as fine; a failed job does not.
+    if: ${{ !cancelled() && !failure() && needs.prepare.outputs.publish == 'true' }}
     needs: [prepare, linux, windows, macos-universal, android]
     runs-on: ubuntu-24.04
     permissions:
@@ -754,6 +789,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           DRAFT: ${{ needs.prepare.outputs.draft }}
+          TARGETS: ${{ needs.prepare.outputs.targets }}
         run: |
           version="${TAG#v}"
           awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
@@ -770,7 +806,12 @@ jobs:
           The macOS build is ad-hoc signed (not notarized): right-click the app and choose Open the first time.
           FFmpeg source for the bundled LGPL libraries is attached as `ffmpeg-source-*.tar.gz`.
           NOTES
+          # Keep the list to what this release contains.
+          if [ "$TARGETS" = android ]; then grep -v -E '^- \*\*(Windows|macOS|Linux):' notes.md > notes.tmp && mv notes.tmp notes.md; fi
+          if [ "$TARGETS" = desktop ]; then grep -v -E '^- \*\*Android:' notes.md > notes.tmp && mv notes.tmp notes.md; fi
           flags=(--verify-tag --title "Kinora $version" --notes-file notes.md)
           if [ "$DRAFT" = true ]; then flags+=(--draft); fi
-          if [[ "$version" == *-* ]]; then flags+=(--prerelease --latest=false); else flags+=(--latest); fi
+          # An Android-only release must not become "latest" (it has no desktop installers).
+          if [[ "$version" == *-* || "$TARGETS" = android ]]; then flags+=(--latest=false); else flags+=(--latest); fi
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" "${flags[@]}" dist/*

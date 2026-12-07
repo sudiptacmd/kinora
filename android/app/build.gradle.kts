@@ -161,7 +161,10 @@ val licenseAssets = tasks.register<Copy>("generateLicenseAssets") {
     from(ffmpeg.resolve("LIBVPX-LICENSE.txt"))
     from(ffmpeg.resolve("FFMPEG-BUILD-INFO.txt"))
 }
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+// Lint reads the asset directories too, so it must wait for the generated files.
+tasks.matching {
+    (it.name.startsWith("merge") && it.name.endsWith("Assets")) || it.name.contains("lint", ignoreCase = true)
+}.configureEach {
     dependsOn(licenseAssets)
 }
 

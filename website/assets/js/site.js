@@ -13,7 +13,7 @@
   const onDownloadPage = Boolean(document.getElementById('platforms'));
   const api = 'https://api.github.com/repos/sudiptacmd/kinora/releases?per_page=10';
   const releaseBase = 'https://github.com/sudiptacmd/kinora/releases/';
-  const cacheKey = 'kinora.release.v3';
+  const cacheKey = 'kinora.release.v4';
   const formats = {
     'msi-x64': /-windows-x64\.msi$/i,
     'zip-x64': /-windows-x64\.zip$/i,
@@ -136,12 +136,21 @@
         return null;
       }
 
-      const files = Array.isArray(latest.assets) ? latest.assets : [];
+      // Android may be released on its own version, so a package missing from the latest release is taken from
+      // the newest release that has it.
+      const searched = [latest, ...published.filter((release) => release !== latest)];
       const assets = {};
       for (const [name, pattern] of Object.entries(formats)) {
-        const asset = files.find((file) => file && pattern.test(file.name)
-          && file.browser_download_url?.startsWith(releaseBase + 'download/'));
-        if (asset) assets[name] = asset.browser_download_url;
+        for (const candidate of searched) {
+          const files = Array.isArray(candidate.assets) ? candidate.assets : [];
+          const asset = files.find((file) => file && pattern.test(file.name)
+            && file.browser_download_url?.startsWith(releaseBase + 'download/'));
+          if (asset) {
+            assets[name] = asset.browser_download_url;
+            break;
+          }
+          if (name === 'sums') break;
+        }
       }
 
       const release = { tag: latest.tag_name, prerelease: latest.prerelease, assets };
@@ -172,7 +181,7 @@
     let unsupported = false;
 
     if (os === 'mobile') {
-      message = 'Kinora is desktop-only for now. Mobile apps are planned.';
+      message = 'Kinora runs on desktop and Android. An iOS app is planned.';
       setButton('Get Kinora for desktop', onDownloadPage ? '#platforms' : downloadPage.href);
     } else if (platforms[os]) {
       const platform = platforms[os];
