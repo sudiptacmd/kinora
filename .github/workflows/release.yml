@@ -280,7 +280,7 @@ jobs:
           shared-key: release-windows-${{ matrix.arch }}
 
       # The ARM64 image ships fewer tools; make sure the ones the build scripts use exist.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: matrix.arch == 'arm64'
         with:
           python-version: "3.12"
