@@ -264,5 +264,6 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   First camera-on crashed with SIGILL in libavcodec (libvpx built for newer ARM cores). Fix: `build-ffmpeg.sh` builds libvpx
   arm64 with `--enable-runtime-cpu-detect`. Second bug: Gradle `buildRust-<abi>` did not track `third_party/ffmpeg-android/<abi>/lib`
   as an input, so the stale lib stayed in the APK; now it does. Camera tiles start below the top bar. Verified on device: phone
-  decodes host camera (0 errors), encodes and sends (145 frames, 0 errors), desktop shows Guest camera on with ~250 kbit/s
-  incoming; sync 15-18 ms, direct path. Not checked visually: phone image orientation on the desktop tile.
+  decodes host camera (0 errors), encodes and sends (145 frames, 0 errors); desktop roster shows the guest camera on, ~250 kbit/s
+  incoming, 0 camera decode errors at debug level; sync 15-18 ms, direct path. NOT visually confirmed: the phone's picture on the
+  desktop tile and its orientation (debug screenshots don't include camera tiles). Follow-up: the encode runs on the main thread.
