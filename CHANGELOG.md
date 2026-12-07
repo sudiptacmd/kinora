@@ -6,6 +6,10 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Android: webcams in Watch Together. Turn your camera on, switch front/rear, and see everyone's camera in movable
+  tiles over the movie (tap to enlarge, hide anyone with the eye button).
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

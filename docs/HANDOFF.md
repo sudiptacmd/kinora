@@ -260,3 +260,9 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   (x86_64), camyuv tests. NOT verified: the shared emulator was taken by another session and died before a room could be
   hosted, so no frame has been sent or received on a device. Real cameras, orientation, two-way video: unverified-hw. Not
   rebuilt: desktop workspace tests (no desktop code changed).
+- 2026-12-08 (Android webcam on device) — Tested on a Samsung Galaxy (Exynos 9810, ARMv8.0) against a desktop debug host.
+  First camera-on crashed with SIGILL in libavcodec (libvpx built for newer ARM cores). Fix: `build-ffmpeg.sh` builds libvpx
+  arm64 with `--enable-runtime-cpu-detect`. Second bug: Gradle `buildRust-<abi>` did not track `third_party/ffmpeg-android/<abi>/lib`
+  as an input, so the stale lib stayed in the APK; now it does. Camera tiles start below the top bar. Verified on device: phone
+  decodes host camera (0 errors), encodes and sends (145 frames, 0 errors), desktop shows Guest camera on with ~250 kbit/s
+  incoming; sync 15-18 ms, direct path. Not checked visually: phone image orientation on the desktop tile.
