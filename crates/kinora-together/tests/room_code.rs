@@ -194,7 +194,7 @@ fn codes_without_a_configured_server_fail_but_validate() {
     // The placeholder URL is treated as "not deployed".
     assert!(
         !loopback()
-            .with_code_server(kinora_together::DEFAULT_CODE_SERVER)
+            .with_code_server("https://rendezvous.kinora.invalid")
             .codes_enabled()
     );
 }

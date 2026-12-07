@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// Where released builds look up codes until the owner deploys the Worker. The `.invalid` TLD
 /// is reserved, so [`CodeClient::new`] treats it as "not deployed" and never touches the network.
-pub const DEFAULT_CODE_SERVER: &str = "https://rendezvous.kinora.invalid";
+pub const DEFAULT_CODE_SERVER: &str = "https://kinora-rendezvous.sudiptadevelopermain.workers.dev";
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE: u64 = 16 * 1024;
@@ -324,7 +324,8 @@ mod tests {
     #[test]
     fn client_is_off_without_a_real_https_server() {
         assert!(CodeClient::new("").is_none());
-        assert!(CodeClient::new(DEFAULT_CODE_SERVER).is_none());
+        assert!(CodeClient::new("https://rendezvous.kinora.invalid").is_none());
+        assert!(CodeClient::new(DEFAULT_CODE_SERVER).is_some());
         assert!(CodeClient::new("http://example.org").is_none());
         assert!(CodeClient::new("ftp://example.org").is_none());
         assert!(CodeClient::new("https://rendezvous.example.org/").is_some());

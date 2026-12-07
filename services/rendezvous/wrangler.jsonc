@@ -6,7 +6,7 @@
   "observability": { "enabled": false },
   "kv_namespaces": [
     // Replace with ids from `wrangler kv namespace create ROOMS` (see README).
-    { "binding": "ROOMS", "id": "REPLACE_WITH_KV_NAMESPACE_ID", "preview_id": "REPLACE_WITH_KV_PREVIEW_ID" }
+    { "binding": "ROOMS", "id": "0a79dd1339fd4f51bf8b704a3eb6eb28", "preview_id": "81ac80b1047b4015a9cd833a251aca34" }
   ],
   "ratelimits": [
     // Lookups: 30 per minute per IP (per Cloudflare location).
