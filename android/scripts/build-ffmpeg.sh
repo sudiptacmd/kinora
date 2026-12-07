@@ -10,10 +10,13 @@ NDK="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 case "$ABI" in
-  arm64-v8a) TRIPLE=aarch64-linux-android; FF_ARCH=aarch64; VPX_TARGET=arm64-android-gcc; EXTRA=""; VPX_EXTRA="";;
+  arm64-v8a) TRIPLE=aarch64-linux-android; FF_ARCH=aarch64; VPX_TARGET=arm64-android-gcc; EXTRA=""
+              # Runtime detection: a static build would use dotprod/i8mm/SVE on every phone and crash
+              # (SIGILL) on ARMv8.0 CPUs such as the Exynos 9810.
+              VPX_EXTRA="--enable-runtime-cpu-detect";;
   x86_64)    TRIPLE=x86_64-linux-android;  FF_ARCH=x86_64;  VPX_TARGET=x86_64-android-gcc; EXTRA="--disable-x86asm"
               # Emulator/dev builds only: no nasm needed.
-              VPX_EXTRA="--disable-mmx --disable-sse --disable-sse2 --disable-sse3 --disable-ssse3 --disable-sse4_1 --disable-avx --disable-avx2 --disable-avx512";;
+              VPX_EXTRA="--disable-runtime-cpu-detect --disable-mmx --disable-sse --disable-sse2 --disable-sse3 --disable-ssse3 --disable-sse4_1 --disable-avx --disable-avx2 --disable-avx512";;
   *) echo "unknown abi $ABI" >&2; exit 2;;
 esac
 WORK="$ROOT/third_party/android-build"
@@ -30,7 +33,7 @@ export CC="$TC/bin/${TRIPLE}${API}-clang" CXX="$TC/bin/${TRIPLE}${API}-clang++"
 export AR="$TC/bin/llvm-ar" LD="$CC" AS="$CC" NM="$TC/bin/llvm-nm" STRIP="$TC/bin/llvm-strip" RANLIB="$TC/bin/llvm-ranlib"
 (cd "vpx-$ABI" && ./configure --prefix="$WORK/vpx-out-$ABI" --target="$VPX_TARGET" --enable-pic \
   --enable-vp8 --enable-vp9 --disable-examples --disable-tools --disable-docs --disable-unit-tests \
-  --disable-shared --enable-static --enable-realtime-only --disable-runtime-cpu-detect $VPX_EXTRA \
+  --disable-shared --enable-static --enable-realtime-only $VPX_EXTRA \
   && make -j"$(nproc)" && make install)
 cp "vpx-$ABI/LICENSE" "$OUT/LIBVPX-LICENSE.txt"
 cd "ff-$ABI"

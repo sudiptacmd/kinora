@@ -103,7 +103,7 @@ private fun CamTile(camera: CameraController, person: CamPerson, index: Int, bou
     val wPx = with(density) { width.toPx() }
     val hPx = wPx * 9f / 16f
     val margin = with(density) { 8.dp.toPx() }
-    val start = camera.tilePositions[person.id] ?: Offset(boundsW - wPx - margin, with(density) { 56.dp.toPx() } + index * (hPx + margin))
+    val start = camera.tilePositions[person.id] ?: Offset(boundsW - wPx - margin, with(density) { TILE_TOP.toPx() } + index * (hPx + margin))
     val pos = Offset(start.x.coerceIn(0f, (boundsW - wPx).coerceAtLeast(0f)), start.y.coerceIn(0f, (boundsH - hPx).coerceAtLeast(0f)))
 
     // Pixels to decode into: the tile's own size (a small tile costs less), never more than a 640x360 picture.
@@ -235,3 +235,6 @@ fun CameraControls() {
         }
     }
 }
+
+/** Tiles start below the player's top bar (title, room and picture-in-picture buttons) so they never cover it. */
+private val TILE_TOP = 96.dp
