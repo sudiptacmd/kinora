@@ -28,6 +28,7 @@
     'targz-arm64': /-linux-aarch64\.tar\.gz$/i,
     'deb-arm64': /-linux-aarch64\.deb$/i,
     'rpm-arm64': /-linux-aarch64\.rpm$/i,
+    'apk-arm64': /-android-arm64\.apk$/i,
     sums: /^SHA256SUMS$/,
   };
   const platforms = {

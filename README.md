@@ -1,6 +1,6 @@
 ![Kinora feature poster with screenshots of playback, Watch Together, subtitles, the photo viewer and appearance settings](docs/poster/kinora-poster.png)
 
-Kinora is a free, open-source media player and photo viewer for Windows, macOS and Linux.
+Kinora is a free, open-source media player and photo viewer for Windows, macOS, Linux and Android.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/sudiptacmd/kinora/ci.yml?branch=main&label=CI)][ci]
 [![Latest release including pre-releases](https://img.shields.io/github/v/release/sudiptacmd/kinora?include_prereleases&sort=date)][releases]
@@ -15,6 +15,8 @@ straight to [GitHub Releases][releases]. From v0.5, **Linux is stable; Windows a
 - **Windows (x64 and ARM64)** — MSI installer or portable ZIP.
 - **macOS (Intel and Apple silicon)** — one universal DMG.
 - **Linux (x86_64 and aarch64)** — AppImage, `.deb`, `.rpm` or `.tar.gz`.
+- **Android (beta, arm64, Android 8+)** — a signed APK to sideload from GitHub Releases. There is no
+  Play Store listing and no automatic updates. See [Android](#android).
 
 ## Features
 
@@ -42,6 +44,23 @@ straight to [GitHub Releases][releases]. From v0.5, **Linux is stable; Windows a
 | ![Synced playback with the room and chat open](website/assets/img/shots/together-800.webp) | ![Photo viewer showing a still and a filmstrip](website/assets/img/shots/photo-800.webp) |
 | **Subtitles** | **Appearance** |
 | ![Kinora playing a subtitled video with the subtitle menu open](website/assets/img/shots/subtitles-800.webp) | ![Appearance settings for themes, layouts, accent colours and fonts](website/assets/img/shots/appearance-800.webp) |
+
+## Android
+
+The Android app (beta) is native Kotlin and Jetpack Compose over the same Rust core as the desktop app,
+connected through the `kinora-android` JNI crate. It lives in [`android/`](android/).
+
+- Plays video and audio with swipe gestures for brightness, volume and seeking, double-tap to skip,
+  2x long-press, pinch zoom, subtitles, resume and A–B loop.
+- Includes a pinch-zoom photo viewer.
+- Joins and hosts Watch Together rooms, with chat and voice. Webcams arrive in v0.5.1-beta.
+- Needs Android 8 (API 26) or newer on an arm64 device. Install the `kinora-<version>-android-arm64.apk`
+  from [GitHub Releases][releases] and allow installs from your browser or file manager.
+- Not yet verified on real hardware: hosting media to a guest, a real microphone and MediaCodec hardware
+  decoding. Frames currently use the CPU path. HTTPS URLs and bitmap (PGS) subtitles are not supported yet.
+
+See [docs/ANDROID.md](docs/ANDROID.md) for the plan and status. To build it yourself, run
+`cd android && ./gradlew assembleRelease` after building the native libraries described there.
 
 ## Build from source
 
