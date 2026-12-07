@@ -232,6 +232,7 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
                 },
         )
 
+        io.github.sudiptacmd.kinora.ui.together.CameraTiles()
         io.github.sudiptacmd.kinora.ui.together.ReactionOverlay(together)
 
         // Subtitles

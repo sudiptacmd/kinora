@@ -7,6 +7,11 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 #[cfg(target_os = "android")]
+mod camera;
+#[cfg(target_os = "android")]
+mod camera_jni;
+mod camyuv;
+#[cfg(target_os = "android")]
 mod jni_api;
 #[cfg(target_os = "android")]
 mod logging;

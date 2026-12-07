@@ -35,6 +35,11 @@ class MainActivity : ComponentActivity() {
         setContent { KinoraTheme { KinoraRoot(model) } }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as KinoraApp).camera.onForeground()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
@@ -43,6 +48,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         model.saveProgress()
+        (application as KinoraApp).camera.onBackground()
     }
 
     private fun handleIntent(intent: Intent?) {

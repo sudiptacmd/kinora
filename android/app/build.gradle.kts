@@ -137,6 +137,8 @@ val rustTasks = abis.map { abi ->
         commandLine(listOf("cargo", "ndk", "-t", abi, "-P", "26", "-o", out.absolutePath, "build", "-p", "kinora-android") + profile)
         inputs.dir(repoRoot.resolve("crates"))
         inputs.file(repoRoot.resolve("Cargo.lock"))
+        // Rebuilt FFmpeg libs must re-trigger the copy below, or stale .so files get packaged.
+        inputs.dir(ffmpeg.resolve("lib"))
         outputs.dir(out.resolve(abi))
         doLast {
             copy {
