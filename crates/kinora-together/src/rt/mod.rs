@@ -34,6 +34,7 @@ pub(crate) fn link_stats(connection: &Connection, goodput_bps: u64) -> LinkStats
         rtt_ms: rtt.map_or(0, |d| d.as_millis().min(u128::from(u32::MAX)) as u32),
         loss: loss.clamp(0.0, 1.0),
         relayed: route == Route::Relay,
+        path: crate::path::path_kind(connection).link_path(),
         ..LinkStats::default()
     }
 }

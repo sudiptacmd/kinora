@@ -469,6 +469,11 @@ impl HostHandle {
         roster.iter().copied().collect()
     }
 
+    /// The route to one connected guest: direct, or through which relay.
+    pub fn path_kind(&self, peer: PeerId) -> crate::PathKind {
+        self.session.room().path_of(peer.0)
+    }
+
     fn answer(&self, peer: PeerId, allow: bool) -> bool {
         let answer = self
             .pending
@@ -694,6 +699,11 @@ impl GuestHandle {
             local_time_us(),
             self.session.clock_estimate().offset_us,
         )
+    }
+
+    /// The route to the host: direct, or through which relay.
+    pub fn path_kind(&self) -> crate::PathKind {
+        crate::path::path_kind(&self.session.connection())
     }
 
     /// Route (direct/relay), RTT, buffered bytes and throughput.

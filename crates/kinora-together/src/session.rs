@@ -52,6 +52,8 @@ pub(crate) async fn bind_endpoint(
             .relay_mode(RelayMode::Disabled)
             .clear_address_lookup()
             .portmapper_config(PortmapperConfig::Disabled);
+    } else if let Some(mode) = crate::relay::select(tuning.relay).await {
+        builder = builder.relay_mode(mode);
     }
     if network == NetworkMode::Loopback {
         builder = builder
@@ -87,11 +89,15 @@ pub(crate) async fn bind_endpoint(
     if tuning.receive_window_kib != 0 {
         transport = transport.receive_window((tuning.receive_window_kib * 1024).into());
     }
-    builder
+    let endpoint = builder
         .transport_config(transport.build())
         .bind()
         .await
-        .map_err(Error::transport)
+        .map_err(Error::transport)?;
+    if network == NetworkMode::RelayAndDirect {
+        crate::relay::log_when_online(endpoint.clone());
+    }
+    Ok(endpoint)
 }
 
 const B32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";

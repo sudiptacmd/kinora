@@ -9,6 +9,7 @@ pub mod guest;
 pub mod host;
 pub mod path;
 pub mod protocol;
+mod relay;
 pub mod rt;
 mod runtime;
 pub mod service;
