@@ -50,7 +50,14 @@ Status: `todo` | `done` | `emu` (verified on emulator) | `unverified-hw` (needs 
 - Watch Together as host: UI and join-request path emu; media serving to a guest not verified, the emulator NAT and relay
   rate limit block it. Needs two real devices on one Wi-Fi: unverified-hw
 - Voice receive + mic send: emu with a synthetic mic. Real microphone and echo cancellation: unverified-hw
-- Webcam tiles: deferred to v0.5.1-beta (owner decision 2026-12-07)
+- Webcam (v0.6.1): Camera2 `YUV_420_888` capture (no extra dependency), front/rear flip, CAMERA permission asked when the
+  user turns the camera on, stops in `onStop`. Frames go through JNI (direct buffers, rotated upright and packed in one
+  pass) into the desktop `CameraEngineImpl` (VP8/libvpx, tiers, budget, keyframe gate, room policy). Receive decodes VP8 in
+  process with FFmpeg (software; VP8 at <= 360p is cheap and the decoder is already in the APK) and draws draggable tiles
+  (self view mirrored, tap to enlarge, eye button hides and unsubscribes a camera). Portrait frames are centre
+  cover-cropped to the 16:9 tier like on the desktop. Receiver-chosen low-res tiers do not exist in the protocol: small
+  tiles are scaled down in Rust instead. Status: builds (arm64, x86_64); real phone cameras and two-way video:
+  unverified-hw unless the session log below says `emu`.
 - Hardware decode (MediaCodec) and surface-direct rendering: unverified-hw, frames currently go through the CPU path
 - HTTPS URLs: deferred
 

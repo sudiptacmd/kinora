@@ -269,6 +269,8 @@ private fun RoomPanel(together: TogetherController, room: RoomState, context: Co
         }
         if (room.speaking > 0) Text("Someone is speaking", style = MaterialTheme.typography.bodySmall, color = KinoraColors.Accent)
 
+        CameraControls()
+
         // Reactions
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             REACTIONS.forEach { e ->

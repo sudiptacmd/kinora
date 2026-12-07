@@ -250,3 +250,13 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   assets + SHA256SUMS + attestation) and a `targets` input (all|desktop|android) so Android can release on its own version.
   Secrets ANDROID_* are set. versionName/versionCode derive from Cargo.toml (scheme in docs/ANDROID.md; 0.5.0-beta was 500).
   Never run on GitHub yet: first run is the verification (try a build-only `targets=android` run before cutting a release).
+- 2026-12-08 (Android webcam, v0.6.1) — Webcams on Android. Camera2 `YUV_420_888` capture (`CameraCapture.kt`, no new dependency) pushes
+  frames through JNI (`camera_jni.rs`, direct buffers, rotate + pack in `camyuv.rs`, unit-tested on the desktop) into an Android
+  `CameraSource` feeding the desktop `CameraEngineImpl` (VP8/libvpx, tiers, budget, keyframe gate, room policy via
+  `together/cam.rs`). Receive: `CamDecoderClient::in_process()` (FFmpeg software VP8; MediaCodec not used) -> latest picture per
+  sender -> ARGB ints at tile size -> Compose tiles (`CameraTiles.kt`: draggable, tap to enlarge, mirrored self view, eye button
+  hides + unsubscribes). Controls and roster in the room sheet (`CameraControls`), camera stops in `onStop`. The Kotlin side polls
+  its own `nativeState` JSON, so the room poll is untouched. Verified: cargo ndk check/clippy arm64, `gradlew assembleDebug`
+  (x86_64), camyuv tests. NOT verified: the shared emulator was taken by another session and died before a room could be
+  hosted, so no frame has been sent or received on a device. Real cameras, orientation, two-way video: unverified-hw. Not
+  rebuilt: desktop workspace tests (no desktop code changed).
