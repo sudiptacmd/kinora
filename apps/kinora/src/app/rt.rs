@@ -196,6 +196,8 @@ pub enum PolicyEdit {
     AllowCam(bool),
     MaxQuality(Tier),
     CamCap(Option<CamTier>),
+    /// Guests may play, pause and seek (sent to guests as `RoomState::anyone_controls`).
+    AnyoneControls(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -271,6 +273,8 @@ pub struct State {
     /// advertised its capabilities.
     pub quality_options: Vec<(Tier, Option<String>)>,
     pub policy: RoomPolicy,
+    /// The host lets guests control playback.
+    pub anyone_controls: bool,
     pub settings_open: bool,
     pub test_mic: Option<Instant>,
     /// First-run headphones / speakers card is showing.
@@ -493,6 +497,7 @@ impl State {
             quality_active: Tier::P480,
             quality_options: Vec::new(),
             policy: RoomPolicy::default(),
+            anyone_controls: false,
             settings_open: false,
             test_mic: None,
             prompt: false,
@@ -947,6 +952,16 @@ impl State {
         if !self.you_host() {
             return Err("Only the host can change the room.".into());
         }
+        if let PolicyEdit::AnyoneControls(allow) = edit {
+            // Not part of `RoomPolicy` on the wire: it lives in the room state beside it.
+            if let Some(live) = &self.live {
+                live.room
+                    .set_anyone_controls(allow)
+                    .map_err(|e| format!("Could not apply: {e}"))?;
+            }
+            self.anyone_controls = allow;
+            return Ok(());
+        }
         let mut policy = self.policy;
         match edit {
             PolicyEdit::Lock(v) => policy.locked = v,
@@ -954,6 +969,7 @@ impl State {
             PolicyEdit::AllowCam(v) => policy.allow_cam = v,
             PolicyEdit::MaxQuality(t) => policy.max_guest_quality = t,
             PolicyEdit::CamCap(c) => policy.guest_cam_cap = c,
+            PolicyEdit::AnyoneControls(_) => unreachable!("handled above"),
         }
         self.svc
             .room
@@ -1398,6 +1414,7 @@ impl State {
         self.sel = None;
         self.tile_menu = None;
         self.policy = RoomPolicy::default();
+        self.anyone_controls = false;
     }
 
     /// Rebuild the roster from the room's snapshot, keeping my local choices per person.
@@ -1499,6 +1516,7 @@ impl State {
         }
         self.parts = parts;
         self.policy = snap.state.policy;
+        self.anyone_controls = snap.state.anyone_controls;
         self.enforce_local_policy()
     }
 

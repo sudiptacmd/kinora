@@ -46,5 +46,11 @@ grep -q "define CONFIG_H264_MEDIACODEC_DECODER 1" config_components.h
 make -j"$(nproc)"
 make install
 cp COPYING.LGPLv2.1 "$OUT/"
+# Shipped as assets/licenses/FFMPEG-BUILD-INFO.txt in the APK and attached to the release (LGPL source offer).
+{ echo "FFmpeg n9.1 built from upstream source by android/scripts/build-ffmpeg.sh ($ABI, NDK $(basename "$NDK"), API $API)"
+  echo "configure: $(sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' config.h | head -1)"
+  echo "source: https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n9.1.tar.gz (release asset ffmpeg-source-n9.1.tar.gz)"
+  echo "libvpx 1.15.0 (BSD-3-Clause) built static from https://github.com/webmproject/libvpx/archive/refs/tags/v1.15.0.tar.gz"
+} > "$OUT/FFMPEG-BUILD-INFO.txt"
 "$STRIP" --strip-unneeded "$OUT"/lib/*.so
 echo "built $ABI -> $OUT"

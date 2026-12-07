@@ -14,6 +14,12 @@ on:
         required: false
         type: boolean
         default: false
+      targets:
+        description: "What to build and release: all, desktop (no APK) or android (only the APK)"
+        required: false
+        type: choice
+        options: [all, desktop, android]
+        default: all
       dry_run:
         description: "Show the changes without committing, tagging or building"
         required: false
@@ -93,6 +99,8 @@ jobs:
     with:
       tag: ${{ needs.tag.outputs.tag }}
       draft: ${{ inputs.draft }}
+      targets: ${{ inputs.targets }}
+    secrets: inherit       # the Android signing secrets
     permissions:
       contents: write      # create the release
       id-token: write      # sigstore signing for the attestation

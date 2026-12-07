@@ -148,6 +148,11 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   guests can dial a host relay that is not in their own map); (3) on relayed paths, clamp `OPENING_FRAGMENT_BPS` and the
   prefetch burst to measured goodput so voice datagrams do not queue behind movie bytes in the relay's TCP; (4) BDP-sized
   windows (host `send_window` 512 KiB and 256 KiB per stream cap at ~7/~4 Mbit/s at 550 ms).
+- 2026-12-08 (guest playback control) — Host toggle "Guests can control playback" (`RoomState.anyone_controls`, off by default) on
+  desktop and Android. New append-only wire message `PlaybackRequest(Play|Pause|Seek|Skip)`, sent only while the host says the
+  policy is on (no old host ever does) and only by guests advertising feature bit `1<<2`. The host validates (policy, known active
+  guest, 5 burst + 5/s, seek clamped), emits `HostUiEvent::PlaybackRequest`, the host player acts and the normal sync follows;
+  toasts name the guest. Speed and next/prev stay host-only. Android Kotlin/Rust written but see the report for what was not built.
 - 2026-12-07 (Android) — Android app on branch `android` (worktree `../kinora-android-wt`, `docs/ANDROID.md` has the state):
   Kotlin/Compose UI over the `kinora-android` JNI crate, full Watch Together except webcams (deferred to v0.5.1-beta by the
   owner). Signed arm64 release APK built; keystore + `signing.properties` in `~/.kinora-signing/` (outside any repo, owner must
@@ -228,3 +233,7 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   conflicts), `ui/keybinds.rs` (Settings, Keyboard shortcuts editor + recorder), `[keybinds]` in config.toml, tooltips use current keys.
   `CycleLayout` (Primary+L) is bound but a no-op until the layout cycler lands: hook it up in `App::key` (`Action::CycleLayout`).
 - 2026-12-08 (room codes) — 8-hex pairing codes (`ABCD-1234`). `services/rendezvous/` (Cloudflare Worker + KV, 12 h TTL, per-IP rate-limit bindings, vitest tests; deployed 2026-12-08 to the Sudiptadevelopermain Cloudflare account as https://kinora-rendezvous.sudiptadevelopermain.workers.dev, KV `ROOMS` 0a79dd13...; redeploy with `npx wrangler deploy` in that folder). `kinora-together`: `code.rs` (RoomCode, blocking ureq `CodeClient`), `hostcode.rs` (publish after bind, refresh on ticket change / every 3 h, delete on drop), `TogetherService::with_code_server`, `HostHandle::code_status`, `HostUiEvent::Code`; guests may type a code or a full ticket. Config `together_code_server` (default = the deployed Worker; an empty or `.invalid` URL turns codes off). Desktop panel and Android room sheet show the code with the full ticket as fallback. Kotlin changes not compiled here.
+- 2026-12-08 (Android CI) — `release.yml` has an `android` job (signed arm64 APK, cached LGPL FFmpeg build, verification,
+  assets + SHA256SUMS + attestation) and a `targets` input (all|desktop|android) so Android can release on its own version.
+  Secrets ANDROID_* are set. versionName/versionCode derive from Cargo.toml (scheme in docs/ANDROID.md; 0.5.0-beta was 500).
+  Never run on GitHub yet: first run is the verification (try a build-only `targets=android` run before cutting a release).

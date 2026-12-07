@@ -9,6 +9,9 @@ shared libraries:
     --enable-version3, hence licensed under the LGPL version 3 or later.
   * macOS (universal): built from the upstream source tarball without --enable-version3, hence
     licensed under the LGPL version 2.1 or later.
+  * Android (arm64 APK): built from the upstream source tarball without --enable-version3 (LGPL
+    version 2.1 or later), with libvpx linked statically; the libraries are separate .so files in
+    the APK (lib/arm64-v8a/).
 They are loaded dynamically, so you can replace them with your own build of
 FFmpeg 9.1 that has a compatible ABI (same major library versions).
 
@@ -28,4 +31,4 @@ https://github.com/sudiptacmd/kinora/issues and we will provide it. This offer i
 least three years after the release of the corresponding Kinora version.
 
 The full text of the license that applies to the bundled build (LGPL-3.0 for Windows and Linux,
-LGPL-2.1 for macOS) is in FFMPEG-LICENSE.txt distributed with the build.
+LGPL-2.1 for macOS and Android) is in FFMPEG-LICENSE.txt distributed with the build.
