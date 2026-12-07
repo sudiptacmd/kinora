@@ -138,6 +138,12 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
 5. Older gaps: 24 MP JPEG 80 ms target; photo switch blank frame; macOS HTTP stall test ignored.
 
 ## 7. Session log
+- 2026-12-07 (Android) — Android app on branch `android` (worktree `../kinora-android-wt`, `docs/ANDROID.md` has the state):
+  Kotlin/Compose UI over the `kinora-android` JNI crate, full Watch Together except webcams (deferred to v0.5.1-beta by the
+  owner). Signed arm64 release APK built; keystore + `signing.properties` in `~/.kinora-signing/` (outside any repo, owner must
+  back them up). Fixed: guest decode now in-process on Android, picked documents open through their fd (re-opening
+  `/proc/self/fd` was denied). Android-host media serving and real mic/HW decode are unverified-hw. Desktop workspace tests,
+  clippy, fmt pass. Not yet done: merge to main, tag, GitHub release (needs owner go-ahead), CI for the APK, website suffix.
 - 2026-12-07 (release) — Full test pass (workspace tests, clippy -D warnings, fmt). Fixed the `decoder_worker` network test:
   the Linux seccomp network profile now allows `uname` (NSS myhostname/resolve use it when resolving `localhost` on systemd
   hosts; the worker was killed). Cut v0.5.0: Linux stable, Windows/macOS labelled beta (one release, owner's choice).

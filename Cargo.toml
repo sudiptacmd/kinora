@@ -18,6 +18,7 @@ kinora-subtitle = { path = "crates/kinora-subtitle" }
 kinora-together = { path = "crates/kinora-together" }
 kinora-capture = { path = "crates/kinora-capture", default-features = false }
 kinora-voice = { path = "crates/kinora-voice" }
+kinora-player = { path = "crates/kinora-player" }
 
 thiserror = "2"
 tracing = "0.1"
@@ -78,3 +79,11 @@ opt-level = 2   # per-frame colour conversion/scaling is too slow unoptimised fo
 
 [profile.dev.package.kinora-voice]
 opt-level = 2   # Opus + AEC loops are too slow unoptimised for tests
+
+# Faster-to-build profile for Android debug/emulator builds (the Gradle debug variant uses it).
+[profile.android-dev]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16
+strip = false

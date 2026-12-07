@@ -1,0 +1,629 @@
+//! Watch Together on Android: host or join a room, keep the player in sync, chat and react.
+//!
+//! The Kotlin UI calls `together_poll` a few times a second. Each poll drains network events, publishes the
+//! host's playback state or corrects the guest's player (the same `SyncController` rules as the desktop app),
+//! and returns one JSON document describing the room for the UI to draw.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use kinora_core::rt::{
+    CamState, DeviceKind, MediaState, MediaTransport, MicState, ParticipantId, VoiceEngine,
+    VoiceEvent,
+};
+use kinora_core::{Command, Micros, PlaybackState};
+use kinora_player::engine::Engine;
+use kinora_player::voicehub::{self, AppOutput};
+use kinora_together::{
+    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback, PeerId, Pending,
+    SyncAction, TogetherService,
+};
+use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
+use serde_json::{Value, json};
+
+use crate::player::{Player, lock};
+
+/// Host heartbeat: the state is re-published at least this often while playing.
+const HEARTBEAT: Duration = Duration::from_secs(1);
+/// Ignore host updates this long after a hard seek so a slow seek is not repeated.
+const SEEK_COOLDOWN: Duration = Duration::from_millis(1500);
+/// A position this far from the extrapolated one counts as a seek by the host.
+const JUMP_US: Micros = 750_000;
+/// Chat history sent to the UI per poll is only what is new; this caps one batch.
+const BATCH: usize = 50;
+
+/// Operations for `together_act`, shared with `NativePlayer.kt`.
+pub mod op {
+    pub const APPROVE: i32 = 0;
+    pub const DENY: i32 = 1;
+    pub const CHAT: i32 = 2;
+    pub const REACTION: i32 = 3;
+    pub const END: i32 = 4;
+    pub const MIC: i32 = 5;
+    pub const DEAFEN: i32 = 6;
+}
+
+/// How long a room waits for the player's audio device before voice opens one of its own.
+const DEVICE_WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+pub struct Together {
+    service: TogetherService,
+    starting: Option<Pending<HostHandle>>,
+    joining: Option<(Pending<GuestHandle>, Option<PathBuf>)>,
+    host: Option<HostHandle>,
+    guest: Option<GuestHandle>,
+    prompts: Vec<(PeerId, bool)>,
+    people: Vec<(String, String)>,
+    guest_count: u32,
+    names: Vec<(PeerId, String)>,
+    chat: Vec<Value>,
+    reactions: Vec<String>,
+    toast: Option<String>,
+    opened: Option<String>,
+    ended: Option<String>,
+    sent: Option<Sent>,
+    cooldown: Option<Instant>,
+    rate: f64,
+    in_sync: bool,
+    room_name: String,
+    sync_only: bool,
+    voice: Option<Arc<RtVoiceEngine>>,
+    voice_gen: u64,
+    voice_started: Option<Instant>,
+    voice_log: Option<Instant>,
+    me: Option<ParticipantId>,
+    mic: bool,
+    deafened: bool,
+    speaking: Vec<ParticipantId>,
+    voice_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Sent {
+    pos: Micros,
+    at: Instant,
+    playing: bool,
+    rate: f64,
+}
+
+impl Together {
+    fn phase(&self) -> &'static str {
+        if self.starting.is_some() {
+            "starting"
+        } else if self.joining.is_some() {
+            "joining"
+        } else if self.host.is_some() {
+            "hosting"
+        } else if self.guest.is_some() {
+            "guest"
+        } else {
+            "idle"
+        }
+    }
+
+    fn name_of(&mut self, peer: PeerId) -> String {
+        if let Some((_, name)) = self.names.iter().find(|(p, _)| *p == peer) {
+            return name.clone();
+        }
+        let name = format!("Guest {}", self.names.len() + 1);
+        self.names.push((peer, name.clone()));
+        name
+    }
+
+    fn push_chat(&mut self, who: &str, you: bool, text: String) {
+        self.chat
+            .push(json!({"who": who, "you": you, "text": text}));
+    }
+
+    fn reset(&mut self) {
+        if let Some(guest) = &self.guest
+            && let Some(canceller) = guest.read_canceller()
+        {
+            canceller.cancel();
+        }
+        *self = Self::default();
+    }
+}
+
+impl std::fmt::Debug for Together {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Together")
+            .field("phase", &self.phase())
+            .finish_non_exhaustive()
+    }
+}
+
+fn playing_of(state: PlaybackState) -> bool {
+    matches!(state, PlaybackState::Playing | PlaybackState::Buffering)
+}
+
+impl Player {
+    /// Start hosting the file at `path` (a readable path; for content URIs a `/proc/self/fd/N` path).
+    pub fn together_host(&self, path: &str, duration_us: i64) {
+        let mut tg = lock(&self.together);
+        tg.reset();
+        match tg.service.host_async(PathBuf::from(path), duration_us) {
+            Ok(pending) => tg.starting = Some(pending),
+            Err(error) => tg.ended = Some(format!("Could not start the room. {error}")),
+        }
+    }
+
+    /// Join a room by ticket. `local` is a file the guest may already own (sync-only join).
+    pub fn together_join(&self, ticket: &str, local: Option<String>) {
+        let mut tg = lock(&self.together);
+        tg.reset();
+        let candidate = local.map(PathBuf::from);
+        match tg.service.join_async(ticket.trim(), candidate.clone()) {
+            Ok(pending) => tg.joining = Some((pending, candidate)),
+            Err(error) => tg.ended = Some(format!("That invite is not valid. {error}")),
+        }
+    }
+
+    /// Answer a join prompt, send chat or a reaction, or end the room.
+    pub fn together_act(&self, operation: i32, text: &str) {
+        let mut tg = lock(&self.together);
+        match operation {
+            op::APPROVE | op::DENY => {
+                let allow = operation == op::APPROVE;
+                if let Some(index) = tg.prompts.iter().position(|(p, _)| p.to_string() == text) {
+                    let (peer, _) = tg.prompts.remove(index);
+                    if let Some(host) = &tg.host {
+                        let _ = if allow {
+                            host.approve(peer)
+                        } else {
+                            host.deny(peer)
+                        };
+                    }
+                }
+            }
+            op::CHAT | op::REACTION => {
+                let result = match (&tg.host, &tg.guest, operation) {
+                    (Some(host), _, op::CHAT) => host.send_chat(text),
+                    (Some(host), _, _) => host.send_reaction(text),
+                    (_, Some(guest), op::CHAT) => guest.send_chat(text),
+                    (_, Some(guest), _) => guest.send_reaction(text),
+                    _ => return,
+                };
+                match result {
+                    Ok(()) if operation == op::CHAT => tg.push_chat("You", true, text.to_owned()),
+                    Ok(()) => {}
+                    Err(error) => tg.toast = Some(format!("Not sent. {error}")),
+                }
+            }
+            op::MIC => {
+                tg.mic = text == "1";
+                tg.voice_error = None;
+                if tg.mic {
+                    Self::ensure_voice(&mut tg);
+                    if let Some(voice) = tg.voice.clone() {
+                        match voice.start_capture() {
+                            Ok(()) => voice.set_mic_state(MicState::Live),
+                            Err(error) => {
+                                tg.mic = false;
+                                tg.voice_error =
+                                    Some(format!("Could not start the microphone. {error}"));
+                            }
+                        }
+                    } else {
+                        tg.mic = false;
+                        tg.voice_error = Some("Voice is not ready yet.".into());
+                    }
+                } else if let Some(voice) = &tg.voice {
+                    voice.set_mic_state(MicState::Off);
+                    voice.stop_capture();
+                }
+                Self::advertise(&tg);
+            }
+            op::DEAFEN => {
+                tg.deafened = text == "1";
+                if let Some(voice) = &tg.voice {
+                    voice.set_deafened(tg.deafened);
+                }
+            }
+            op::END => {
+                let guest = tg.guest.take();
+                let host = tg.host.take();
+                tg.reset();
+                tg.ended = Some(String::new());
+                let was_guest = guest.is_some();
+                drop(tg);
+                if let Some(guest) = guest {
+                    // Leaving blocks briefly: do it off the caller's thread.
+                    let _ = std::thread::Builder::new()
+                        .name("kinora-leave".into())
+                        .spawn(move || {
+                            let _ = guest.leave();
+                        });
+                }
+                if let Some(host) = host {
+                    host.stop();
+                }
+                if was_guest {
+                    self.close();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Drain network events, keep the player in sync and describe the room as JSON. `None` when idle and
+    /// there is nothing to report.
+    pub fn together_poll(&self) -> Option<String> {
+        let (state, position) = self.together_local();
+        let mut tg = lock(&self.together);
+        self.poll_starting(&mut tg);
+        self.poll_joining(&mut tg);
+        Self::drain_host(&mut tg);
+        let reopen = Self::drain_guest(&mut tg);
+        if reopen {
+            tg.toast = Some("The host ended the room.".into());
+            tg.ended = Some("The host ended the room.".into());
+            let guest = tg.guest.take();
+            tg.reset();
+            drop(tg);
+            drop(guest);
+            self.close();
+            return Some(json!({"phase": "idle", "ended": "The host ended the room."}).to_string());
+        }
+        Self::tick_voice(&mut tg);
+        self.publish_host(&mut tg, state, position);
+        self.evaluate_guest(&mut tg, state, position);
+        let phase = tg.phase();
+        if phase == "idle" && tg.ended.is_none() && tg.toast.is_none() {
+            return None;
+        }
+        let rtt = tg.guest.as_ref().map(|g| {
+            let q = g.quality();
+            json!({"rttMs": q.clock.rtt_us / 1000, "buffered": q.buffered_ahead_bytes, "downBps": q.download_bps})
+        });
+        let chat: Vec<Value> = tg.chat.drain(..).take(BATCH).collect();
+        let reactions: Vec<String> = std::mem::take(&mut tg.reactions);
+        let prompts: Vec<Value> = tg
+            .prompts
+            .iter()
+            .map(|(peer, sync_only)| json!({"id": peer.to_string(), "syncOnly": sync_only}))
+            .collect();
+        let mut prompt_labels = Vec::new();
+        for (index, prompt) in prompts.iter().enumerate() {
+            let mut prompt = prompt.clone();
+            prompt["label"] = json!(format!("Guest {}", tg.guest_count as usize + index + 1));
+            prompt_labels.push(prompt);
+        }
+        let out = json!({
+            "phase": phase,
+            "ticket": tg.host.as_ref().map(|h| h.ticket().to_owned()),
+            "room": tg.room_name,
+            "syncOnly": tg.sync_only,
+            "guests": tg.host.as_ref().map(|h| h.guests().len()),
+            "people": tg.people.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
+            "prompts": prompt_labels,
+            "chat": chat,
+            "reactions": reactions,
+            "toast": tg.toast.take(),
+            "opened": tg.opened.take(),
+            "ended": tg.ended.take(),
+            "inSync": tg.in_sync,
+            "mic": tg.mic,
+            "deafened": tg.deafened,
+            "voice": tg.voice.is_some(),
+            "speaking": tg.speaking.iter().map(|p| p.0).collect::<Vec<_>>(),
+            "voiceError": tg.voice_error.take(),
+            "quality": rtt,
+        });
+        Some(out.to_string())
+    }
+
+    fn room(tg: &Together) -> Option<kinora_together::rt::Room> {
+        tg.host
+            .as_ref()
+            .map(HostHandle::room)
+            .or_else(|| tg.guest.as_ref().map(GuestHandle::room))
+    }
+
+    fn advertise(tg: &Together) {
+        if let Some(room) = Self::room(tg) {
+            let _ = room.set_my_media(MediaState {
+                mic: if tg.mic {
+                    MicState::Live
+                } else {
+                    MicState::Off
+                },
+                cam: CamState::Off,
+                speaking: false,
+            });
+        }
+    }
+
+    /// Create the voice engine on the room once the player's audio device is open (or after a short wait).
+    fn ensure_voice(tg: &mut Together) {
+        let Some(me) = tg.me else { return };
+        if tg.voice.is_some() {
+            return;
+        }
+        let Some(room) = Self::room(tg) else { return };
+        let ready =
+            voicehub::has_output() || tg.voice_started.is_some_and(|t| t.elapsed() >= DEVICE_WAIT);
+        if !ready {
+            return;
+        }
+        let transport: Arc<dyn MediaTransport> = Arc::new(room);
+        let config = VoiceConfig {
+            local: me,
+            ..VoiceConfig::default()
+        };
+        match RtVoiceEngine::new(
+            transport,
+            Arc::new(CpalMicBackend),
+            Arc::new(AppOutput),
+            config,
+        ) {
+            Ok(voice) => {
+                let voice = Arc::new(voice);
+                voice.set_deafened(tg.deafened);
+                tg.voice_gen = voicehub::generation();
+                tg.voice = Some(voice);
+                tracing::info!("watch together: voice engine installed");
+            }
+            Err(error) => tg.voice_error = Some(format!("Voice is unavailable. {error}")),
+        }
+    }
+
+    fn tick_voice(tg: &mut Together) {
+        if tg.host.is_none() && tg.guest.is_none() {
+            return;
+        }
+        Self::ensure_voice(tg);
+        if let Some(voice) = tg.voice.clone() {
+            // The player opened a new output (new file, device change): move voice onto it.
+            if voicehub::generation() != tg.voice_gen && voicehub::has_output() {
+                tg.voice_gen = voicehub::generation();
+                let _ = voice.select_device(DeviceKind::Output, None);
+            }
+            if tg
+                .voice_log
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+            {
+                tg.voice_log = Some(Instant::now());
+                let stats = voice.stats();
+                tracing::info!(
+                    received = stats.packets_received,
+                    sent = stats.packets_sent,
+                    concealed = stats.plc_frames,
+                    underruns = stats.aux_underruns,
+                    "watch together: voice stats"
+                );
+            }
+            let events = voice.events();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    VoiceEvent::Speaking {
+                        participant,
+                        speaking,
+                    } => {
+                        tg.speaking.retain(|p| *p != participant);
+                        if speaking {
+                            tg.speaking.push(participant);
+                        }
+                    }
+                    VoiceEvent::DeviceLost { .. } => {}
+                    VoiceEvent::Error(error) => tg.voice_error = Some(error),
+                    VoiceEvent::InputLevel(_) => {}
+                }
+            }
+        }
+    }
+
+    fn together_local(&self) -> (PlaybackState, Micros) {
+        let state = lock(&self.shared).state;
+        let position = lock(&self.engine).position();
+        (state, position)
+    }
+
+    fn poll_starting(&self, tg: &mut Together) {
+        let Some(pending) = &tg.starting else { return };
+        let Some(result) = pending.try_take() else {
+            return;
+        };
+        tg.starting = None;
+        match result {
+            Ok(host) => {
+                tg.room_name = host.file_meta().name.clone();
+                tg.me = Some(ParticipantId::HOST);
+                tg.voice_started = Some(Instant::now());
+                tg.host = Some(host);
+                tg.sent = None;
+                tracing::info!("watch together: hosting");
+            }
+            Err(error) => tg.ended = Some(format!("Could not start the room. {error}")),
+        }
+    }
+
+    fn poll_joining(&self, tg: &mut Together) {
+        let Some((pending, _)) = &tg.joining else {
+            return;
+        };
+        let Some(result) = pending.try_take() else {
+            return;
+        };
+        let (_, candidate) = tg.joining.take().unwrap_or_else(|| unreachable!());
+        let guest = match result {
+            Ok(guest) => guest,
+            Err(error) => {
+                tg.ended = Some(format!("Could not join. {error}"));
+                return;
+            }
+        };
+        let meta = guest.file_meta().clone();
+        tg.room_name = meta.name.clone();
+        tg.rate = 1.0;
+        tg.cooldown = None;
+        tg.in_sync = false;
+        tg.me = guest.room().participant_id();
+        tg.voice_started = Some(Instant::now());
+        match guest.mode() {
+            JoinMode::SyncOnly => {
+                tg.sync_only = true;
+                let _ = candidate;
+                tg.guest = Some(guest);
+                tg.toast = Some("Joined. Playing your copy in sync with the host.".into());
+            }
+            JoinMode::Stream => {
+                let Some(reader) = guest.take_remote_reader() else {
+                    tg.ended = Some("The host's video could not be opened.".into());
+                    return;
+                };
+                let cancel = guest
+                    .read_canceller()
+                    .map(|c| Box::new(move || c.cancel()) as Box<dyn Fn() + Send>);
+                tg.sync_only = false;
+                tg.guest = Some(guest);
+                let path = remote_path(&meta.name);
+                self.open_remote(&path, (Box::new(reader), Some(meta.size)), cancel);
+                tg.opened = Some(meta.name);
+            }
+        }
+        tracing::info!("watch together: joined");
+    }
+
+    fn drain_host(tg: &mut Together) {
+        while let Some(event) = tg.host.as_ref().and_then(HostHandle::try_recv) {
+            match event {
+                HostUiEvent::JoinRequest { peer, mode } => {
+                    tg.prompts.push((peer, mode == JoinMode::SyncOnly));
+                }
+                HostUiEvent::JoinCancelled { peer } => tg.prompts.retain(|(p, _)| *p != peer),
+                HostUiEvent::Joined { peer, .. } => {
+                    tg.guest_count += 1;
+                    let name = tg.name_of(peer);
+                    tg.people.push((peer.to_string(), name.clone()));
+                    tg.toast = Some(format!("{name} joined"));
+                    tg.sent = None;
+                }
+                HostUiEvent::Left { peer } => {
+                    let name = tg.name_of(peer);
+                    tg.people.retain(|(id, _)| *id != peer.to_string());
+                    tg.toast = Some(format!("{name} left"));
+                }
+                HostUiEvent::Chat { peer, text } => {
+                    let name = tg.name_of(peer);
+                    tg.push_chat(&name, false, text);
+                }
+                HostUiEvent::Reaction { emoji, .. } => tg.reactions.push(emoji),
+            }
+        }
+    }
+
+    /// True when the host disconnected.
+    fn drain_guest(tg: &mut Together) -> bool {
+        let mut gone = false;
+        while let Some(event) = tg.guest.as_ref().and_then(GuestHandle::try_recv) {
+            match event {
+                GuestUiEvent::Sync(_) => {}
+                GuestUiEvent::Chat(text) => tg.push_chat("Host", false, text),
+                GuestUiEvent::Reaction(emoji) => tg.reactions.push(emoji),
+                GuestUiEvent::Disconnected => gone = true,
+            }
+        }
+        gone
+    }
+
+    fn publish_host(&self, tg: &mut Together, state: PlaybackState, position: Micros) {
+        let Some(host) = &tg.host else { return };
+        if matches!(state, PlaybackState::Idle | PlaybackState::Loading) {
+            return;
+        }
+        let rate = self.rate_milli.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
+        let playing = playing_of(state);
+        let now = Instant::now();
+        let due = match tg.sent {
+            None => true,
+            Some(sent) => {
+                let expected = if sent.playing {
+                    sent.pos
+                        + (now.duration_since(sent.at).as_micros() as f64 * sent.rate) as Micros
+                } else {
+                    sent.pos
+                };
+                sent.playing != playing
+                    || (sent.rate - rate).abs() > f64::EPSILON
+                    || (position - expected).abs() > JUMP_US
+                    || (playing && now.duration_since(sent.at) >= HEARTBEAT)
+            }
+        };
+        if !due {
+            return;
+        }
+        let wire = match state {
+            PlaybackState::Buffering => PlaybackState::Buffering,
+            s if playing_of(s) => PlaybackState::Playing,
+            _ => PlaybackState::Paused,
+        };
+        if host.broadcast_sync(wire, position, rate).is_ok() {
+            tg.sent = Some(Sent {
+                pos: position,
+                at: now,
+                playing,
+                rate,
+            });
+        }
+    }
+
+    fn evaluate_guest(&self, tg: &mut Together, state: PlaybackState, position: Micros) {
+        if tg.guest.is_none() || matches!(state, PlaybackState::Idle | PlaybackState::Loading) {
+            return;
+        }
+        if tg.cooldown.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        tg.cooldown = None;
+        let local = LocalPlayback {
+            pos_us: position,
+            playing: playing_of(state),
+            rate: tg.rate,
+        };
+        let Some(guest) = &tg.guest else { return };
+        let actions = guest.sync_actions(local);
+        tg.in_sync = guest.latest_sync().is_some() && actions.is_empty();
+        let mut rate = tg.rate;
+        for action in actions {
+            match action {
+                SyncAction::HardSeek(to) => {
+                    self.send_engine(Command::Seek { to, exact: true });
+                    tg.cooldown = Some(Instant::now() + SEEK_COOLDOWN);
+                }
+                SyncAction::NudgeRate(r) | SyncAction::SetRate(r) => {
+                    rate = r;
+                    self.send_engine(Command::SetRate(r));
+                }
+                SyncAction::MirrorPlayback { playing } => {
+                    self.send_engine(if playing {
+                        Command::Play
+                    } else {
+                        Command::Pause
+                    });
+                }
+            }
+        }
+        tg.rate = rate;
+        self.rate_milli.store(
+            (rate * 1000.0).round() as i64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
+/// Display path handed to the player for a remote stream. It is never saved anywhere.
+fn remote_path(name: &str) -> PathBuf {
+    let bare = std::path::Path::new(name).file_name().map_or_else(
+        || "Shared video".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let bare: String = bare.chars().filter(|c| !c.is_control()).take(120).collect();
+    let mut path = PathBuf::from(format!("synthetic://together/{bare}"));
+    if path.extension().is_none() {
+        path.set_extension("");
+    }
+    path
+}

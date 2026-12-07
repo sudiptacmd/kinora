@@ -1,4 +1,8 @@
 //! The desktop decoder worker and its hostile-child IPC client.
+#![cfg_attr(
+    target_os = "android",
+    allow(unused_imports, dead_code, unused_variables)
+)]
 
 mod camera;
 mod policy;
@@ -79,7 +83,9 @@ pub fn run_if_requested() {
 
 /// Whether standalone network playback and previews should use the isolated worker.
 pub fn enabled() -> bool {
-    std::env::var_os("KINORA_NO_SANDBOX").as_deref() != Some("1".as_ref())
+    // Android's app sandbox replaces the decoder worker.
+    !cfg!(target_os = "android")
+        && std::env::var_os("KINORA_NO_SANDBOX").as_deref() != Some("1".as_ref())
 }
 
 /// Local playback uses hardware decoding by default. Users can opt into the isolated
@@ -881,6 +887,13 @@ impl Connection {
         let data = shared::macos::read(&self.frame_memory, blob)?;
         #[cfg(windows)]
         let data = self.mapping.read(blob)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        let data: bytes::Bytes = {
+            // The isolated decoder worker does not exist on this platform (`enabled()` is false).
+            let unsupported: io::Result<bytes::Bytes> =
+                Err(io::Error::from(io::ErrorKind::Unsupported));
+            unsupported?
+        };
         self.finish();
         Ok(data)
     }

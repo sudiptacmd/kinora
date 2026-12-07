@@ -10,3 +10,12 @@ Thumbs.db
 # Headless Edge temp profiles from design renders
 **/.edge-*/
 /.claude/worktrees/
+/third_party/ffmpeg-android/
+/third_party/android-build/
+/target-android/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+*.jks
+*.keystore

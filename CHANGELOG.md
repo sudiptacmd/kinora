@@ -11,6 +11,8 @@ All notable changes to Kinora are documented here. The format follows
 Linux is stable in this release. The Windows and macOS builds are beta.
 
 ### Added
+- Android beta (arm64, sideloaded APK): native Kotlin/Compose app on the shared Rust core. Video and photo playback,
+  subtitles, resume, and Watch Together (host/join, sync, chat, reactions, voice). Webcam tiles come in v0.5.1-beta.
 - Watch Together shows upload and download speed, ping and packet loss (guests see their own link; hosts see the
   total and one line per guest).
 - Always-visible volume slider; the mouse wheel changes volume over the video and the speaker button.

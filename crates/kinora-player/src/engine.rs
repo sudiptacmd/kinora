@@ -16,7 +16,7 @@ use kinora_core::{
 };
 use kinora_media::{AudioTarget, InterruptHandle, Pipeline, PipelineEvent, open_source};
 
-use crate::subs::{SubBatch, SubFeed};
+use crate::subs_feed::{SubBatch, SubFeed};
 
 /// A gap this long between presented frames while playing is logged as a stall.
 const STALL_LOG: Duration = Duration::from_millis(500);
@@ -1109,6 +1109,13 @@ impl Session {
                 }
                 if let Some((reader, size)) = reader {
                     let name = path.file_name().map(|name| name.to_string_lossy());
+                    // Android has no worker processes: decode the stream in-process.
+                    #[cfg(target_os = "android")]
+                    {
+                        let _ = interrupt;
+                        return kinora_media::open_source_reader(reader, name.as_deref(), size);
+                    }
+                    #[cfg(not(target_os = "android"))]
                     return SandboxedSource::open_reader(reader, name.as_deref(), size, interrupt)
                         .map(|source| Box::new(source) as Box<dyn kinora_media::MediaSource>);
                 }
