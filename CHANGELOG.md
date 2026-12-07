@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
 ### Added
 - Watch Together room codes: hosts share a short code such as `ABCD-1234` instead of the long invite. Guests can type
   the code or paste the full invite, which still works as a fallback. Codes expire after 12 hours and the host still
@@ -158,7 +160,8 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/sudiptacmd/kinora/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sudiptacmd/kinora/compare/v0.2.3...v0.5.0
 [0.2.3]: https://github.com/sudiptacmd/kinora/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/sudiptacmd/kinora/compare/v0.2.1...v0.2.2
