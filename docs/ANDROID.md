@@ -3,7 +3,7 @@
 > Living document. Update it as milestones land. Release target: **v0.5.0-beta** (ships with desktop v0.5.0-beta).
 
 ## Decisions (owner-approved 2026-12-07)
-- Scope: full parity with desktop, including Watch Together (voice, webcams, P2P). Delivered in slices; every slice
+- Scope: full parity with desktop, including Watch Together (voice, P2P; webcams follow in v0.5.1-beta). Delivered in slices; every slice
   keeps an installable APK working. Anything not verified on a real device is marked as such.
 - UI: native Kotlin + Jetpack Compose + Material 3 (Kinora Midnight theme mapped to a Material colour scheme, Manrope).
   Rust core as a JNI library (`crates/kinora-android`, cdylib, `cfg(target_os = "android")` so the desktop workspace is unaffected).
@@ -40,14 +40,24 @@ poster cards with resume progress, pinch-zoom photo viewer, Together as bottom s
 
 ## Parity checklist
 Status: `todo` | `done` | `emu` (verified on emulator) | `unverified-hw` (needs a real device) | `deferred`.
-- Video playback, seek, speed, tracks, chapters: todo
-- Subtitles (text/ASS/bitmap, sidecar, online search): todo
-- Resume, queue/folder, A-B loop, screenshot: todo
-- Photo viewer: todo
-- Watch Together host/guest, chat, reactions: todo
-- Voice + echo cancellation: todo (echo cancellation: unverified-hw)
-- Webcam tiles: todo (real camera: unverified-hw)
-- Hardware decode (MediaCodec): todo (unverified-hw)
+- Video playback, seek, speed, tracks, chapters: emu (x86_64 debug and arm64 release under translation)
+- Subtitles: text/ASS/SRT/WebVTT emu; PGS/bitmap, sidecar auto-detect, online search: deferred
+- Resume, queue/folder, A-B loop, screenshot: emu
+- Photo viewer: emu
+- Watch Together as guest (stream or local file, sync within ms, chat, reactions): emu against a desktop host
+- Watch Together as host: UI and join-request path emu; media serving to a guest not verified, the emulator NAT and relay
+  rate limit block it. Needs two real devices on one Wi-Fi: unverified-hw
+- Voice receive + mic send: emu with a synthetic mic. Real microphone and echo cancellation: unverified-hw
+- Webcam tiles: deferred to v0.5.1-beta (owner decision 2026-12-07)
+- Hardware decode (MediaCodec) and surface-direct rendering: unverified-hw, frames currently go through the CPU path
+- HTTPS URLs: deferred
+
+## Release notes for maintainers
+- The signed arm64 APK is built locally (`cd android && ./gradlew assembleRelease`) and attached to the release by hand;
+  CI does not build it yet (needs the FFmpeg/libvpx Android build from `third_party/android-build`).
+- Signing: `~/.kinora-signing/signing.properties` or env `KINORA_KEYSTORE`, `KINORA_KEYSTORE_PASSWORD`, `KINORA_KEY_ALIAS`,
+  `KINORA_KEY_PASSWORD`. The keystore never lives in a git repo. Losing it means users cannot update in place.
+- Asset name: `kinora-<version>-android-arm64.apk`. Android has no auto-update; installs are sideloaded.
 
 ## Shared-crate Android blockers
 (filled in by milestone 1)

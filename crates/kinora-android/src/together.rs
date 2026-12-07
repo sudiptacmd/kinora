@@ -9,16 +9,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kinora_core::rt::{
-    CamState, DeviceKind, MediaState, MediaTransport, MicState, ParticipantId, VoiceEngine, VoiceEvent,
+    CamState, DeviceKind, MediaState, MediaTransport, MicState, ParticipantId, VoiceEngine,
+    VoiceEvent,
 };
 use kinora_core::{Command, Micros, PlaybackState};
 use kinora_player::engine::Engine;
 use kinora_player::voicehub::{self, AppOutput};
-use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
 use kinora_together::{
-    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback, Pending, PeerId,
+    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback, PeerId, Pending,
     SyncAction, TogetherService,
 };
+use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
 use serde_json::{Value, json};
 
 use crate::player::{Player, lock};
@@ -112,7 +113,8 @@ impl Together {
     }
 
     fn push_chat(&mut self, who: &str, you: bool, text: String) {
-        self.chat.push(json!({"who": who, "you": you, "text": text}));
+        self.chat
+            .push(json!({"who": who, "you": you, "text": text}));
     }
 
     fn reset(&mut self) {
@@ -127,7 +129,9 @@ impl Together {
 
 impl std::fmt::Debug for Together {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Together").field("phase", &self.phase()).finish_non_exhaustive()
+        f.debug_struct("Together")
+            .field("phase", &self.phase())
+            .finish_non_exhaustive()
     }
 }
 
@@ -198,7 +202,8 @@ impl Player {
                             Ok(()) => voice.set_mic_state(MicState::Live),
                             Err(error) => {
                                 tg.mic = false;
-                                tg.voice_error = Some(format!("Could not start the microphone. {error}"));
+                                tg.voice_error =
+                                    Some(format!("Could not start the microphone. {error}"));
                             }
                         }
                     } else {
@@ -320,7 +325,11 @@ impl Player {
     fn advertise(tg: &Together) {
         if let Some(room) = Self::room(tg) {
             let _ = room.set_my_media(MediaState {
-                mic: if tg.mic { MicState::Live } else { MicState::Off },
+                mic: if tg.mic {
+                    MicState::Live
+                } else {
+                    MicState::Off
+                },
                 cam: CamState::Off,
                 speaking: false,
             });
@@ -334,7 +343,8 @@ impl Player {
             return;
         }
         let Some(room) = Self::room(tg) else { return };
-        let ready = voicehub::has_output() || tg.voice_started.is_some_and(|t| t.elapsed() >= DEVICE_WAIT);
+        let ready =
+            voicehub::has_output() || tg.voice_started.is_some_and(|t| t.elapsed() >= DEVICE_WAIT);
         if !ready {
             return;
         }
@@ -343,7 +353,12 @@ impl Player {
             local: me,
             ..VoiceConfig::default()
         };
-        match RtVoiceEngine::new(transport, Arc::new(CpalMicBackend), Arc::new(AppOutput), config) {
+        match RtVoiceEngine::new(
+            transport,
+            Arc::new(CpalMicBackend),
+            Arc::new(AppOutput),
+            config,
+        ) {
             Ok(voice) => {
                 let voice = Arc::new(voice);
                 voice.set_deafened(tg.deafened);
@@ -366,7 +381,10 @@ impl Player {
                 tg.voice_gen = voicehub::generation();
                 let _ = voice.select_device(DeviceKind::Output, None);
             }
-            if tg.voice_log.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
+            if tg
+                .voice_log
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+            {
                 tg.voice_log = Some(Instant::now());
                 let stats = voice.stats();
                 tracing::info!(
@@ -380,7 +398,10 @@ impl Player {
             let events = voice.events();
             while let Ok(event) = events.try_recv() {
                 match event {
-                    VoiceEvent::Speaking { participant, speaking } => {
+                    VoiceEvent::Speaking {
+                        participant,
+                        speaking,
+                    } => {
                         tg.speaking.retain(|p| *p != participant);
                         if speaking {
                             tg.speaking.push(participant);
@@ -586,8 +607,10 @@ impl Player {
             }
         }
         tg.rate = rate;
-        self.rate_milli
-            .store((rate * 1000.0).round() as i64, std::sync::atomic::Ordering::Relaxed);
+        self.rate_milli.store(
+            (rate * 1000.0).round() as i64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 }
 

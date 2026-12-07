@@ -101,3 +101,8 @@ Direct and transitive crates pulled in by Watch Together v2, with their licences
 
 Online subtitle search uses the official [OpenSubtitles](https://www.opensubtitles.com) and
 [SubDL](https://subdl.com) APIs with keys supplied by the user. Kinora is not affiliated with either service.
+
+## Android build
+The Android APK bundles FFmpeg 9.1 (LGPL, shared libraries, built from the source archive in
+`third_party/android-build/ffmpeg-src.tar.gz` with the flags in `third_party/android-build`) and libvpx (BSD-3-Clause,
+`libvpx-src.tar.gz`). The FFmpeg libraries are separate `.so` files and can be replaced by a rebuilt version.

@@ -259,3 +259,8 @@ that playback still reads a frame.
 - Result: this scenario does **not** reproduce the owner's problem in either build (it is symmetric, has no
   jitter/RTT spikes and no relay). Still needed: an asymmetric low-uplink profile with loss, jitter and RTT swings
   (netem) to show the camera/voice flapping before the fix.
+
+## Android (2026-12-07, emulator, not representative of real phones)
+Release APK 39.2 MB (arm64, 16 KB aligned; goal ~25 MB, trimming unused FFmpeg libs is a follow-up). Emulator
+(x86_64 image running the arm64 build through translation): 1080p H.264 plays with frame lag 0-4 ms, process PSS 131 MB,
+idle CPU 0% when paused. Real-device cold start, battery and HW decode numbers are still to be measured.
