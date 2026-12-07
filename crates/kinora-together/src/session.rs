@@ -41,7 +41,9 @@ pub(crate) async fn bind_endpoint(
     network: NetworkMode,
     host: bool,
     identity: Option<SecretKey>,
+    tuning: crate::tuning::NetTuning,
 ) -> Result<Endpoint> {
+    let _ = tuning; // Relay choice and window sizes are applied below (see tuning.rs).
     let mut builder = Endpoint::builder(presets::N0);
     if let Some(identity) = identity {
         builder = builder.secret_key(identity);

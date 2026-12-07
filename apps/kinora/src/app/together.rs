@@ -120,7 +120,7 @@ impl std::fmt::Debug for State {
 }
 
 impl State {
-    pub fn new() -> Self {
+    pub fn new(tuning: kinora_together::NetTuning) -> Self {
         let network = if std::env::var_os("KINORA_TOGETHER_LOOPBACK").is_some_and(|v| v == "1") {
             NetworkMode::Loopback
         } else {
@@ -131,7 +131,7 @@ impl State {
             ticket_input: String::new(),
             error: None,
             picker: false,
-            service: TogetherService::with_network(network),
+            service: TogetherService::with_network(network).with_tuning(tuning),
             generation: 0,
             starting: None,
             joining: None,

@@ -46,6 +46,8 @@ const DEFAULT_CLOCK_REFRESH: Duration = Duration::from_secs(5);
 pub struct GuestOptions {
     /// How to reach the host.
     pub network: NetworkMode,
+    /// Relay, send-cap and buffer tuning.
+    pub tuning: crate::tuning::NetTuning,
     /// Use fingerprint::fingerprint to identify a candidate local file.
     pub local_file: Option<FileIdentity>,
     /// Cache budget in bytes. The minimum is one 256 KiB block.
@@ -63,6 +65,7 @@ impl Default for GuestOptions {
     fn default() -> Self {
         Self {
             network: NetworkMode::default(),
+            tuning: crate::tuning::NetTuning::default(),
             local_file: None,
             cache_capacity: DEFAULT_CACHE_CAP,
             readahead_blocks: DEFAULT_READAHEAD_BLOCKS,
@@ -162,7 +165,13 @@ impl GuestSession {
             }
         }
         runtime::run(async move {
-            let endpoint = bind_endpoint(options.network, false, reconnect_key).await?;
+            let endpoint = bind_endpoint(
+                options.network,
+                false,
+                reconnect_key,
+                options.tuning.clamped(),
+            )
+            .await?;
             let connection = within(IO_TIMEOUT, "connect", async {
                 endpoint
                     .connect_with_opts(

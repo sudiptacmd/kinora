@@ -7,21 +7,25 @@ mod cache;
 pub mod fingerprint;
 pub mod guest;
 pub mod host;
+pub mod path;
 pub mod protocol;
 pub mod rt;
 mod runtime;
 pub mod service;
 mod session;
 pub mod sync;
+pub mod tuning;
 
 pub use guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 pub use host::{HostEvent, HostSession, JoinApproval};
+pub use path::PathKind;
 pub use protocol::{FileIdentity, FileMeta, JoinMode, SocialMessage, Sync};
 pub use service::{
     GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, PeerId, Pending, TogetherService,
 };
 pub use session::{ClockEstimate, NetworkMode, Route, local_time_us};
 pub use sync::{LocalPlayback, SyncAction, SyncController};
+pub use tuning::{NetTuning, RelayChoice, SendCap};
 
 /// An error from a Watch Together session.
 #[derive(Debug, thiserror::Error)]

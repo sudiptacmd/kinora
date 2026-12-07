@@ -138,6 +138,16 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
 5. Older gaps: 24 MP JPEG 80 ms target; photo switch blank frame; macOS HTTP stall test ignored.
 
 ## 7. Session log
+- 2026-12-08 (network diagnosis, no code changed) — Owner hosted a live v0.5.0 session with a guest in the same region;
+  movie stutters, voice/camera lag. Host Wi-Fi is fine (-45 dBm, 780 Mbit/s). There was no direct path: all traffic went
+  over one TCP socket to iroh relay `use1` (~280 ms RTT, so about 2x that guest->US->host), even though `aps1` connects
+  in ~65 ms from the host. The ISP uses CGNAT (several private hops, PMTU 1480, TCP and UDP leave from different public IPs).
+  The host NAT is endpoint-independent (same STUN port everywhere), so the guest side probably blocks hole punching.
+  Proposed fixes, not yet implemented: (1) show "Direct / Relayed via <region>" plus relay latencies (`Endpoint::net_report`,
+  `Connection::paths`) in the panel and log; (2) a relay-region override/auto-pin through a custom `RelayMap` (check that
+  guests can dial a host relay that is not in their own map); (3) on relayed paths, clamp `OPENING_FRAGMENT_BPS` and the
+  prefetch burst to measured goodput so voice datagrams do not queue behind movie bytes in the relay's TCP; (4) BDP-sized
+  windows (host `send_window` 512 KiB and 256 KiB per stream cap at ~7/~4 Mbit/s at 550 ms).
 - 2026-12-07 (Android) — Android app on branch `android` (worktree `../kinora-android-wt`, `docs/ANDROID.md` has the state):
   Kotlin/Compose UI over the `kinora-android` JNI crate, full Watch Together except webcams (deferred to v0.5.1-beta by the
   owner). Signed arm64 release APK built; keystore + `signing.properties` in `~/.kinora-signing/` (outside any repo, owner must

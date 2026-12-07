@@ -1,5 +1,6 @@
 //! Host an approved Watch Together session backed by a single read-only file.
 
+use crate::tuning::NetTuning;
 use std::collections::HashSet;
 use std::fs::File;
 use std::future::Future;
@@ -96,14 +97,37 @@ impl HostSession {
         F: Fn(JoinApproval) -> Fut + Send + std::marker::Sync + 'static,
         Fut: Future<Output = bool> + Send + 'static,
     {
+        Self::bind_tuned(path, duration_us, network, NetTuning::default(), approve).await
+    }
+
+    /// [`Self::bind`] with explicit relay, send-cap and buffer tuning.
+    pub async fn bind_tuned<F, Fut>(
+        path: impl AsRef<Path>,
+        duration_us: Micros,
+        network: NetworkMode,
+        tuning: NetTuning,
+        approve: F,
+    ) -> Result<Self>
+    where
+        F: Fn(JoinApproval) -> Fut + Send + std::marker::Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
         let path = path.as_ref().to_owned();
-        runtime::run(Self::start(path, duration_us, network, approve)).await
+        runtime::run(Self::start(
+            path,
+            duration_us,
+            network,
+            tuning.clamped(),
+            approve,
+        ))
+        .await
     }
 
     async fn start<F, Fut>(
         path: PathBuf,
         duration_us: Micros,
         network: NetworkMode,
+        tuning: NetTuning,
         approve: F,
     ) -> Result<Self>
     where
@@ -133,7 +157,7 @@ impl HostSession {
         })
         .await??;
 
-        let endpoint = bind_endpoint(network, true, None).await?;
+        let endpoint = bind_endpoint(network, true, None, tuning).await?;
         let (sync, _) = watch::channel(None);
         let (social, _) = broadcast::channel(QUEUE_CAPACITY);
         let (events, _) = broadcast::channel(QUEUE_CAPACITY);

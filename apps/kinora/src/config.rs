@@ -76,6 +76,8 @@ pub struct Config {
     pub keybinds: BTreeMap<String, Vec<String>>,
     /// Watch Together v2 audio, camera and tile preferences (`[rt]` table).
     pub rt: RtConfig,
+    /// Watch Together relay, send-cap and buffer tuning (`[together_net]`).
+    pub together_net: kinora_together::NetTuning,
 }
 
 /// Watch Together v2 preferences. Device choices are stored by id (the platform's stable id
@@ -174,6 +176,7 @@ impl Default for Config {
             together_upload_mbps: None,
             keybinds: BTreeMap::new(),
             rt: RtConfig::default(),
+            together_net: kinora_together::NetTuning::default(),
         }
     }
 }

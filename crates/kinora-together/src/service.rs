@@ -16,6 +16,7 @@
 //!   media thread (or play the local file in sync-only mode) and call
 //!   [`GuestHandle::sync_actions`] a few times per second.
 
+use crate::tuning::NetTuning;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -201,6 +202,7 @@ fn spawn_pending<T: Send + 'static>(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TogetherService {
     network: NetworkMode,
+    tuning: NetTuning,
 }
 
 impl TogetherService {
@@ -211,7 +213,21 @@ impl TogetherService {
 
     /// Choose how peers connect (loopback and direct-only modes are for tests and LANs).
     pub fn with_network(network: NetworkMode) -> Self {
-        Self { network }
+        Self {
+            network,
+            tuning: NetTuning::default(),
+        }
+    }
+
+    /// Use these relay, send-cap and buffer settings for sessions started from now on.
+    pub fn with_tuning(mut self, tuning: NetTuning) -> Self {
+        self.tuning = tuning.clamped();
+        self
+    }
+
+    /// The tuning new sessions will use.
+    pub fn tuning(&self) -> NetTuning {
+        self.tuning
     }
 
     /// Check a pasted ticket without touching the network.
@@ -226,8 +242,8 @@ impl TogetherService {
         duration_us: Micros,
     ) -> Result<Pending<HostHandle>> {
         let path = path.as_ref().to_owned();
-        let network = self.network;
-        spawn_pending(HostHandle::start(path, duration_us, network))
+        let (network, tuning) = (self.network, self.tuning);
+        spawn_pending(HostHandle::start(path, duration_us, network, tuning))
     }
 
     /// Blocking form of [`Self::host_async`]. Do not call from the UI thread.
@@ -256,7 +272,7 @@ impl TogetherService {
     ) -> Result<Pending<GuestHandle>> {
         decode_ticket(ticket)?;
         let ticket = ticket.to_owned();
-        let network = self.network;
+        let (network, tuning) = (self.network, self.tuning);
         spawn_pending(async move {
             let local_file = match local_candidate {
                 Some(path) => tokio::task::spawn_blocking(move || fingerprint(path).ok()).await?,
@@ -264,6 +280,7 @@ impl TogetherService {
             };
             let options = GuestOptions {
                 network,
+                tuning,
                 local_file,
                 ..GuestOptions::default()
             };
@@ -336,7 +353,12 @@ impl HostHandle {
         self.session.room()
     }
 
-    async fn start(path: PathBuf, duration_us: Micros, network: NetworkMode) -> Result<Self> {
+    async fn start(
+        path: PathBuf,
+        duration_us: Micros,
+        network: NetworkMode,
+        tuning: NetTuning,
+    ) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
         let pending: PendingApprovals = Arc::default();
         let approve = {
@@ -363,7 +385,7 @@ impl HostHandle {
                 }
             }
         };
-        let session = HostSession::bind(path, duration_us, network, approve).await?;
+        let session = HostSession::bind_tuned(path, duration_us, network, tuning, approve).await?;
         let ticket = session.ticket()?;
         let guests: Arc<Mutex<HashSet<PeerId>>> = Arc::default();
         let mut feed = session.subscribe_events();

@@ -356,9 +356,14 @@ async fn legacy_guest_gets_original_movie_and_chat_from_v2_host() {
     })
     .await
     .unwrap();
-    let endpoint = bind_endpoint(NetworkMode::Loopback, false, None)
-        .await
-        .unwrap();
+    let endpoint = bind_endpoint(
+        NetworkMode::Loopback,
+        false,
+        None,
+        crate::tuning::NetTuning::default(),
+    )
+    .await
+    .unwrap();
     let addr = decode_ticket(&host.ticket().unwrap()).unwrap();
     let connection = endpoint.connect(addr.clone(), LEGACY_ALPN).await.unwrap();
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
@@ -420,9 +425,14 @@ async fn legacy_guest_gets_original_movie_and_chat_from_v2_host() {
             .is_err()
     );
 
-    let outsider = bind_endpoint(NetworkMode::Loopback, false, None)
-        .await
-        .unwrap();
+    let outsider = bind_endpoint(
+        NetworkMode::Loopback,
+        false,
+        None,
+        crate::tuning::NetTuning::default(),
+    )
+    .await
+    .unwrap();
     let other = outsider.connect(addr, LEGACY_ALPN).await.unwrap();
     let (mut send, mut recv) = other.open_bi().await.unwrap();
     dialect
