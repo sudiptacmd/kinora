@@ -163,7 +163,7 @@ impl HostSession {
         let (events, _) = broadcast::channel(QUEUE_CAPACITY);
         let movie_bps = qos::movie_bps(file_meta.size, file_meta.duration_us);
         let room = Room::host(movie_bps);
-        let movie = HostMovie::new(movie_path);
+        let movie = HostMovie::new(movie_path, tuning);
         let shared = Arc::new(HostState {
             movie: movie.clone(),
             movie_bps,
@@ -859,6 +859,8 @@ async fn serve_ranges(
                     host: host.clone(), room: pass.room.clone(), id: pass.id,
                     connection: pass.connection.clone(), pacer: limiter.bytes.clone(),
                 });
+                // Original-file ranges follow the same send cap as tier streams.
+                let rate = movie.as_ref().map_or(rate, |peer| peer.capped(rate, movie_bps));
                 let dialect = pass.dialect;
                 tasks.spawn(async move {
                     serve_stream(dialect, send, recv, file, size, limiter, rate, movie).await

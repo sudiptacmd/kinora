@@ -23,6 +23,7 @@ use crate::guest::{ReadCanceller, RemoteStats, fetch_range, read_counted};
 use crate::protocol::{Dialect, Message, ProtocolError, Range, ViewerQuality};
 use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, require_end, within, write_control};
+use crate::tuning::NetTuning;
 use crate::{Error, Result, runtime};
 
 const MAX_READERS: usize = 2;
@@ -105,6 +106,7 @@ struct GuestInner {
     stats: Arc<RemoteStats>,
     source_bps: u64,
     size: u64,
+    tuning: NetTuning,
     /// How long the first fragment of a replacement took last time (seconds, smoothed).
     prepare: Mutex<f64>,
     streams: Mutex<HashMap<u64, mpsc::Sender<Chunk>>>,
@@ -143,6 +145,7 @@ impl GuestMovie {
         stats: Arc<RemoteStats>,
         source_bps: u64,
         size: u64,
+        tuning: NetTuning,
     ) -> Self {
         Self(Arc::new(GuestInner {
             connection,
@@ -151,6 +154,7 @@ impl GuestMovie {
             stats,
             source_bps,
             size,
+            tuning,
             prepare: Mutex::new(3.0),
             catalog: watch::channel(None).0,
             subtitles: broadcast::channel(64).0,
@@ -461,7 +465,7 @@ impl GuestMovie {
             .as_ref()
             .and_then(|catalog| catalog.bitrate(start.tier))
             .unwrap_or(1_000_000);
-        let read_ahead = qos::prefetch_fragments(bps);
+        let read_ahead = qos::prefetch_fragments(&self.0.tuning, bps);
         // The extra slot carries EOF or an error even when every fragment slot is filled.
         let (fragments, prefetched) = bounded::<FragmentReply>(read_ahead + 1);
         let (window, mut wants) = watch::channel(ReadWindow::default());

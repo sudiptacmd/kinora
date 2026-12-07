@@ -292,6 +292,36 @@ mod tests {
     }
 
     #[test]
+    fn together_net_round_trips_and_a_config_without_it_gets_the_defaults() {
+        use kinora_together::{NetTuning, RelayChoice, SendCap};
+        let mut cfg = Config {
+            together_net: NetTuning {
+                relay: RelayChoice::AsiaPacific,
+                send_cap: SendCap::Fixed(3.5),
+                opening_burst_mbps: 8.0,
+                prefetch_fragments: 4,
+                receive_window_kib: 2048,
+                ..NetTuning::default()
+            },
+            ..Config::default()
+        };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("[together_net]"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.together_net, cfg.together_net);
+        for cap in [SendCap::Auto, SendCap::Off] {
+            cfg.together_net.send_cap = cap;
+            let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+            assert_eq!(back.together_net.send_cap, cap);
+        }
+        let old: Config = toml::from_str("volume = 0.5\n").unwrap();
+        assert_eq!(old.together_net, NetTuning::default());
+        let partial: Config = toml::from_str("[together_net]\nsend_window_kib = 1024\n").unwrap();
+        assert_eq!(partial.together_net.send_window_kib, 1024);
+        assert_eq!(partial.together_net.stream_window_kib, 1024);
+    }
+
+    #[test]
     fn malformed_keybind_entries_do_not_discard_other_settings() {
         let text = r#"
 volume = 0.25

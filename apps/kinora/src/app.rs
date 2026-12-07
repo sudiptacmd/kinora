@@ -19,6 +19,7 @@ use crate::style::Tokens;
 mod appearance;
 mod extra;
 mod live;
+pub(crate) mod net;
 mod rt;
 mod tier;
 mod together;
@@ -137,6 +138,7 @@ pub enum Message {
     Appearance(appearance::Msg),
     Extra(extra::Msg),
     Together(together::Msg),
+    Net(net::Msg),
     Rt(rt::Msg),
     #[cfg(debug_assertions)]
     ScreenshotSaved(Result<PathBuf, String>),
@@ -216,6 +218,7 @@ pub struct App {
     pub keymap: Keymap,
     pub kb: crate::ui::keybinds::Editor,
     pub tg: together::State,
+    pub net_draft: net::Draft,
     pub rt: rt::State,
     #[cfg(debug_assertions)]
     screenshot: Option<PathBuf>,
@@ -381,6 +384,7 @@ impl App {
             ex: extra::State::new(wake_tx.clone()),
             keymap,
             kb: Default::default(),
+            net_draft: net::Draft::new(&cfg_net),
             tg: together::State::new(cfg_net),
             rt: rt::State::new(&cfg_rt),
             wake_tx,
@@ -1323,6 +1327,7 @@ impl App {
             }
             Message::SelectAudio(id) => self.select_audio_track(id),
             Message::Sub(m) => return self.sub_update(m),
+            Message::Net(m) => return self.net_update(m),
             Message::SeekBy(s) => {
                 self.poke();
                 self.cmd(Command::SeekRelative(s * 1_000_000));

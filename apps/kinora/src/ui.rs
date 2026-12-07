@@ -12,6 +12,7 @@ mod subsearch;
 mod subtitles;
 pub(crate) mod tiles;
 mod together;
+mod together_net;
 mod tracks;
 
 use iced::widget::{
