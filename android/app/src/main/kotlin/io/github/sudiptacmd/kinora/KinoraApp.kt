@@ -10,6 +10,8 @@ class KinoraApp : Application() {
 
     val together: io.github.sudiptacmd.kinora.core.TogetherController by lazy { io.github.sudiptacmd.kinora.core.TogetherController(player) }
 
+    val camera: io.github.sudiptacmd.kinora.core.CameraController by lazy { io.github.sudiptacmd.kinora.core.CameraController(this, player, together) }
+
     override fun onCreate() {
         super.onCreate()
         NativePlayer.nativeInit(this)

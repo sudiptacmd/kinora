@@ -25,9 +25,7 @@ use kinora_capture::{
     CameraDevice, CameraError, CameraSource, CameraStream, CaptureEvent, I420Frame, OpenRequest,
     RawFormat, RawFrame,
 };
-use kinora_core::rt::{
-    CameraEngine, MediaKind, MediaTransport, ParticipantId, Subscription,
-};
+use kinora_core::rt::{CameraEngine, MediaKind, MediaTransport, ParticipantId, Subscription};
 use kinora_core::{PixelFormat, VideoFrame};
 use kinora_media::rt::{CamDecoderClient, CameraEngineImpl, ClientOutput};
 use kinora_together::rt::Room;

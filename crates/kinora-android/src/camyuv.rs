@@ -71,7 +71,7 @@ pub fn rotate_to_i420(
     rotation: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let (w, h) = (width & !1, height & !1);
-    if w < 2 || h < 2 || w > MAX_SIDE || h > MAX_SIDE || rotation % 90 != 0 {
+    if w < 2 || h < 2 || w > MAX_SIDE || h > MAX_SIDE || !rotation.is_multiple_of(90) {
         return None;
     }
     let rotation = rotation % 360;
@@ -274,8 +274,15 @@ mod tests {
         let (y, u, v) = planar(4, 4);
         // Luma plane claims 4x4 but only 15 bytes.
         assert!(
-            rotate_to_i420(4, 4, plane(&y[..15], 4, 1), plane(&u, 2, 1), plane(&v, 2, 1), 0)
-                .is_none()
+            rotate_to_i420(
+                4,
+                4,
+                plane(&y[..15], 4, 1),
+                plane(&u, 2, 1),
+                plane(&v, 2, 1),
+                0
+            )
+            .is_none()
         );
         // Odd sizes lose the last column/row.
         let (yo, uo, vo) = planar(6, 6);
@@ -290,8 +297,20 @@ mod tests {
         .unwrap();
         assert_eq!((w, h), (4, 4));
         // Bad rotation, empty.
-        assert!(rotate_to_i420(4, 4, plane(&y, 4, 1), plane(&u, 2, 1), plane(&v, 2, 1), 45).is_none());
-        assert!(rotate_to_i420(0, 0, plane(&[], 0, 1), plane(&[], 0, 1), plane(&[], 0, 1), 0).is_none());
+        assert!(
+            rotate_to_i420(4, 4, plane(&y, 4, 1), plane(&u, 2, 1), plane(&v, 2, 1), 45).is_none()
+        );
+        assert!(
+            rotate_to_i420(
+                0,
+                0,
+                plane(&[], 0, 1),
+                plane(&[], 0, 1),
+                plane(&[], 0, 1),
+                0
+            )
+            .is_none()
+        );
     }
 
     #[test]

@@ -26,7 +26,11 @@ pub(crate) fn guard<T: Default>(what: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Borrow the player behind `handle` without taking ownership.
-pub(crate) fn with_player<T: Default>(handle: jlong, what: &str, f: impl FnOnce(&Player) -> T) -> T {
+pub(crate) fn with_player<T: Default>(
+    handle: jlong,
+    what: &str,
+    f: impl FnOnce(&Player) -> T,
+) -> T {
     if handle == 0 {
         return T::default();
     }

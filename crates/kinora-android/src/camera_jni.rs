@@ -69,9 +69,11 @@ pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativeCamera_native
         };
         // SAFETY: the three buffers belong to an `Image` Kotlin keeps open until this call returns, and Camera2 does
         // not write to a frame that has been acquired.
-        let (Some(yb), Some(ub), Some(vb)) = (unsafe { direct_bytes(&env, &y) }, unsafe {
-            direct_bytes(&env, &u)
-        }, unsafe { direct_bytes(&env, &v) }) else {
+        let (Some(yb), Some(ub), Some(vb)) = (
+            unsafe { direct_bytes(&env, &y) },
+            unsafe { direct_bytes(&env, &u) },
+            unsafe { direct_bytes(&env, &v) },
+        ) else {
             return 2;
         };
         let luma = SrcPlane {
@@ -179,7 +181,9 @@ pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativeCamera_native
             let serial = camera::frame_into(id, last, w, h, &mut scratch);
             if serial != 0
                 && serial != last
-                && env.set_int_array_region(&out, 0, &scratch[..pixels]).is_err()
+                && env
+                    .set_int_array_region(&out, 0, &scratch[..pixels])
+                    .is_err()
             {
                 return 0;
             }
