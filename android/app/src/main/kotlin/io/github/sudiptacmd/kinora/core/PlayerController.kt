@@ -103,7 +103,7 @@ class PlayerController(private val appContext: Context) {
         closeFd()
         val path: String
         if (uri.scheme == "content" || uri.scheme == "file") {
-            val pfd = appContext.contentResolver.openFileDescriptor(uri, "r")
+            val pfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
             if (pfd == null) {
                 _state.update { it.copy(state = PlayState.Error, error = "Couldn't open that file.") }
                 return

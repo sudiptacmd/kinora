@@ -102,6 +102,15 @@ impl Player {
             shared.ended = false;
             shared.state = PlaybackState::Loading;
         }
+        // A document the user picked arrives as `/proc/self/fd/N`. Re-opening that path is checked
+        // against the file's own permissions (scoped storage can refuse it), so read the descriptor
+        // Kotlin already holds instead.
+        if let Some(file) = descriptor_file(path) {
+            let size = file.metadata().ok().map(|m| m.len());
+            let reader: kinora_player::engine::ReaderSource = (Box::new(file), size);
+            lock(&self.engine).open_reader(std::path::Path::new(path), reader, None);
+            return;
+        }
         lock(&self.engine).command(Command::Open(path.to_owned()));
     }
 
@@ -325,4 +334,14 @@ fn info_json(info: &MediaInfo) -> String {
         "chapters": chapters,
     })
     .to_string()
+}
+
+/// The file behind a `/proc/self/fd/N` path, as an independent duplicate of that descriptor.
+fn descriptor_file(path: &str) -> Option<std::fs::File> {
+    use std::os::fd::{BorrowedFd, RawFd};
+    let fd: RawFd = path.strip_prefix("/proc/self/fd/")?.parse().ok()?;
+    // SAFETY: Kotlin keeps this ParcelFileDescriptor open for the duration of `nativeOpen`; the
+    // borrow only lasts for the duplication below.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    borrowed.try_clone_to_owned().ok().map(std::fs::File::from)
 }
