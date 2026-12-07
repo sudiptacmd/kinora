@@ -29,8 +29,8 @@ pub mod code {
 }
 
 #[derive(Debug, Default)]
-struct Shared {
-    state: PlaybackState,
+pub(crate) struct Shared {
+    pub(crate) state: PlaybackState,
     info: Option<MediaInfo>,
     info_serial: i64,
     info_json: Option<String>,
@@ -40,17 +40,18 @@ struct Shared {
 
 #[derive(Debug)]
 pub struct Player {
-    engine: Mutex<RealEngine>,
+    pub(crate) together: Mutex<crate::together::Together>,
+    pub(crate) engine: Mutex<RealEngine>,
     window: Arc<Mutex<Option<NativeWindow>>>,
-    shared: Mutex<Shared>,
+    pub(crate) shared: Mutex<Shared>,
     stop: Arc<AtomicBool>,
     render: Mutex<Option<JoinHandle<()>>>,
     redraw_tx: async_channel::Sender<()>,
     frames: FrameFeed,
-    rate_milli: AtomicI64,
+    pub(crate) rate_milli: AtomicI64,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -66,6 +67,7 @@ impl Player {
         let window: Arc<Mutex<Option<NativeWindow>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let player = Arc::new(Self {
+            together: Mutex::default(),
             engine: Mutex::new(engine),
             window: Arc::clone(&window),
             shared: Mutex::default(),
@@ -211,6 +213,27 @@ impl Player {
         if visible {
             let _ = self.redraw_tx.try_send(());
         }
+    }
+
+    pub(crate) fn send_engine(&self, command: Command) {
+        lock(&self.engine).command(command);
+    }
+
+    /// Open a Watch Together stream: `path` is only a display name.
+    pub(crate) fn open_remote(
+        &self,
+        path: &std::path::Path,
+        reader: kinora_player::engine::ReaderSource,
+        cancel: Option<Box<dyn Fn() + Send>>,
+    ) {
+        {
+            let mut shared = lock(&self.shared);
+            shared.info = None;
+            shared.error = None;
+            shared.ended = false;
+            shared.state = PlaybackState::Loading;
+        }
+        lock(&self.engine).open_reader(path, reader, cancel);
     }
 
     pub fn close(&self) {

@@ -1,0 +1,292 @@
+package io.github.sudiptacmd.kinora.ui.together
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.sudiptacmd.kinora.R
+import io.github.sudiptacmd.kinora.core.Phase
+import io.github.sudiptacmd.kinora.core.RoomState
+import io.github.sudiptacmd.kinora.core.TogetherController
+import io.github.sudiptacmd.kinora.ui.KIcon
+import io.github.sudiptacmd.kinora.ui.theme.KinoraColors
+
+private val REACTIONS = listOf("👍", "❤️", "😂", "😮", "👏", "🔥")
+
+private fun clipboardText(context: Context): String? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    return cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+}
+
+/** The room panel on the player: start or join, invite, approve guests, chat and react. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TogetherSheet(together: TogetherController, canHost: Boolean, onDismiss: () -> Unit) {
+    val room by together.state.collectAsState()
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        together.setChatOpen(true)
+        onDispose { together.setChatOpen(false) }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 16.dp)) {
+            Text("Watch together", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
+            when (room.phase) {
+                Phase.Idle -> IdlePanel(together, canHost)
+                Phase.Starting -> Status("Starting the room…")
+                Phase.Joining -> Status("Waiting for the host to let you in…") { OutlinedButton(onClick = { together.end() }) { Text("Cancel") } }
+                Phase.Hosting, Phase.Guest -> RoomPanel(together, room, context)
+            }
+            room.message?.let {
+                Text(it, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = KinoraColors.TextMuted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Status(text: String, extra: @Composable () -> Unit = {}) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = KinoraColors.TextMuted)
+        extra()
+    }
+}
+
+@Composable
+private fun IdlePanel(together: TogetherController, canHost: Boolean) {
+    val context = LocalContext.current
+    var ticket by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (canHost) {
+            Button(onClick = { together.host() }, Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
+                KIcon(R.drawable.ic_users, null, tint = MaterialTheme.colorScheme.onPrimary)
+                Spacer(Modifier.size(10.dp))
+                Text("Start a room with this video", style = MaterialTheme.typography.titleSmall)
+            }
+            Text(
+                "Friends join with an invite and watch in sync. Your video streams to them directly; nothing is uploaded to a server.",
+                style = MaterialTheme.typography.bodySmall,
+                color = KinoraColors.TextMuted,
+            )
+        }
+        JoinField(ticket, { ticket = it }, { together.join(ticket) }, onPaste = { clipboardText(context)?.let { ticket = it } })
+    }
+}
+
+@Composable
+fun JoinField(ticket: String, onChange: (String) -> Unit, onJoin: () -> Unit, onPaste: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = ticket,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Invite") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { if (ticket.isNotBlank()) onJoin() }),
+            shape = RoundedCornerShape(12.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onPaste, Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("Paste") }
+            Button(onClick = onJoin, enabled = ticket.isNotBlank(), modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("Join") }
+        }
+    }
+}
+
+@Composable
+private fun RoomPanel(together: TogetherController, room: RoomState, context: Context) {
+    val listState = rememberLazyListState()
+    var draft by remember { mutableStateOf("") }
+    LaunchedEffect(room.chat.size) { if (room.chat.isNotEmpty()) listState.animateScrollToItem(room.chat.lastIndex) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (room.phase == Phase.Hosting) {
+            room.ticket?.let { ticket ->
+                Text("Invite", style = MaterialTheme.typography.labelLarge, color = KinoraColors.TextMuted)
+                Text(
+                    ticket,
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Kinora invite", ticket))
+                        },
+                        Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { KIcon(R.drawable.ic_copy, null, tint = MaterialTheme.colorScheme.onBackground); Spacer(Modifier.size(8.dp)); Text("Copy") }
+                    Button(
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ticket)
+                            context.startActivity(Intent.createChooser(send, "Share invite").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        },
+                        Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { KIcon(R.drawable.ic_send, null, tint = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.size(8.dp)); Text("Share") }
+                }
+            }
+            room.prompts.forEach { p ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 14.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${p.label} wants to join", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { together.deny(p.id) }) { Text("Deny", color = KinoraColors.TextMuted) }
+                    TextButton(onClick = { together.approve(p.id) }) { Text("Allow") }
+                }
+            }
+            Text(
+                if (room.guests == 0) "No one has joined yet" else "${room.guests} watching with you",
+                style = MaterialTheme.typography.bodyMedium,
+                color = KinoraColors.TextMuted,
+            )
+        } else {
+            Text(
+                (if (room.inSync) "In sync with the host" else "Syncing with the host…") + (room.rttMs?.let { " · $it ms" } ?: ""),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (room.inSync) KinoraColors.Accent else KinoraColors.TextMuted,
+            )
+        }
+
+        // Reactions
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            REACTIONS.forEach { e ->
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "React $e") { together.react(e) },
+                    contentAlignment = Alignment.Center,
+                ) { Text(e, fontSize = 24.sp) }
+            }
+        }
+
+        // Chat
+        LazyColumn(Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 200.dp), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(room.chat.size) { i ->
+                val line = room.chat[i]
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = if (line.you) KinoraColors.Accent else KinoraColors.TextMuted, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(line.who) }
+                        append("  "); append(line.text)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(500) },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("Message") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { together.chat(draft); draft = "" }),
+                shape = RoundedCornerShape(24.dp),
+            )
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                    .clickable(role = Role.Button, onClickLabel = "Send message") { together.chat(draft); draft = "" },
+                contentAlignment = Alignment.Center,
+            ) { KIcon(R.drawable.ic_send, "Send", tint = MaterialTheme.colorScheme.onPrimary) }
+        }
+        OutlinedButton(onClick = { together.end() }, Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) {
+            Text(if (room.phase == Phase.Hosting) "End room" else "Leave room")
+        }
+    }
+}
+
+/** Emoji from friends float up over the video. */
+@Composable
+fun ReactionOverlay(together: TogetherController, modifier: Modifier = Modifier) {
+    val room by together.state.collectAsState()
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val h = maxHeight
+        room.reactions.takeLast(12).forEach { r ->
+            key(r.id) {
+                var go by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { go = true }
+                val t by animateFloatAsState(if (go) 1f else 0f, tween(3400, easing = LinearEasing), label = "float")
+                if (t < 1f) {
+                    Text(
+                        r.emoji,
+                        Modifier.offset(x = (maxWidth - 56.dp) * (0.1f + 0.8f * r.lane), y = h * (0.85f - 0.6f * t)),
+                        fontSize = 34.sp,
+                        color = Color.White.copy(alpha = 1f - t * t),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Home screen "Join a room" dialog. */
+@Composable
+fun JoinDialog(onJoin: (String) -> Unit, onDismiss: () -> Unit) {
+    var ticket by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Join a room") },
+        text = { JoinField(ticket, { ticket = it }, { onJoin(ticket) }, onPaste = { clipboardText(context)?.let { ticket = it } }) },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        containerColor = MaterialTheme.colorScheme.surface,
+    )
+}

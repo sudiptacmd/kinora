@@ -85,7 +85,9 @@ private const val AUTOHIDE_MS = 2500L
 private const val SKIP_US = 10_000_000L
 
 @Composable
-fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
+fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora.core.TogetherController, onClose: () -> Unit) {
+    val room by together.state.collectAsState()
+    var roomSheet by remember { mutableStateOf(false) }
     val state by player.state.collectAsState()
     val view = LocalView.current
     val context = LocalContext.current
@@ -124,7 +126,7 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
     }
     LaunchedEffect(playing) { view.keepScreenOn = playing }
     LaunchedEffect(controlsVisible, playing, sheet, scrubbing, hudTick) {
-        if (controlsVisible && playing && sheet == null && !scrubbing) {
+        if (controlsVisible && playing && sheet == null && !roomSheet && !scrubbing) {
             delay(AUTOHIDE_MS)
             controlsVisible = false
         }
@@ -227,6 +229,8 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
                 },
         )
 
+        io.github.sudiptacmd.kinora.ui.together.ReactionOverlay(together)
+
         // Subtitles
         SubtitleOverlay(player, controlsVisible && !locked, Modifier.align(Alignment.BottomCenter))
 
@@ -281,6 +285,12 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Box {
+                        IconTap(R.drawable.ic_users, "Watch together") { roomSheet = true }
+                        if (room.unread > 0 || room.prompts.isNotEmpty()) {
+                            Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(10.dp).clip(CircleShape).background(KinoraColors.Accent))
+                        }
+                    }
                     IconTap(if (fill) R.drawable.ic_fit else R.drawable.ic_maximize, if (fill) "Fit to screen" else "Fill screen") { fill = !fill }
                 }
 
@@ -336,6 +346,7 @@ fun PlayerScreen(player: PlayerController, onClose: () -> Unit) {
             }
         }
 
+        if (roomSheet) io.github.sudiptacmd.kinora.ui.together.TogetherSheet(together, canHost = player.localPath() != null, onDismiss = { roomSheet = false })
         sheet?.let { s -> TrackSheet(s, player, onDismiss = { sheet = null }) }
     }
 }

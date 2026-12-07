@@ -75,6 +75,21 @@ class PlayerController(private val appContext: Context) {
         return if (s.durationUs > 0) base.coerceIn(0, s.durationUs) else base.coerceAtLeast(0)
     }
 
+    /** Readable path of the local file now open (for hosting a room or a sync-only join), or null. */
+    fun localPath(): String? = fd?.let { "/proc/self/fd/${it.fd}" }
+
+    internal val nativeHandle get() = handle
+
+    /** A Watch Together stream was opened natively: reset the UI state and start following the engine. */
+    fun attachRemote(name: String) {
+        closeFd()
+        fallbackTitle = name
+        _state.update { PlayerState(state = PlayState.Loading, title = name, volume = it.volume, muted = it.muted) }
+        anchorUs = 0; running = false; rate = 1f; lastInfoSerial = 0
+        subtitles.clear(); subtitleDelayUs = 0
+        startPolling()
+    }
+
     fun attachSurface(surface: Surface?) = NativePlayer.nativeSetSurface(handle, surface)
 
     fun setVisible(visible: Boolean) = NativePlayer.nativeSetVisible(handle, visible)
@@ -168,11 +183,21 @@ class PlayerController(private val appContext: Context) {
         NativePlayer.nativeCommand(handle, code, arg)
     }
 
-    fun play() { send(NativePlayer.PLAY); running = true; anchorAt = SystemClock.elapsedRealtime(); poll() }
-    fun pause() { send(NativePlayer.PAUSE); anchorUs = positionUs(); running = false; poll() }
-    fun toggle() { if (_state.value.state == PlayState.Playing) pause() else play() }
+    /** True while a guest of a room: only the host controls playback. */
+    @Volatile var guestLocked = false
+
+    private fun blocked(): Boolean {
+        if (!guestLocked) return false
+        _state.update { it.copy(notice = "The host controls playback.", noticeSerial = it.noticeSerial + 1) }
+        return true
+    }
+
+    fun play() { if (blocked()) return; send(NativePlayer.PLAY); running = true; anchorAt = SystemClock.elapsedRealtime(); poll() }
+    fun pause() { if (blocked()) return; send(NativePlayer.PAUSE); anchorUs = positionUs(); running = false; poll() }
+    fun toggle() { if (blocked()) return; if (_state.value.state == PlayState.Playing) pause() else play() }
 
     fun seekTo(us: Long) {
+        if (blocked()) return
         send(NativePlayer.SEEK, us)
         anchorUs = us; anchorAt = SystemClock.elapsedRealtime()
         _state.update { it.copy(positionUs = us) }
@@ -181,6 +206,7 @@ class PlayerController(private val appContext: Context) {
     fun seekBy(deltaUs: Long) = seekTo((positionUs() + deltaUs).coerceAtLeast(0))
 
     fun setRate(value: Float) {
+        if (blocked()) return
         send(NativePlayer.RATE_MILLI, (value * 1000).toLong())
         anchorUs = positionUs(); anchorAt = SystemClock.elapsedRealtime(); rate = value
         _state.update { it.copy(rate = value) }

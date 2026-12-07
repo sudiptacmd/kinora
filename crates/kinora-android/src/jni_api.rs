@@ -223,3 +223,68 @@ pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_native
     });
     optional_string(&env, json)
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativeTogetherHost<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+    path: JString<'l>,
+    duration_us: jlong,
+) {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return;
+    };
+    with_player(handle, "nativeTogetherHost", |player| {
+        player.together_host(&path, duration_us);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativeTogetherJoin<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+    ticket: JString<'l>,
+    local: JString<'l>,
+) {
+    let Ok(ticket) = env.get_string(&ticket).map(String::from) else {
+        return;
+    };
+    let local = if local.as_raw().is_null() {
+        None
+    } else {
+        env.get_string(&local).map(String::from).ok()
+    };
+    with_player(handle, "nativeTogetherJoin", |player| {
+        player.together_join(&ticket, local);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativeTogetherAct<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+    operation: jint,
+    text: JString<'l>,
+) {
+    let text = if text.as_raw().is_null() {
+        String::new()
+    } else {
+        env.get_string(&text).map(String::from).unwrap_or_default()
+    };
+    with_player(handle, "nativeTogetherAct", |player| {
+        player.together_act(operation, &text);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativeTogetherPoll<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+) -> jstring {
+    let json = with_player(handle, "nativeTogetherPoll", Player::together_poll);
+    optional_string(&env, json)
+}

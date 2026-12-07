@@ -39,5 +39,15 @@ object NativePlayer {
     @JvmStatic external fun nativeTakeError(handle: Long): String?
     @JvmStatic external fun nativeSetVisible(handle: Long, visible: Boolean)
     @JvmStatic external fun nativePollSubtitles(handle: Long): String?
+    // Watch Together (see `together.rs`).
+    const val OP_APPROVE = 0
+    const val OP_DENY = 1
+    const val OP_CHAT = 2
+    const val OP_REACTION = 3
+    const val OP_END = 4
+    @JvmStatic external fun nativeTogetherHost(handle: Long, path: String, durationUs: Long)
+    @JvmStatic external fun nativeTogetherJoin(handle: Long, ticket: String, localPath: String?)
+    @JvmStatic external fun nativeTogetherAct(handle: Long, op: Int, text: String?)
+    @JvmStatic external fun nativeTogetherPoll(handle: Long): String?
     @JvmStatic external fun nativeParseSubtitles(path: String, extension: String): String?
 }

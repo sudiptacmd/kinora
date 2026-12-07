@@ -14,4 +14,6 @@ mod logging;
 mod player;
 #[cfg(target_os = "android")]
 mod render;
+#[cfg(target_os = "android")]
+mod together;
 mod subs;

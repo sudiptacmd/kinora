@@ -26,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,9 +49,13 @@ fun HomeScreen(
     onOpenRecent: (Recent) -> Unit,
     onForget: (Recent) -> Unit,
     onAbout: () -> Unit,
+    onJoin: (String) -> Unit,
+    room: io.github.sudiptacmd.kinora.core.RoomState,
 ) {
+    var joinDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) onOpenPhotos(uris) }
+    if (joinDialog) io.github.sudiptacmd.kinora.ui.together.JoinDialog(onJoin = { joinDialog = false; onJoin(it) }, onDismiss = { joinDialog = false })
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
@@ -93,6 +99,23 @@ fun HomeScreen(
                     KIcon(R.drawable.ic_slideshow, null, tint = MaterialTheme.colorScheme.onBackground)
                     Spacer(Modifier.size(10.dp))
                     Text("Open photos", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+                }
+                OutlinedButton(
+                    onClick = { joinDialog = true },
+                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
+                    KIcon(R.drawable.ic_users, null, tint = MaterialTheme.colorScheme.onBackground)
+                    Spacer(Modifier.size(10.dp))
+                    Text("Join a room", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+                }
+                val status = when (room.phase) {
+                    io.github.sudiptacmd.kinora.core.Phase.Joining -> "Waiting for the host to let you in…"
+                    else -> room.message
+                }
+                if (status != null) {
+                    Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))
                 }
                 if (error != null) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))

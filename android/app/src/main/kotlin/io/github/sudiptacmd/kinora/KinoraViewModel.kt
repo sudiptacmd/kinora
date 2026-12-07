@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /** App-wide state: the one player, the recent list, and which media is open. */
 class KinoraViewModel(app: Application) : AndroidViewModel(app) {
     val player: PlayerController = (app as KinoraApp).player
+    val together = (app as KinoraApp).together
     private val store = RecentStore(app)
     private var current: Uri? = null
 

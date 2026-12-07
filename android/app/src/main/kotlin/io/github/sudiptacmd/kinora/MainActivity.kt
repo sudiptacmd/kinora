@@ -43,6 +43,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        // Debug builds only (test automation): `--es join <ticket>` joins a Watch Together room.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            intent?.getStringExtra("join")?.let { model.together.join(it); return }
+        }
         val uri: Uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
         if ((intent?.type ?: contentResolver.getType(uri))?.startsWith("image/") == true) {
             model.openPhotos(listOf(uri))
@@ -62,6 +66,7 @@ private fun KinoraRoot(model: KinoraViewModel) {
     val photos by model.photos.collectAsState()
     val recents by model.recents.collectAsState()
     val context = LocalContext.current
+    val room by model.together.state.collectAsState()
     var about by remember { mutableStateOf(false) }
     val photoSet = photos
     if (about) {
@@ -71,8 +76,8 @@ private fun KinoraRoot(model: KinoraViewModel) {
         BackHandler { model.closePhotos() }
         PhotoScreen(photoSet.uris, photoSet.index, onClose = model::closePhotos)
     } else if (state.hasMedia) {
-        BackHandler { model.close() }
-        PlayerScreen(model.player, onClose = model::close)
+        BackHandler { model.together.end(); model.close() }
+        PlayerScreen(model.player, model.together, onClose = { model.together.end(); model.close() })
     } else {
         HomeScreen(
             recents = recents,
@@ -90,6 +95,8 @@ private fun KinoraRoot(model: KinoraViewModel) {
             onOpenRecent = { model.open(Uri.parse(it.uri)) },
             onForget = { model.forget(it.uri) },
             onAbout = { about = true },
+            onJoin = { model.together.join(it) },
+            room = room,
         )
     }
 }
