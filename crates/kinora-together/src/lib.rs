@@ -1,4 +1,4 @@
-//! Peer-to-peer Watch Together sessions and a seekable remote media source.
+﻿//! Peer-to-peer Watch Together sessions and a seekable remote media source.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -24,7 +24,7 @@ pub use guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, Re
 pub use host::{HostEvent, HostSession, JoinApproval};
 pub use hostcode::CodeStatus;
 pub use path::PathKind;
-pub use protocol::{FileIdentity, FileMeta, JoinMode, SocialMessage, Sync};
+pub use protocol::{FileIdentity, FileMeta, JoinMode, PlaybackAction, SocialMessage, Sync};
 pub use service::{
     GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, PeerId, Pending, TogetherService,
 };

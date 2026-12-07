@@ -190,24 +190,43 @@ class PlayerController(private val appContext: Context) {
     /** True while a guest of a room: only the host controls playback. */
     @Volatile var guestLocked = false
 
-    private fun blocked(): Boolean {
+    /** True while the host lets guests play, pause and seek; then those controls become requests. */
+    @Volatile var guestMayControl = false
+
+    /** Sends a request (`play`, `pause`, `seek:<us>`, `skip:<us>`) to the host. Set by the room controller. */
+    @Volatile var hostRequest: ((String) -> Unit)? = null
+
+    /**
+     * Guests follow the host. When the host allows control, [request] goes to the host instead of the player and the
+     * host's sync moves this player; otherwise the control is refused with a notice. True when the call was handled.
+     */
+    private fun blocked(request: String? = null): Boolean {
         if (!guestLocked) return false
+        val send = hostRequest
+        if (request != null && guestMayControl && send != null) {
+            send(request)
+            return true
+        }
         _state.update { it.copy(notice = "The host controls playback.", noticeSerial = it.noticeSerial + 1) }
         return true
     }
 
-    fun play() { if (blocked()) return; send(NativePlayer.PLAY); running = true; anchorAt = SystemClock.elapsedRealtime(); poll() }
-    fun pause() { if (blocked()) return; send(NativePlayer.PAUSE); anchorUs = positionUs(); running = false; poll() }
-    fun toggle() { if (blocked()) return; if (_state.value.state == PlayState.Playing) pause() else play() }
+    fun play() { if (blocked("play")) return; send(NativePlayer.PLAY); running = true; anchorAt = SystemClock.elapsedRealtime(); poll() }
+    fun pause() { if (blocked("pause")) return; send(NativePlayer.PAUSE); anchorUs = positionUs(); running = false; poll() }
+    fun toggle() { if (_state.value.state == PlayState.Playing) pause() else play() }
 
     fun seekTo(us: Long) {
-        if (blocked()) return
+        if (blocked("seek:$us")) return
         send(NativePlayer.SEEK, us)
         anchorUs = us; anchorAt = SystemClock.elapsedRealtime()
         _state.update { it.copy(positionUs = us) }
     }
 
-    fun seekBy(deltaUs: Long) = seekTo((positionUs() + deltaUs).coerceAtLeast(0))
+    /** A skip is relative to the host's own position, so quick taps and other guests add up. */
+    fun seekBy(deltaUs: Long) {
+        if (blocked("skip:$deltaUs")) return
+        seekTo((positionUs() + deltaUs).coerceAtLeast(0))
+    }
 
     fun setRate(value: Float) {
         if (blocked()) return

@@ -17,7 +17,7 @@ use kinora_player::engine::Engine;
 use kinora_player::voicehub::{self, AppOutput};
 use kinora_together::{
     CodeStatus, DEFAULT_CODE_SERVER, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode,
-    LocalPlayback, PeerId, Pending, SyncAction, TogetherService,
+    LocalPlayback, PeerId, Pending, PlaybackAction, SyncAction, TogetherService,
 };
 use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
 use serde_json::{Value, json};
@@ -42,6 +42,10 @@ pub mod op {
     pub const END: i32 = 4;
     pub const MIC: i32 = 5;
     pub const DEAFEN: i32 = 6;
+    /// Host: `"1"` lets guests control playback, `"0"` takes it back.
+    pub const ANYONE_CONTROLS: i32 = 7;
+    /// Guest: `"play"`, `"pause"`, `"seek:<us>"` or `"skip:<us>"`.
+    pub const REQUEST: i32 = 8;
 }
 
 /// How long a room waits for the player's audio device before voice opens one of its own.
@@ -94,6 +98,8 @@ pub struct Together {
     deafened: bool,
     speaking: Vec<ParticipantId>,
     voice_error: Option<String>,
+    /// Validated guest requests waiting for the player: (guest's name, action).
+    requests: Vec<(String, PlaybackAction)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -238,6 +244,28 @@ impl Player {
                     voice.set_deafened(tg.deafened);
                 }
             }
+            op::ANYONE_CONTROLS => {
+                if let Some(host) = &tg.host
+                    && let Err(error) = host.set_anyone_controls(text == "1")
+                {
+                    tg.toast = Some(format!("Could not change that. {error}"));
+                }
+            }
+            op::REQUEST => {
+                let action = match text.split_once(':') {
+                    None if text == "play" => Some(PlaybackAction::Play),
+                    None if text == "pause" => Some(PlaybackAction::Pause),
+                    Some(("seek", us)) => us.parse().ok().map(PlaybackAction::Seek),
+                    Some(("skip", us)) => us.parse().ok().map(PlaybackAction::Skip),
+                    _ => None,
+                };
+                if let (Some(action), Some(guest)) = (action, &tg.guest)
+                    && guest.request_playback(action).is_err()
+                {
+                    // The host turned control off while the tap was in flight.
+                    tg.toast = Some("The host controls playback.".into());
+                }
+            }
             op::END => {
                 let guest = tg.guest.take();
                 let host = tg.host.take();
@@ -272,6 +300,7 @@ impl Player {
         self.poll_starting(&mut tg);
         self.poll_joining(&mut tg);
         Self::drain_host(&mut tg);
+        self.apply_requests(&mut tg);
         let reopen = Self::drain_guest(&mut tg);
         if reopen {
             tg.toast = Some("The host ended the room.".into());
@@ -336,6 +365,9 @@ impl Player {
             "voice": tg.voice.is_some(),
             "speaking": tg.speaking.iter().map(|p| p.0).collect::<Vec<_>>(),
             "voiceError": tg.voice_error.take(),
+            // Host: the toggle. Guest: whether the host currently lets me play, pause and seek.
+            "anyoneControls": tg.host.as_ref().is_some_and(HostHandle::anyone_controls),
+            "canControl": tg.guest.as_ref().is_some_and(GuestHandle::can_control),
             "quality": rtt,
         });
         Some(out.to_string())
@@ -539,7 +571,38 @@ impl Player {
                 HostUiEvent::Reaction { emoji, .. } => tg.reactions.push(emoji),
                 // The poll reads the status directly.
                 HostUiEvent::Code(_) => {}
+                HostUiEvent::PlaybackRequest { peer, action, .. } => {
+                    let name = tg.name_of(peer);
+                    tg.requests.push((name, action));
+                }
             }
+        }
+    }
+
+    /// Host: do what allowed guests asked on this player. The next publish (position jump or
+    /// state change) then moves everyone, so the host stays the clock.
+    fn apply_requests(&self, tg: &mut Together) {
+        for (who, action) in std::mem::take(&mut tg.requests) {
+            let text = match action {
+                PlaybackAction::Play => {
+                    self.send_engine(Command::Play);
+                    format!("{who} resumed")
+                }
+                PlaybackAction::Pause => {
+                    self.send_engine(Command::Pause);
+                    format!("{who} paused")
+                }
+                PlaybackAction::Seek(to) => {
+                    self.send_engine(Command::Seek { to, exact: true });
+                    format!("{who} jumped to {}", clock(to))
+                }
+                PlaybackAction::Skip(delta) => {
+                    self.send_engine(Command::SeekRelative(delta));
+                    let way = if delta < 0 { "back" } else { "forward" };
+                    format!("{who} skipped {way} {} s", delta.abs() / 1_000_000)
+                }
+            };
+            tg.toast = Some(text);
         }
     }
 
@@ -639,6 +702,17 @@ impl Player {
             (rate * 1000.0).round() as i64,
             std::sync::atomic::Ordering::Relaxed,
         );
+    }
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour on.
+fn clock(us: Micros) -> String {
+    let total = us.max(0) / 1_000_000;
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }
 

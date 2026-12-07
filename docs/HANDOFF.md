@@ -148,6 +148,11 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   guests can dial a host relay that is not in their own map); (3) on relayed paths, clamp `OPENING_FRAGMENT_BPS` and the
   prefetch burst to measured goodput so voice datagrams do not queue behind movie bytes in the relay's TCP; (4) BDP-sized
   windows (host `send_window` 512 KiB and 256 KiB per stream cap at ~7/~4 Mbit/s at 550 ms).
+- 2026-12-08 (guest playback control) — Host toggle "Guests can control playback" (`RoomState.anyone_controls`, off by default) on
+  desktop and Android. New append-only wire message `PlaybackRequest(Play|Pause|Seek|Skip)`, sent only while the host says the
+  policy is on (no old host ever does) and only by guests advertising feature bit `1<<2`. The host validates (policy, known active
+  guest, 5 burst + 5/s, seek clamped), emits `HostUiEvent::PlaybackRequest`, the host player acts and the normal sync follows;
+  toasts name the guest. Speed and next/prev stay host-only. Android Kotlin/Rust written but see the report for what was not built.
 - 2026-12-07 (Android) — Android app on branch `android` (worktree `../kinora-android-wt`, `docs/ANDROID.md` has the state):
   Kotlin/Compose UI over the `kinora-android` JNI crate, full Watch Together except webcams (deferred to v0.5.1-beta by the
   owner). Signed arm64 release APK built; keystore + `signing.properties` in `~/.kinora-signing/` (outside any repo, owner must

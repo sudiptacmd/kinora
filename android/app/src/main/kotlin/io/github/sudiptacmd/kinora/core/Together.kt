@@ -42,6 +42,10 @@ data class RoomState(
     val rttMs: Long? = null,
     val message: String? = null,
     val messageSerial: Int = 0,
+    /** Host: guests may play, pause and seek. */
+    val anyoneControls: Boolean = false,
+    /** Guest: the host currently lets me play, pause and seek. */
+    val canControl: Boolean = false,
 ) {
     val active get() = phase != Phase.Idle
     val isGuest get() = phase == Phase.Guest
@@ -55,6 +59,10 @@ class TogetherController(private val player: PlayerController) {
     private var chatOpen = false
     /** Debug builds only (test automation). */
     @Volatile var debugAutoApprove = false
+
+    init {
+        player.hostRequest = ::request
+    }
 
     private val _state = MutableStateFlow(RoomState())
     val state: StateFlow<RoomState> = _state.asStateFlow()
@@ -110,6 +118,12 @@ class TogetherController(private val player: PlayerController) {
 
     fun setDeafened(on: Boolean) = NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_DEAFEN, if (on) "1" else "0")
 
+    /** Host only: let guests play, pause and seek. */
+    fun setAnyoneControls(on: Boolean) = NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_ANYONE_CONTROLS, if (on) "1" else "0")
+
+    /** Guest: ask the host to `play`, `pause`, `seek:<us>` or `skip:<us>`. */
+    fun request(action: String) = NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_REQUEST, action)
+
     fun setChatOpen(open: Boolean) {
         chatOpen = open
         if (open) _state.update { it.copy(unread = 0) }
@@ -119,6 +133,7 @@ class TogetherController(private val player: PlayerController) {
         NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_END, null)
         job?.cancel()
         player.guestLocked = false
+        player.guestMayControl = false
         _state.value = RoomState()
     }
 
@@ -179,12 +194,15 @@ class TogetherController(private val player: PlayerController) {
                 voice = json.optBoolean("voice"),
                 speaking = json.optJSONArray("speaking")?.length() ?: 0,
                 rttMs = quality?.optLong("rttMs"),
+                anyoneControls = json.optBoolean("anyoneControls"),
+                canControl = json.optBoolean("canControl"),
                 message = message ?: it.message,
                 messageSerial = if (message != null) it.messageSerial + 1 else it.messageSerial,
             )
             if (phase == Phase.Idle) base.copy(chat = emptyList(), prompts = emptyList(), ticket = null, guests = 0) else base
         }
         player.guestLocked = phase == Phase.Guest
+        player.guestMayControl = phase == Phase.Guest && json.optBoolean("canControl")
         if (debugAutoApprove) {
             prompts.forEach { approve(it.id) }
             str(json, "ticket")?.let { android.util.Log.i("KinoraDebug", "ticket=$it") }

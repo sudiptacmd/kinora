@@ -353,6 +353,9 @@ pub enum Message {
     CameraLimits(Vec<CameraLimits>),
     /// Guest to host: measured bandwidth of a camera probe.
     CameraProbeReport(u64),
+    /// Guest to host: ask to play, pause or seek. Only sent while the room's
+    /// `anyone_controls` is on; the host stays the clock and answers with a normal `Sync`.
+    PlaybackRequest(PlaybackAction),
 }
 
 impl Message {
@@ -397,6 +400,7 @@ impl Message {
             }
             Self::RosterDelta(RosterDelta::Joined(p) | RosterDelta::Updated(p)) => p.validate(),
             Self::AuthoredSocial(social) => social.message.validate(),
+            Self::PlaybackRequest(action) => action.validate(),
             Self::JoinRejectV2(_)
             | Self::RoomState(_)
             | Self::RosterDelta(RosterDelta::Left(_))
@@ -728,6 +732,7 @@ mod tests {
                 upload: kinora_core::rt::CamLimit::Paused,
             }]),
             Message::CameraProbeReport(350_000),
+            Message::PlaybackRequest(PlaybackAction::Skip(-10_000_000)),
         ];
         for (offset, message) in examples.into_iter().enumerate() {
             let mut bytes = Dialect::V2.encode(&message).unwrap();
@@ -735,6 +740,21 @@ mod tests {
             assert_eq!(Dialect::V2.decode(&bytes).unwrap(), message);
             bytes[4] = 1;
             assert!(Dialect::Legacy.decode(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn round_trips_every_playback_action() {
+        for action in [
+            PlaybackAction::Play,
+            PlaybackAction::Pause,
+            PlaybackAction::Seek(754_000_000),
+            PlaybackAction::Skip(10_000_000),
+        ] {
+            let message = Message::PlaybackRequest(action);
+            let frame = encode_frame(&message).unwrap();
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+            assert!(Dialect::Legacy.encode(&message).is_err());
         }
     }
 
@@ -764,6 +784,13 @@ mod tests {
             },
         ] {
             assert!(encode_frame(&Message::Range(range)).is_err());
+        }
+        for action in [
+            PlaybackAction::Seek(-1),
+            PlaybackAction::Skip(MAX_SKIP_US + 1),
+            PlaybackAction::Skip(-MAX_SKIP_US - 1),
+        ] {
+            assert!(encode_frame(&Message::PlaybackRequest(action)).is_err());
         }
         assert!(encode_frame(&Message::Chat("a".repeat(MAX_CHAT_BYTES + 1))).is_err());
         assert!(

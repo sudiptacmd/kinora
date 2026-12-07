@@ -191,6 +191,7 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
                         var axis = 0 // 0 undecided, 1 horizontal, 2 vertical
                         var total = androidx.compose.ui.geometry.Offset.Zero
                         val startPos = player.positionUs()
+                        var pendingSeek: Long? = null
                         val left = down.position.x < size.width / 2
                         val startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
                         val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -206,7 +207,8 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
                                     val dur = state.durationUs
                                     if (dur > 0) {
                                         val target = (startPos + (total.x / size.width * 120_000_000L).toLong()).coerceIn(0, dur)
-                                        player.seekTo(target)
+                                        // A guest's seek is a request to the host: send it once on release, not per move.
+                                        if (player.guestLocked) pendingSeek = target else player.seekTo(target)
                                         flash(formatTime(target) + " / " + formatTime(dur))
                                     }
                                 }
@@ -225,6 +227,7 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
                                 }
                             }
                         }
+                        pendingSeek?.let { player.seekTo(it) }
                     }
                 },
         )

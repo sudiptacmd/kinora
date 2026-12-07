@@ -345,7 +345,7 @@ impl App {
             t,
             play,
             tip,
-            (!locked).then_some(Message::TogglePause),
+            (!locked || self.guest_may_control()).then_some(Message::TogglePause),
             false,
             tooltip::Position::Top,
         ));

@@ -1,5 +1,6 @@
 //! Version 2 room, roster and participant messages.
 
+use kinora_core::Micros;
 use kinora_core::rt::consts::{MAX_NAME_CHARS, MAX_PARTICIPANTS};
 use kinora_core::rt::{
     CamBudget, CamLimit, LinkStats, MediaState, ParticipantId, PeerPolicy, RoomPolicy, Tier,
@@ -119,6 +120,38 @@ pub struct CameraLimits {
 }
 
 pub(crate) const CAMERA_BUDGET_FEATURE: u64 = 1 << 1;
+/// The guest can send [`PlaybackAction`] requests. The host's side of the negotiation is
+/// `RoomState::anyone_controls`, which no older host ever sets.
+pub(crate) const PLAYBACK_CONTROL_FEATURE: u64 = 1 << 2;
+
+/// Longest relative skip a guest may request (one hour either way).
+pub const MAX_SKIP_US: Micros = 3_600_000_000;
+
+/// A playback change a guest asks the host to make while the room allows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaybackAction {
+    /// Resume playback.
+    Play,
+    /// Pause playback.
+    Pause,
+    /// Jump to an absolute media position (the seek bar).
+    Seek(Micros),
+    /// Move the host's own position by this many microseconds (skip buttons and keys). It is
+    /// relative to the host so quick presses and several guests add up.
+    Skip(Micros),
+}
+
+impl PlaybackAction {
+    pub(crate) fn validate(&self) -> Result<(), ProtocolError> {
+        match *self {
+            Self::Play | Self::Pause => Ok(()),
+            Self::Seek(pos) if pos >= 0 => Ok(()),
+            Self::Skip(delta) if (-MAX_SKIP_US..=MAX_SKIP_US).contains(&delta) => Ok(()),
+            Self::Seek(_) => Err(ProtocolError::Invalid("seek position")),
+            Self::Skip(_) => Err(ProtocolError::Invalid("skip distance")),
+        }
+    }
+}
 
 /// Host room policy and its monotonic revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

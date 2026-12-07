@@ -16,7 +16,7 @@ use kinora_media::ReadSeek;
 use kinora_together::CodeStatus;
 use kinora_together::{
     ConnectionQuality, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback,
-    NetworkMode, PeerId, Pending, ReadCanceller, Route, TogetherService,
+    NetworkMode, PeerId, Pending, PlaybackAction, ReadCanceller, Route, TogetherService,
 };
 
 use super::{App, Message, View};
@@ -346,6 +346,20 @@ impl App {
             return false;
         }
         use crate::keymap::Action as A;
+        if self.guest_may_control() {
+            if let Some(action) = self.guest_request_for(msg) {
+                self.send_playback_request(action);
+                return true;
+            }
+            // The scrub preview is local; only releasing the bar asks the host to move.
+            if matches!(msg, Message::SeekStart(_) | Message::SeekDrag(_)) {
+                return false;
+            }
+        } else if let Message::SeekEnd(_, hover) = msg {
+            // A scrub that began while control was on must not stay stuck when it is revoked.
+            self.hover_seek = *hover;
+            self.scrubbing = false;
+        }
         let blocked = match msg {
             Message::TogglePause
             | Message::SeekStart(_)
@@ -384,6 +398,98 @@ impl App {
             self.together_toast("The host controls playback.");
         }
         blocked
+    }
+
+    /// The host lets this guest play, pause and seek right now. Read from the live room, so a
+    /// host turning it off takes effect on the next click.
+    pub(crate) fn guest_may_control(&self) -> bool {
+        self.tg.room.view_only() && self.tg.guest.as_ref().is_some_and(GuestHandle::can_control)
+    }
+
+    /// What a transport message means as a request to the host, if it is one.
+    fn guest_request_for(&mut self, msg: &Message) -> Option<PlaybackAction> {
+        use crate::keymap::Action as A;
+        let skip = |seconds: i64| Some(PlaybackAction::Skip(seconds * 1_000_000));
+        match msg {
+            Message::TogglePause => Some(self.guest_toggle()),
+            Message::SeekEnd(f, hover) => {
+                self.hover_seek = *hover;
+                self.scrubbing = false;
+                let to = (f.clamp(0.0, 1.0) as f64 * self.duration() as f64) as i64;
+                Some(PlaybackAction::Seek(to))
+            }
+            Message::SeekChapter(to) => Some(PlaybackAction::Seek(*to)),
+            Message::SeekBy(seconds) => skip(*seconds),
+            Message::Key(key, mods) if !self.kb_recording() => {
+                match self.keymap.lookup(self.key_scope(), key, *mods)? {
+                    A::PlayPause => Some(self.guest_toggle()),
+                    A::SeekBack => skip(-5),
+                    A::SeekForward => skip(5),
+                    A::SeekBackLarge => skip(-60),
+                    A::SeekForwardLarge => skip(60),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Explicit play or pause from what the host last said, so two guests clicking together
+    /// do not cancel each other out.
+    fn guest_toggle(&self) -> PlaybackAction {
+        let playing = self
+            .tg
+            .guest
+            .as_ref()
+            .and_then(GuestHandle::latest_sync)
+            .map_or_else(
+                || self.playing(),
+                |sync| {
+                    matches!(
+                        sync.state,
+                        PlaybackState::Playing | PlaybackState::Buffering
+                    )
+                },
+            );
+        if playing {
+            PlaybackAction::Pause
+        } else {
+            PlaybackAction::Play
+        }
+    }
+
+    fn send_playback_request(&mut self, action: PlaybackAction) {
+        let Some(guest) = &self.tg.guest else { return };
+        if let Err(error) = guest.request_playback(action) {
+            tracing::debug!(%error, "playback request not sent");
+            self.together_toast("The host controls playback.");
+        }
+    }
+
+    /// Host: do what an allowed guest asked on the host's own player. The normal sync broadcast
+    /// then moves every guest. Returns the toast text.
+    fn apply_playback_request(&mut self, who: &str, action: PlaybackAction) -> String {
+        match action {
+            PlaybackAction::Play => {
+                self.cmd(Command::Play);
+                format!("{who} resumed")
+            }
+            PlaybackAction::Pause => {
+                self.cmd(Command::Pause);
+                format!("{who} paused")
+            }
+            PlaybackAction::Seek(to) => {
+                let to = to.clamp(0, self.duration().max(0));
+                self.cmd(Command::Seek { to, exact: true });
+                format!("{who} jumped to {}", super::fmt_time(to))
+            }
+            PlaybackAction::Skip(delta) => {
+                self.cmd(Command::SeekRelative(delta));
+                let seconds = delta.abs() / 1_000_000;
+                let way = if delta < 0 { "back" } else { "forward" };
+                format!("{who} skipped {way} {seconds} s")
+            }
+        }
     }
 
     /// Opening something else would break the room. True when the request was refused.
@@ -618,6 +724,7 @@ impl App {
     fn drain_host(&mut self) {
         let mut toasts = Vec::new();
         let mut rejoin = false;
+        let mut requests = Vec::new();
         {
             let State {
                 host, room, peers, ..
@@ -663,7 +770,24 @@ impl App {
                     }
                     HostUiEvent::Reaction { peer: _, emoji } => room.add_reaction(emoji, now),
                     HostUiEvent::Code(status) => room.code = code_view(status),
+                    HostUiEvent::PlaybackRequest {
+                        peer,
+                        participant,
+                        action,
+                    } => {
+                        let who = self.rt.part(participant.0).map_or_else(
+                            || room.label_of(&peer.to_string(), &peer.short()),
+                            |p| p.name.clone(),
+                        );
+                        requests.push((who, action));
+                    }
                 }
+            }
+        }
+        for (who, action) in requests {
+            if self.view == View::Player && self.info.is_some() {
+                let toast = self.apply_playback_request(&who, action);
+                toasts.push(toast);
             }
         }
         if rejoin {
