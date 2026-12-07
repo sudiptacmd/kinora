@@ -18,7 +18,7 @@ unsafe extern "C" {
     fn av_jni_set_java_vm(vm: *mut std::ffi::c_void, log_ctx: *mut std::ffi::c_void) -> i32;
 }
 
-fn guard<T: Default>(what: &str, f: impl FnOnce() -> T) -> T {
+pub(crate) fn guard<T: Default>(what: &str, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         tracing::error!("panic in {what}");
         T::default()
@@ -26,7 +26,7 @@ fn guard<T: Default>(what: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Borrow the player behind `handle` without taking ownership.
-fn with_player<T: Default>(handle: jlong, what: &str, f: impl FnOnce(&Player) -> T) -> T {
+pub(crate) fn with_player<T: Default>(handle: jlong, what: &str, f: impl FnOnce(&Player) -> T) -> T {
     if handle == 0 {
         return T::default();
     }

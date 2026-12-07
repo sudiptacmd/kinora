@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 use crate::player::{Player, lock};
 
+mod cam;
+
 /// Host heartbeat: the state is re-published at least this often while playing.
 const HEARTBEAT: Duration = Duration::from_secs(1);
 /// Ignore host updates this long after a hard seek so a slow seek is not repeated.
@@ -94,6 +96,7 @@ pub struct Together {
     deafened: bool,
     speaking: Vec<ParticipantId>,
     voice_error: Option<String>,
+    cam: crate::camera::CamSlot,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -356,7 +359,11 @@ impl Player {
                 } else {
                     MicState::Off
                 },
-                cam: CamState::Off,
+                cam: if tg.cam.on {
+                    CamState::On
+                } else {
+                    CamState::Off
+                },
                 speaking: false,
             });
         }
