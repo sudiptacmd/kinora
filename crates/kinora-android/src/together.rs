@@ -5,10 +5,16 @@
 //! and returns one JSON document describing the room for the UI to draw.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kinora_core::rt::{
+    CamState, DeviceKind, MediaState, MediaTransport, MicState, ParticipantId, VoiceEngine, VoiceEvent,
+};
 use kinora_core::{Command, Micros, PlaybackState};
 use kinora_player::engine::Engine;
+use kinora_player::voicehub::{self, AppOutput};
+use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
 use kinora_together::{
     GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback, Pending, PeerId,
     SyncAction, TogetherService,
@@ -33,7 +39,12 @@ pub mod op {
     pub const CHAT: i32 = 2;
     pub const REACTION: i32 = 3;
     pub const END: i32 = 4;
+    pub const MIC: i32 = 5;
+    pub const DEAFEN: i32 = 6;
 }
+
+/// How long a room waits for the player's audio device before voice opens one of its own.
+const DEVICE_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Together {
@@ -57,6 +68,15 @@ pub struct Together {
     in_sync: bool,
     room_name: String,
     sync_only: bool,
+    voice: Option<Arc<RtVoiceEngine>>,
+    voice_gen: u64,
+    voice_started: Option<Instant>,
+    voice_log: Option<Instant>,
+    me: Option<ParticipantId>,
+    mic: bool,
+    deafened: bool,
+    speaking: Vec<ParticipantId>,
+    voice_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -168,6 +188,35 @@ impl Player {
                     Err(error) => tg.toast = Some(format!("Not sent. {error}")),
                 }
             }
+            op::MIC => {
+                tg.mic = text == "1";
+                tg.voice_error = None;
+                if tg.mic {
+                    Self::ensure_voice(&mut tg);
+                    if let Some(voice) = tg.voice.clone() {
+                        match voice.start_capture() {
+                            Ok(()) => voice.set_mic_state(MicState::Live),
+                            Err(error) => {
+                                tg.mic = false;
+                                tg.voice_error = Some(format!("Could not start the microphone. {error}"));
+                            }
+                        }
+                    } else {
+                        tg.mic = false;
+                        tg.voice_error = Some("Voice is not ready yet.".into());
+                    }
+                } else if let Some(voice) = &tg.voice {
+                    voice.set_mic_state(MicState::Off);
+                    voice.stop_capture();
+                }
+                Self::advertise(&tg);
+            }
+            op::DEAFEN => {
+                tg.deafened = text == "1";
+                if let Some(voice) = &tg.voice {
+                    voice.set_deafened(tg.deafened);
+                }
+            }
             op::END => {
                 let guest = tg.guest.take();
                 let host = tg.host.take();
@@ -213,6 +262,7 @@ impl Player {
             self.close();
             return Some(json!({"phase": "idle", "ended": "The host ended the room."}).to_string());
         }
+        Self::tick_voice(&mut tg);
         self.publish_host(&mut tg, state, position);
         self.evaluate_guest(&mut tg, state, position);
         let phase = tg.phase();
@@ -250,9 +300,98 @@ impl Player {
             "opened": tg.opened.take(),
             "ended": tg.ended.take(),
             "inSync": tg.in_sync,
+            "mic": tg.mic,
+            "deafened": tg.deafened,
+            "voice": tg.voice.is_some(),
+            "speaking": tg.speaking.iter().map(|p| p.0).collect::<Vec<_>>(),
+            "voiceError": tg.voice_error.take(),
             "quality": rtt,
         });
         Some(out.to_string())
+    }
+
+    fn room(tg: &Together) -> Option<kinora_together::rt::Room> {
+        tg.host
+            .as_ref()
+            .map(HostHandle::room)
+            .or_else(|| tg.guest.as_ref().map(GuestHandle::room))
+    }
+
+    fn advertise(tg: &Together) {
+        if let Some(room) = Self::room(tg) {
+            let _ = room.set_my_media(MediaState {
+                mic: if tg.mic { MicState::Live } else { MicState::Off },
+                cam: CamState::Off,
+                speaking: false,
+            });
+        }
+    }
+
+    /// Create the voice engine on the room once the player's audio device is open (or after a short wait).
+    fn ensure_voice(tg: &mut Together) {
+        let Some(me) = tg.me else { return };
+        if tg.voice.is_some() {
+            return;
+        }
+        let Some(room) = Self::room(tg) else { return };
+        let ready = voicehub::has_output() || tg.voice_started.is_some_and(|t| t.elapsed() >= DEVICE_WAIT);
+        if !ready {
+            return;
+        }
+        let transport: Arc<dyn MediaTransport> = Arc::new(room);
+        let config = VoiceConfig {
+            local: me,
+            ..VoiceConfig::default()
+        };
+        match RtVoiceEngine::new(transport, Arc::new(CpalMicBackend), Arc::new(AppOutput), config) {
+            Ok(voice) => {
+                let voice = Arc::new(voice);
+                voice.set_deafened(tg.deafened);
+                tg.voice_gen = voicehub::generation();
+                tg.voice = Some(voice);
+                tracing::info!("watch together: voice engine installed");
+            }
+            Err(error) => tg.voice_error = Some(format!("Voice is unavailable. {error}")),
+        }
+    }
+
+    fn tick_voice(tg: &mut Together) {
+        if tg.host.is_none() && tg.guest.is_none() {
+            return;
+        }
+        Self::ensure_voice(tg);
+        if let Some(voice) = tg.voice.clone() {
+            // The player opened a new output (new file, device change): move voice onto it.
+            if voicehub::generation() != tg.voice_gen && voicehub::has_output() {
+                tg.voice_gen = voicehub::generation();
+                let _ = voice.select_device(DeviceKind::Output, None);
+            }
+            if tg.voice_log.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
+                tg.voice_log = Some(Instant::now());
+                let stats = voice.stats();
+                tracing::info!(
+                    received = stats.packets_received,
+                    sent = stats.packets_sent,
+                    concealed = stats.plc_frames,
+                    underruns = stats.aux_underruns,
+                    "watch together: voice stats"
+                );
+            }
+            let events = voice.events();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    VoiceEvent::Speaking { participant, speaking } => {
+                        tg.speaking.retain(|p| *p != participant);
+                        if speaking {
+                            tg.speaking.push(participant);
+                        }
+                    }
+                    VoiceEvent::DeviceLost { .. } => {}
+                    VoiceEvent::Error(error) => tg.voice_error = Some(error),
+                    VoiceEvent::InputLevel(_) => {}
+                }
+            }
+        }
     }
 
     fn together_local(&self) -> (PlaybackState, Micros) {
@@ -270,6 +409,8 @@ impl Player {
         match result {
             Ok(host) => {
                 tg.room_name = host.file_meta().name.clone();
+                tg.me = Some(ParticipantId::HOST);
+                tg.voice_started = Some(Instant::now());
                 tg.host = Some(host);
                 tg.sent = None;
                 tracing::info!("watch together: hosting");
@@ -298,6 +439,8 @@ impl Player {
         tg.rate = 1.0;
         tg.cooldown = None;
         tg.in_sync = false;
+        tg.me = guest.room().participant_id();
+        tg.voice_started = Some(Instant::now());
         match guest.mode() {
             JoinMode::SyncOnly => {
                 tg.sync_only = true;

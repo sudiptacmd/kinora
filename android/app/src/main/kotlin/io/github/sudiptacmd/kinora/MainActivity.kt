@@ -8,6 +8,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,6 +56,14 @@ class MainActivity : ComponentActivity() {
             return
         }
         model.open(uri)
+        // Debug builds only: `--ez host true` starts a room once the video is loaded and approves every guest.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && intent.getBooleanExtra("host", false)) {
+            model.together.debugAutoApprove = true
+            lifecycleScope.launch {
+                while (model.player.state.value.durationUs <= 0) delay(200)
+                model.together.host()
+            }
+        }
         // Debug builds only (test automation): `--es subs <file>` loads a subtitle file once the media is open.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             intent.getStringExtra("subs")?.let { model.player.loadSubtitleFile(Uri.parse(it)) }

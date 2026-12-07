@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -84,7 +85,7 @@ fun TogetherSheet(together: TogetherController, canHost: Boolean, onDismiss: () 
         onDispose { together.setChatOpen(false) }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 16.dp)) {
+        Column(Modifier.navigationBarsPadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 16.dp)) {
             Text("Watch together", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
             when (room.phase) {
                 Phase.Idle -> IdlePanel(together, canHost)
@@ -205,6 +206,33 @@ private fun RoomPanel(together: TogetherController, room: RoomState, context: Co
                 color = if (room.inSync) KinoraColors.Accent else KinoraColors.TextMuted,
             )
         }
+
+        // Voice
+        val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        ) { granted -> if (granted) together.setMic(true) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = {
+                    if (room.mic) together.setMic(false)
+                    else if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) together.setMic(true)
+                    else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                },
+                Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (room.mic) KinoraColors.Accent else MaterialTheme.colorScheme.outline),
+            ) {
+                KIcon(if (room.mic) R.drawable.ic_mic else R.drawable.ic_mic_off, null, tint = if (room.mic) KinoraColors.Accent else MaterialTheme.colorScheme.onBackground)
+                Spacer(Modifier.size(8.dp))
+                Text(if (room.mic) "Mic on" else "Mic off", color = if (room.mic) KinoraColors.Accent else MaterialTheme.colorScheme.onBackground)
+            }
+            OutlinedButton(
+                onClick = { together.setDeafened(!room.deafened) },
+                Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text(if (room.deafened) "Unmute others" else "Mute others", color = MaterialTheme.colorScheme.onBackground) }
+        }
+        if (room.speaking > 0) Text("Someone is speaking", style = MaterialTheme.typography.bodySmall, color = KinoraColors.Accent)
 
         // Reactions
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

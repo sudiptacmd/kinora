@@ -78,6 +78,10 @@ class PlayerController(private val appContext: Context) {
     /** Readable path of the local file now open (for hosting a room or a sync-only join), or null. */
     fun localPath(): String? = fd?.let { "/proc/self/fd/${it.fd}" }
 
+    /** The open local file's display name (with extension), if known. */
+    fun localName(): String? = if (fd != null) fallbackTitle else null
+
+    internal val cacheDir: java.io.File get() = appContext.cacheDir
     internal val nativeHandle get() = handle
 
     /** A Watch Together stream was opened natively: reset the UI state and start following the engine. */

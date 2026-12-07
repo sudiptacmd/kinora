@@ -3536,6 +3536,7 @@ dependencies = [
  "kinora-player",
  "kinora-subtitle",
  "kinora-together",
+ "kinora-voice",
  "ndk",
  "ndk-context",
  "serde_json",

@@ -31,6 +31,10 @@ data class RoomState(
     val unread: Int = 0,
     val reactions: List<Floating> = emptyList(),
     val inSync: Boolean = false,
+    val mic: Boolean = false,
+    val deafened: Boolean = false,
+    val voice: Boolean = false,
+    val speaking: Int = 0,
     val rttMs: Long? = null,
     val message: String? = null,
     val messageSerial: Int = 0,
@@ -45,18 +49,36 @@ class TogetherController(private val player: PlayerController) {
     private var job: Job? = null
     private var reactionId = 0L
     private var chatOpen = false
+    /** Debug builds only (test automation). */
+    @Volatile var debugAutoApprove = false
 
     private val _state = MutableStateFlow(RoomState())
     val state: StateFlow<RoomState> = _state.asStateFlow()
 
     /** Host the file that is playing now. Returns false when it is not a local file. */
     fun host(): Boolean {
-        val path = player.localPath() ?: return false
+        val fdPath = player.localPath() ?: return false
+        val path = namedLink(fdPath, player.localName())
         val duration = player.state.value.durationUs.coerceAtLeast(0)
         NativePlayer.nativeTogetherHost(player.nativeHandle, path, duration)
         _state.value = RoomState(phase = Phase.Starting)
         startPolling()
         return true
+    }
+
+    /**
+     * Guests see the file name, which Rust takes from the path. The open descriptor's path is `/proc/self/fd/N`,
+     * so share it through a symlink that carries the real name (the descriptor stays open while hosting).
+     */
+    private fun namedLink(fdPath: String, name: String?): String {
+        val clean = name?.replace(Regex("[\\u0000-\\u001f/\\\\]"), "_")?.trim()?.take(120)
+        if (clean.isNullOrEmpty() || clean.startsWith(".")) return fdPath
+        return runCatching {
+            val dir = java.io.File(player.cacheDir, "share").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+            val link = java.io.File(dir, clean)
+            android.system.Os.symlink(fdPath, link.path)
+            link.path
+        }.getOrDefault(fdPath)
     }
 
     /** Join with an invite. If a local file is open it is offered for a sync-only join. */
@@ -78,6 +100,11 @@ class TogetherController(private val player: PlayerController) {
         NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_REACTION, emoji)
         addReaction(emoji)
     }
+
+    /** The caller must hold the RECORD_AUDIO permission. */
+    fun setMic(on: Boolean) = NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_MIC, if (on) "1" else "0")
+
+    fun setDeafened(on: Boolean) = NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_DEAFEN, if (on) "1" else "0")
 
     fun setChatOpen(open: Boolean) {
         chatOpen = open
@@ -128,7 +155,7 @@ class TogetherController(private val player: PlayerController) {
         val prompts = json.optJSONArray("prompts")?.let { a ->
             (0 until a.length()).map { i -> a.getJSONObject(i).let { JoinPrompt(it.getString("id"), it.getString("label"), it.optBoolean("syncOnly")) } }
         }.orEmpty()
-        val message = str(json, "ended") ?: str(json, "toast")
+        val message = str(json, "ended") ?: str(json, "voiceError") ?: str(json, "toast")
         val quality = json.optJSONObject("quality")
         _state.update {
             val base = it.copy(
@@ -141,6 +168,10 @@ class TogetherController(private val player: PlayerController) {
                 chat = (it.chat + newChat).takeLast(200),
                 unread = if (chatOpen) 0 else it.unread + newChat.count { c -> !c.you },
                 inSync = json.optBoolean("inSync"),
+                mic = json.optBoolean("mic"),
+                deafened = json.optBoolean("deafened"),
+                voice = json.optBoolean("voice"),
+                speaking = json.optJSONArray("speaking")?.length() ?: 0,
                 rttMs = quality?.optLong("rttMs"),
                 message = message ?: it.message,
                 messageSerial = if (message != null) it.messageSerial + 1 else it.messageSerial,
@@ -148,6 +179,10 @@ class TogetherController(private val player: PlayerController) {
             if (phase == Phase.Idle) base.copy(chat = emptyList(), prompts = emptyList(), ticket = null, guests = 0) else base
         }
         player.guestLocked = phase == Phase.Guest
+        if (debugAutoApprove) {
+            prompts.forEach { approve(it.id) }
+            str(json, "ticket")?.let { android.util.Log.i("KinoraDebug", "ticket=$it") }
+        }
         emojis.forEach(::addReaction)
         if (phase == Phase.Idle && !json.isNull("ended")) {
             // The room is gone (host left, join failed): the player closes if it was a stream.
