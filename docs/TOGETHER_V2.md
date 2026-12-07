@@ -360,6 +360,7 @@ downloading them; the conclusion above is from BtbN's own build scripts).
 | Allow cameras / microphones | room (guests) and per participant | `RoomState`, `PeerPolicy` |
 | Webcam quality cap | room tier (Low/Std/High, Auto by size) and per participant | `cam_cap`; senders clamp resolution+bitrate and restart encoder; host drops > 1.5x cap |
 | Movie stream | room | `Original` or `Capped{max_height 480/720/1080, max_kbps}` |
+| Guests control playback | room | `RoomState.anyone_controls` (off by default). A guest sends `PlaybackRequest(Play, Pause, Seek(abs_us) or Skip(delta_us))` only while the room state it holds says `true`. No host that predates the feature ever sets it, so an old host never receives the message; the guest also advertises feature bit `1<<2`, which the host requires. The host drops, without closing the connection, any request when the policy is off, from a removed or unknown peer, or beyond a burst of 5 and 5/s per guest; seeks are clamped to the movie. Accepted requests reach the host app as `HostUiEvent::PlaybackRequest`; the host player acts and the normal `Sync` moves everyone. Speed stays host-only. |
 | Kick | participant | cheap, included |
 | Mute a participant's mic / hide their camera for everyone | participant | `PeerPolicy` (same message) |
 

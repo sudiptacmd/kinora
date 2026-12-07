@@ -41,6 +41,7 @@ pub(crate) async fn bind_endpoint(
     network: NetworkMode,
     host: bool,
     identity: Option<SecretKey>,
+    tuning: crate::tuning::NetTuning,
 ) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::N0);
     if let Some(identity) = identity {
@@ -51,6 +52,8 @@ pub(crate) async fn bind_endpoint(
             .relay_mode(RelayMode::Disabled)
             .clear_address_lookup()
             .portmapper_config(PortmapperConfig::Disabled);
+    } else if let Some(mode) = crate::relay::select(tuning.relay).await {
+        builder = builder.relay_mode(mode);
     }
     if network == NetworkMode::Loopback {
         builder = builder
@@ -59,11 +62,15 @@ pub(crate) async fn bind_endpoint(
             .map_err(Error::transport)?;
     }
 
+    // Window sizes come from the tuning (clamped to at least one video payload per stream).
+    let tuning = tuning.clamped();
+    let datagram_buffer = tuning.datagram_buffer_kib as usize * 1024;
+    let stream_window = tuning.stream_window_kib * 1024;
     let mut transport = QuicTransportConfig::builder()
         .max_concurrent_uni_streams(8u8.into())
-        .datagram_send_buffer_size(16 * 1024)
-        .datagram_receive_buffer_size(Some(16 * 1024))
-        .stream_receive_window(((kinora_core::rt::consts::MAX_VIDEO_PAYLOAD + 64) as u32).into())
+        .datagram_send_buffer_size(datagram_buffer)
+        .datagram_receive_buffer_size(Some(datagram_buffer))
+        .stream_receive_window(stream_window.into())
         .max_concurrent_bidi_streams(
             if host {
                 MAX_ACTIVE_RANGES + MOVIE_STREAM_SLOTS + 1
@@ -77,13 +84,20 @@ pub(crate) async fn bind_endpoint(
             protocol::ALPN.to_vec(),
             protocol::LEGACY_ALPN.to_vec(),
         ]);
-        transport = transport.send_window(512 * 1024);
+        transport = transport.send_window(u64::from(tuning.send_window_kib) * 1024);
     }
-    builder
+    if tuning.receive_window_kib != 0 {
+        transport = transport.receive_window((tuning.receive_window_kib * 1024).into());
+    }
+    let endpoint = builder
         .transport_config(transport.build())
         .bind()
         .await
-        .map_err(Error::transport)
+        .map_err(Error::transport)?;
+    if network == NetworkMode::RelayAndDirect {
+        crate::relay::log_when_online(endpoint.clone());
+    }
+    Ok(endpoint)
 }
 
 const B32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";

@@ -47,6 +47,8 @@ object NativePlayer {
     const val OP_END = 4
     const val OP_MIC = 5
     const val OP_DEAFEN = 6
+    const val OP_ANYONE_CONTROLS = 7
+    const val OP_REQUEST = 8
     @JvmStatic external fun nativeTogetherHost(handle: Long, path: String, durationUs: Long)
     @JvmStatic external fun nativeTogetherJoin(handle: Long, ticket: String, localPath: String?)
     @JvmStatic external fun nativeTogetherAct(handle: Long, op: Int, text: String?)

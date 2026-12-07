@@ -6,6 +6,9 @@ use kinora_core::rt::consts::VIDEO_DELTA_DEADLINE_MS;
 use kinora_core::rt::movie::MOVIE_GOP_US;
 use kinora_core::rt::{CamLimit, CamTier, LinkStats, PriorityClass};
 
+use crate::path::PathKind;
+use crate::tuning::{NetTuning, SendCap};
+
 pub(crate) const RANGE_CHUNK_BYTES: usize = 4 * 1024;
 pub(crate) const URGENT_BUFFER_SECS: u64 = 6;
 
@@ -30,19 +33,76 @@ pub(crate) fn range_bps(movie_bps: u64) -> u64 {
 /// Tiers up to this bitrate are the ones slow links play (360p and 480p).
 pub(crate) const SLOW_LINK_TIER_BPS: u64 = 1_200_000;
 
-/// Rate at which the first fragment of a tier is sent: the guest is waiting on it.
-pub(crate) const OPENING_FRAGMENT_BPS: u64 = 40_000_000;
-
 /// How many upcoming fragments can be buffered per viewer. Small tiers cost little to cache,
 /// and viewers who use them benefit most from the extra time to ride out a dip.
-pub(crate) fn prefetch_fragments(tier_bps: u64) -> usize {
-    if tier_bps <= SLOW_LINK_TIER_BPS { 9 } else { 6 }
+pub(crate) fn prefetch_fragments(tuning: &NetTuning, tier_bps: u64) -> usize {
+    let count = if tier_bps <= SLOW_LINK_TIER_BPS {
+        tuning.prefetch_fragments_slow
+    } else {
+        tuning.prefetch_fragments
+    };
+    count as usize
 }
 
 /// How far ahead of the host's playhead a tier stream is sent, in movie microseconds. Tiers
 /// that small links play get a deeper buffer: it is cheap in bytes and is what rides out a dip.
-pub(crate) fn prefetch_us(tier_bps: u64) -> kinora_core::Micros {
-    prefetch_fragments(tier_bps) as kinora_core::Micros * MOVIE_GOP_US
+pub(crate) fn prefetch_us(tuning: &NetTuning, tier_bps: u64) -> kinora_core::Micros {
+    prefetch_fragments(tuning, tier_bps) as kinora_core::Micros * MOVIE_GOP_US
+}
+
+/// Rate at which the first fragment of a tier is sent: the guest is waiting on it.
+pub(crate) fn opening_fragment_bps(tuning: &NetTuning) -> u64 {
+    (tuning.opening_burst_mbps * 1_000_000.0) as u64
+}
+
+/// What the host knows about one viewer's route when it paces a movie stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ViewerRoute {
+    pub path: PathKind,
+    /// The viewer's reported downlink goodput; 0 until its first report.
+    pub goodput_bps: u64,
+    /// Voice streams the viewer receives (reserved first).
+    pub voice_streams: usize,
+}
+
+/// Upper bound on the rate at which movie bytes may be sent to one viewer, or `None` for no
+/// extra cap.
+///
+/// * `Off`: never.
+/// * `Auto`: only on a relayed path, where the relay's single TCP stream queues datagrams behind
+///   a burst. The budget is the viewer's reported goodput plus probe headroom, less the voice reserve (the same
+///   order as the camera budget: voice, then movie, then cameras). Before the first report the
+///   goodput is unknown: send at the steady range rate, without the opening burst. The budget
+///   never goes below the tier's own wire need, so a link that cannot carry the tier is left to
+///   the viewer's quality ladder rather than starved here. Direct and unknown paths are not
+///   capped.
+/// * `Fixed`: that rate for every viewer, but not below `floor_bps` (the wire need of the
+///   lowest tier on offer), so the bottom of the ladder always keeps playing. A cap under the
+///   current tier's need makes the viewer measure a slow link and step down the ladder.
+pub(crate) fn send_ceiling(
+    cap: SendCap,
+    route: &ViewerRoute,
+    tier_bps: u64,
+    floor_bps: u64,
+) -> Option<u64> {
+    match cap {
+        SendCap::Off => None,
+        SendCap::Fixed(mbps) => Some(((mbps * 1_000_000.0) as u64).max(floor_bps)),
+        SendCap::Auto if !route.path.is_relayed() => None,
+        SendCap::Auto if route.goodput_bps == 0 => Some(range_bps(tier_bps)),
+        SendCap::Auto => {
+            let capacity = route.goodput_bps.saturating_mul(PROBE_HEADROOM_PERCENT) / 100;
+            let budget = capacity.saturating_sub(voice_budget_bps(route.voice_streams));
+            Some(budget.max(movie_wire_bps(tier_bps)))
+        }
+    }
+}
+
+/// The send rate for one fragment: the tier's pacing rate, raised to the opening burst for the
+/// first fragment, then limited by the viewer's ceiling.
+pub(crate) fn fragment_rate(tier_rate: u64, opening: Option<u64>, ceiling: Option<u64>) -> u64 {
+    let rate = opening.map_or(tier_rate, |burst| tier_rate.max(burst));
+    ceiling.map_or(rate, |ceiling| rate.min(ceiling))
 }
 
 pub(crate) fn range_priority(urgent: bool) -> PriorityClass {
@@ -55,6 +115,10 @@ pub(crate) fn range_priority(urgent: bool) -> PriorityClass {
 
 /// Voice reserved per incoming voice stream on a guest's downlink (Opus plus overhead).
 const VOICE_RESERVE_BPS: u64 = 48_000;
+/// A relayed viewer's movie is paced to its last reported goodput plus this headroom. The report
+/// is measured on the paced stream itself, so without headroom the cap could only ratchet down
+/// and a link that has room could never show it.
+pub(crate) const PROBE_HEADROOM_PERCENT: u64 = 125;
 /// Share of the measured goodput the budget plans with: the rest absorbs overhead and swings.
 const BUDGET_SHARE_PERCENT: u64 = 90;
 
@@ -243,6 +307,92 @@ mod tests {
     use kinora_core::rt::sim::{SimConfig, SimLink};
 
     use super::*;
+
+    fn route(path: PathKind, goodput_bps: u64, voice_streams: usize) -> ViewerRoute {
+        ViewerRoute {
+            path,
+            goodput_bps,
+            voice_streams,
+        }
+    }
+
+    fn relayed() -> PathKind {
+        PathKind::Relayed {
+            region: "aps1".into(),
+        }
+    }
+
+    #[test]
+    fn auto_caps_only_relayed_viewers_to_their_goodput_after_voice() {
+        let tier = 1_900_000;
+        let auto = |path, goodput, voice| {
+            send_ceiling(SendCap::Auto, &route(path, goodput, voice), tier, 600_000)
+        };
+        // Direct and unknown paths: v0.5 behaviour.
+        assert_eq!(auto(PathKind::Direct, 3_000_000, 1), None);
+        assert_eq!(auto(PathKind::Unknown, 3_000_000, 1), None);
+        // Relayed: 6 Mbit/s plus probe headroom, minus two voice reserves.
+        assert_eq!(
+            auto(relayed(), 6_000_000, 2),
+            Some(7_500_000 - 2 * VOICE_RESERVE_BPS)
+        );
+        // Voice is taken off the top: more voice streams, less movie.
+        assert!(auto(relayed(), 6_000_000, 7) < auto(relayed(), 6_000_000, 1));
+        // A link slower than the tier is not starved below its wire need.
+        assert_eq!(auto(relayed(), 1_000_000, 1), Some(movie_wire_bps(tier)));
+        // No report yet: no opening burst, the steady range rate at most.
+        assert_eq!(auto(relayed(), 0, 1), Some(range_bps(tier)));
+    }
+
+    #[test]
+    fn off_never_caps_and_fixed_caps_every_path_but_keeps_the_lowest_tier_playing() {
+        let tier = 1_900_000;
+        for path in [PathKind::Direct, PathKind::Unknown, relayed()] {
+            let r = route(path, 3_000_000, 1);
+            assert_eq!(send_ceiling(SendCap::Off, &r, tier, 600_000), None);
+            assert_eq!(
+                send_ceiling(SendCap::Fixed(4.0), &r, tier, 600_000),
+                Some(4_000_000)
+            );
+        }
+        let r = route(PathKind::Direct, 0, 0);
+        assert_eq!(
+            send_ceiling(SendCap::Fixed(0.3), &r, tier, 636_000),
+            Some(636_000)
+        );
+    }
+
+    #[test]
+    fn ceiling_limits_the_opening_burst_and_steady_rate() {
+        let burst = opening_fragment_bps(&NetTuning::default());
+        assert_eq!(burst, 40_000_000);
+        // v0.5: no ceiling, the opening fragment goes at the burst rate.
+        assert_eq!(fragment_rate(4_000_000, Some(burst), None), 40_000_000);
+        assert_eq!(fragment_rate(4_000_000, None, None), 4_000_000);
+        // A relayed viewer's ceiling holds the burst down too.
+        assert_eq!(
+            fragment_rate(4_000_000, Some(burst), Some(2_500_000)),
+            2_500_000
+        );
+        assert_eq!(fragment_rate(4_000_000, None, Some(2_500_000)), 2_500_000);
+        // A burst setting below the tier rate never slows the tier.
+        assert_eq!(fragment_rate(4_000_000, Some(1_000_000), None), 4_000_000);
+    }
+
+    #[test]
+    fn prefetch_follows_the_tuning_and_defaults_match_v05() {
+        let t = NetTuning::default();
+        assert_eq!(prefetch_fragments(&t, 578_000), 9);
+        assert_eq!(prefetch_fragments(&t, 1_928_000), 6);
+        let t = NetTuning {
+            prefetch_fragments_slow: 4,
+            prefetch_fragments: 3,
+            ..t
+        };
+        assert_eq!(prefetch_fragments(&t, 928_000), 4);
+        assert_eq!(prefetch_fragments(&t, 1_928_000), 3);
+        assert_eq!(prefetch_us(&t, 1_928_000), 3 * MOVIE_GOP_US);
+    }
 
     #[test]
     fn buckets_refill_and_a_new_cap_takes_effect_immediately() {

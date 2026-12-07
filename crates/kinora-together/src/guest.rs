@@ -21,7 +21,8 @@ use tokio::time::MissedTickBehavior;
 use crate::cache::{BLOCK_SIZE, BlockCache, DEFAULT_CACHE_CAP};
 use crate::protocol::{
     self, AuthoredSocial, CAMERA_BUDGET_FEATURE, ClosedReason, Dialect, FileIdentity, FileMeta,
-    JoinMode, JoinRequestV2, Message, Profile, ProtocolError, Range, SocialMessage, Sync, Welcome,
+    JoinMode, JoinRequestV2, Message, PLAYBACK_CONTROL_FEATURE, Profile, ProtocolError, Range,
+    SocialMessage, Sync, Welcome,
 };
 use crate::rt::movie::{GuestMovie, MOVIE_FEATURE};
 use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
@@ -46,6 +47,8 @@ const DEFAULT_CLOCK_REFRESH: Duration = Duration::from_secs(5);
 pub struct GuestOptions {
     /// How to reach the host.
     pub network: NetworkMode,
+    /// Relay, send-cap and buffer tuning.
+    pub tuning: crate::tuning::NetTuning,
     /// Use fingerprint::fingerprint to identify a candidate local file.
     pub local_file: Option<FileIdentity>,
     /// Cache budget in bytes. The minimum is one 256 KiB block.
@@ -63,6 +66,7 @@ impl Default for GuestOptions {
     fn default() -> Self {
         Self {
             network: NetworkMode::default(),
+            tuning: crate::tuning::NetTuning::default(),
             local_file: None,
             cache_capacity: DEFAULT_CACHE_CAP,
             readahead_blocks: DEFAULT_READAHEAD_BLOCKS,
@@ -101,6 +105,8 @@ pub struct GuestSession {
 pub struct ConnectionQuality {
     /// Direct IP path or relayed.
     pub route: Route,
+    /// Direct or relayed, and through which relay (see [`crate::PathKind`]).
+    pub path: kinora_core::rt::LinkPath,
     /// Transport round-trip time of the selected path, when known.
     pub path_rtt: Option<Duration>,
     /// Latest application-level clock estimate (offset and RTT).
@@ -162,7 +168,13 @@ impl GuestSession {
             }
         }
         runtime::run(async move {
-            let endpoint = bind_endpoint(options.network, false, reconnect_key).await?;
+            let endpoint = bind_endpoint(
+                options.network,
+                false,
+                reconnect_key,
+                options.tuning.clamped(),
+            )
+            .await?;
             let connection = within(IO_TIMEOUT, "connect", async {
                 endpoint
                     .connect_with_opts(
@@ -177,6 +189,7 @@ impl GuestSession {
                     .map_err(Error::transport)
             })
             .await?;
+            crate::path::watch(connection.clone(), "host".to_owned());
             Self::join(endpoint, CloseConnection(connection), options, profile).await
         })
         .await
@@ -241,6 +254,7 @@ impl GuestSession {
                     Arc::clone(stats),
                     qos::movie_bps(file_meta.size, file_meta.duration_us),
                     file_meta.size,
+                    options.tuning.clamped(),
                 )
             });
         let task_movie = movie.clone();
@@ -366,6 +380,7 @@ impl GuestSession {
             sent_packets: totals.sent_packets,
             lost_packets: totals.lost_packets,
             route,
+            path: crate::path::path_kind(&self.connection).link_path(),
             path_rtt,
             clock: self.clock_estimate(),
             buffered_ahead_bytes,
@@ -505,7 +520,7 @@ async fn join_host(
             local_file,
             profile,
             client_version: env!("CARGO_PKG_VERSION").into(),
-            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE,
+            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE | PLAYBACK_CONTROL_FEATURE,
         }),
     };
     write_control(dialect, &mut send, &request).await?;

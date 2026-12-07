@@ -76,6 +76,8 @@ pub struct Floating {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quality {
     pub direct: Option<bool>,
+    /// Direct, or through which relay.
+    pub path: kinora_core::rt::LinkPath,
     pub rtt_ms: Option<u32>,
     pub buffered_bytes: u64,
     /// Current upload and download speed and recent packet loss of the connection.
@@ -88,11 +90,27 @@ pub enum ChatError {
     TooLong,
 }
 
+/// The host's short room code, shown next to the full ticket.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum CodeView {
+    /// No code service: only the full ticket exists.
+    #[default]
+    Off,
+    /// Being published.
+    Pending,
+    /// Ready to share, in the display form `ABCD-1234`.
+    Ready(String),
+    /// The service could not be reached.
+    Failed,
+}
+
 #[derive(Debug, Default)]
 pub struct Room {
     pub phase: Phase,
     /// Host only: the share code. Never logged in release builds.
     pub ticket: Option<String>,
+    /// Host only: the 8-digit room code, when a code service is configured.
+    pub code: CodeView,
     pub file_name: String,
     /// Remote participants (guests, for the host; the host, for a guest).
     pub people: Vec<Person>,
@@ -410,6 +428,7 @@ mod tests {
         room.started("kinora1-abc".into(), "movie.mkv".into());
         assert!(room.hosting() && !room.view_only());
         assert_eq!(room.ticket.as_deref(), Some("kinora1-abc"));
+        assert_eq!(room.code, CodeView::Off);
 
         room.request("peer-a".into(), "aaaaa11111".into(), false);
         room.request("peer-a".into(), "aaaaa11111".into(), true);

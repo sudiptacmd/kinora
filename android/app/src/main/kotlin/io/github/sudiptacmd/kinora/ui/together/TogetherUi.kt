@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,7 +138,7 @@ fun JoinField(ticket: String, onChange: (String) -> Unit, onJoin: () -> Unit, on
             onValueChange = onChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("Invite") },
+            label = { Text("Room code or ticket") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { if (ticket.isNotBlank()) onJoin() }),
             shape = RoundedCornerShape(12.dp),
@@ -157,31 +158,58 @@ private fun RoomPanel(together: TogetherController, room: RoomState, context: Co
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (room.phase == Phase.Hosting) {
             room.ticket?.let { ticket ->
-                Text("Invite", style = MaterialTheme.typography.labelLarge, color = KinoraColors.TextMuted)
-                Text(
-                    ticket,
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                fun copy(label: String, text: String) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+                }
+                fun share(text: String) {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                    context.startActivity(Intent.createChooser(send, "Share invite").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                val code = room.code
+                if (code != null) {
+                    Text("Room code", style = MaterialTheme.typography.labelLarge, color = KinoraColors.TextMuted)
+                    Text(
+                        code,
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                } else {
+                    Text(
+                        when (room.codeState) {
+                            "pending" -> "Getting a room code..."
+                            "failed" -> "Room code unavailable. Share the full ticket instead."
+                            else -> "Invite"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = KinoraColors.TextMuted,
+                    )
+                    Text(
+                        ticket,
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val primary = code ?: ticket
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Kinora invite", ticket))
-                        },
+                        onClick = { copy("Kinora invite", primary) },
                         Modifier.weight(1f).height(48.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) { KIcon(R.drawable.ic_copy, null, tint = MaterialTheme.colorScheme.onBackground); Spacer(Modifier.size(8.dp)); Text("Copy") }
                     Button(
-                        onClick = {
-                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ticket)
-                            context.startActivity(Intent.createChooser(send, "Share invite").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        },
+                        onClick = { share(primary) },
                         Modifier.weight(1f).height(48.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) { KIcon(R.drawable.ic_send, null, tint = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.size(8.dp)); Text("Share") }
+                }
+                if (code != null) {
+                    TextButton(onClick = { copy("Kinora ticket", ticket) }) {
+                        Text("Copy full ticket", color = KinoraColors.TextMuted)
+                    }
                 }
             }
             room.prompts.forEach { p ->
@@ -193,6 +221,13 @@ private fun RoomPanel(together: TogetherController, room: RoomState, context: Co
                     TextButton(onClick = { together.deny(p.id) }) { Text("Deny", color = KinoraColors.TextMuted) }
                     TextButton(onClick = { together.approve(p.id) }) { Text("Allow") }
                 }
+            }
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Guests can control playback", style = MaterialTheme.typography.bodyMedium)
+                    Text("They can play, pause and seek. You stay in charge of speed.", style = MaterialTheme.typography.bodySmall, color = KinoraColors.TextMuted)
+                }
+                androidx.compose.material3.Switch(checked = room.anyoneControls, onCheckedChange = { together.setAnyoneControls(it) })
             }
             Text(
                 if (room.guests == 0) "No one has joined yet" else "${room.guests} watching with you",

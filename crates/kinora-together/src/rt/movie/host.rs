@@ -19,9 +19,11 @@ use super::{
     MAX_MOVIE_INIT, MAX_REQUEST_LEAD_US, MAX_TIME, MOVIE_CHUNK_TAG, MovieCatalog, MovieEnd,
     MovieRequest, MovieStart, MovieSubtitle, abr,
 };
+use crate::path::path_kind;
 use crate::protocol::{Dialect, Message, ProtocolError, Sync};
 use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, within, write_control};
+use crate::tuning::NetTuning;
 use crate::{Error, Result, local_time_us};
 
 /// Retain the playhead's fragment, four behind it and one being encoded ahead of the
@@ -50,6 +52,8 @@ struct Inner {
     subtitles: broadcast::Sender<MovieSubtitle>,
     playback_changed: watch::Sender<()>,
     viewers: watch::Sender<Viewers>,
+    /// Prefetch depth and the send cap; the cap and opening burst can change while hosting.
+    tuning: Mutex<NetTuning>,
     #[cfg(test)]
     test_rate: std::sync::atomic::AtomicU64,
 }
@@ -69,7 +73,7 @@ struct State {
 }
 
 impl HostMovie {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf, tuning: NetTuning) -> Self {
         Self(Arc::new(Inner {
             path,
             state: Mutex::default(),
@@ -77,6 +81,7 @@ impl HostMovie {
             subtitles: broadcast::channel(64).0,
             playback_changed: watch::channel(()).0,
             viewers: watch::channel(HashMap::new()).0,
+            tuning: Mutex::new(tuning),
             #[cfg(test)]
             test_rate: std::sync::atomic::AtomicU64::new(0),
         }))
@@ -94,6 +99,43 @@ impl HostMovie {
             0 => default,
             throttled => throttled,
         }
+    }
+
+    fn tuning(&self) -> NetTuning {
+        *self
+            .0
+            .tuning
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Change the send cap and opening burst of a running host. Streams already open pick the
+    /// new values with their next fragment. Prefetch depth stays as it was when the session
+    /// started: the encoder keeps that many fragments per tier.
+    pub fn set_send_cap(&self, tuning: NetTuning) {
+        let tuning = tuning.clamped();
+        let mut current = self
+            .0
+            .tuning
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        current.send_cap = tuning.send_cap;
+        current.opening_burst_mbps = tuning.opening_burst_mbps;
+    }
+
+    /// Wire need of the lowest tier on offer: a send cap never starves below it.
+    fn floor_bps(&self) -> u64 {
+        self.state()
+            .catalog
+            .as_ref()
+            .and_then(|catalog| {
+                catalog
+                    .tiers
+                    .iter()
+                    .filter_map(|tier| tier.bitrate_bps.as_ref().ok().copied())
+                    .min()
+            })
+            .map_or(0, qos::movie_wire_bps)
     }
 
     /// The local path selected by the host. Pass it to the media backend's probe.
@@ -367,7 +409,10 @@ impl HostMovie {
         let slots = state.slots.clone().ok_or(MovieEnd::Unavailable)?;
         let (session, count) = state.tiers.entry(tier).or_insert_with(|| {
             let start_us = origin + index * MOVIE_GOP_US;
-            let session = Session::new(index, qos::prefetch_fragments(bps) + KEEP_AROUND_PREFETCH);
+            let session = Session::new(
+                index,
+                qos::prefetch_fragments(&self.tuning(), bps) + KEEP_AROUND_PREFETCH,
+            );
             session.start(
                 self.clone(),
                 request.epoch,
@@ -668,6 +713,26 @@ impl MoviePacer {
 }
 
 impl MoviePeer {
+    /// How this viewer is reached right now and what it reports it can take.
+    pub(crate) fn route(&self) -> qos::ViewerRoute {
+        qos::ViewerRoute {
+            path: path_kind(&self.connection),
+            goodput_bps: self.room.viewer_goodput(self.id),
+            voice_streams: self.room.viewer_voice_streams(self.id),
+        }
+    }
+
+    /// `rate` limited by this viewer's send cap (for ranges of the original file).
+    pub(crate) fn capped(&self, rate: u64, tier_bps: u64) -> u64 {
+        let ceiling = qos::send_ceiling(
+            self.host.tuning().send_cap,
+            &self.route(),
+            tier_bps,
+            self.host.floor_bps(),
+        );
+        qos::fragment_rate(rate, None, ceiling)
+    }
+
     fn cap(&self) -> Tier {
         self.room.movie_cap(self.id)
     }
@@ -726,7 +791,7 @@ pub(crate) async fn serve_movie(
         qos::range_bps(bps)
     };
     // Low tiers get a deeper buffer: keep more of them buffered, it costs little.
-    let prefetch_us = qos::prefetch_us(bps);
+    let prefetch_us = qos::prefetch_us(&peer.host.tuning(), bps);
     let tier_rate = rate;
     // The previous fragment may still be on its way when the next is written: the guest asks one
     // ahead, so on a slow link the pipe stays full across the round trip.
@@ -754,10 +819,19 @@ pub(crate) async fn serve_movie(
                 let test_rate = 0;
                 let rate = if test_rate != 0 {
                     test_rate
-                } else if index == lease.index {
-                    tier_rate.max(qos::OPENING_FRAGMENT_BPS)
                 } else {
-                    tier_rate
+                    // Read per fragment: the path can change from relayed to direct mid-session
+                    // and the viewer's goodput report keeps coming.
+                    let tuning = peer.host.tuning();
+                    let ceiling = qos::send_ceiling(
+                        tuning.send_cap,
+                        &peer.route(),
+                        bps,
+                        peer.host.floor_bps(),
+                    );
+                    let opening =
+                        (index == lease.index).then(|| qos::opening_fragment_bps(&tuning));
+                    qos::fragment_rate(tier_rate, opening, ceiling)
                 };
                 let seq = (index - lease.index) as u64;
                 let sent = write_chunk(
@@ -1004,7 +1078,7 @@ mod tests {
 
     #[tokio::test]
     async fn tiers_share_encoders_and_restart_on_seek_and_track_change() {
-        let host = HostMovie::new(PathBuf::from("unused"));
+        let host = HostMovie::new(PathBuf::from("unused"), NetTuning::default());
         let backend = FakeEncoder::new();
         host.install(backend.clone()).unwrap();
         let acquire = |id, tier| {
@@ -1071,7 +1145,7 @@ mod tests {
 
     #[tokio::test]
     async fn encoder_failure_restores_original_even_under_cap() {
-        let host = HostMovie::new(PathBuf::from("unused"));
+        let host = HostMovie::new(PathBuf::from("unused"), NetTuning::default());
         let backend = FakeEncoder::new();
         backend.fail.store(true, Ordering::Relaxed);
         host.install(backend).unwrap();

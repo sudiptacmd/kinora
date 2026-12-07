@@ -16,6 +16,7 @@
 //!   media thread (or play the local file in sync-only mode) and call
 //!   [`GuestHandle::sync_actions`] a few times per second.
 
+use crate::tuning::NetTuning;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -29,13 +30,18 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::bandwidth::{self, BandwidthWarning};
+use crate::code::{CodeClient, CodeError, RoomCode, looks_like_code};
 use crate::fingerprint::fingerprint;
 use crate::guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 use crate::host::{HostEvent, HostSession, JoinApproval};
-use crate::protocol::{AuthoredSocial, FileMeta, JoinMode, Profile, SocialMessage, Sync};
+use crate::hostcode::{CodeStatus, HostCode};
+use crate::protocol::{
+    AuthoredSocial, FileMeta, JoinMode, PlaybackAction, Profile, SocialMessage, Sync,
+};
 use crate::session::decode_ticket;
 use crate::sync::{LocalPlayback, SyncAction, SyncController};
 use crate::{Error, NetworkMode, Result, local_time_us, runtime};
+use kinora_core::rt::ParticipantId;
 
 /// An authenticated remote participant. Opaque, cheap to copy and hashable.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,6 +76,8 @@ pub enum HostUiEvent {
         /// `SyncOnly` when the guest already has an identical file.
         mode: JoinMode,
     },
+    /// The room code became available, unavailable or changed.
+    Code(CodeStatus),
     /// The request was withdrawn (timed out or the guest disconnected).
     JoinCancelled {
         /// The guest whose prompt should be dismissed.
@@ -100,6 +108,18 @@ pub enum HostUiEvent {
         peer: PeerId,
         /// The reaction text (validated, at most 64 bytes).
         emoji: String,
+    },
+    /// A guest asked to control playback while [`HostHandle::set_anyone_controls`] is on.
+    /// Validated and rate limited already: apply it to the host's own player and publish the
+    /// result with [`HostHandle::broadcast_sync`], which moves every guest.
+    PlaybackRequest {
+        /// The guest.
+        peer: PeerId,
+        /// The guest's room-local ID, to find its display name in the roster.
+        participant: ParticipantId,
+        /// What it asked for. Seeks are clamped to the movie; skips are relative to the
+        /// host's position.
+        action: PlaybackAction,
     },
 }
 
@@ -198,9 +218,11 @@ fn spawn_pending<T: Send + 'static>(
 }
 
 /// Entry point. Cheap to create; the Tokio runtime is only built on first use.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TogetherService {
     network: NetworkMode,
+    tuning: NetTuning,
+    code_client: Option<Arc<CodeClient>>,
 }
 
 impl TogetherService {
@@ -211,11 +233,42 @@ impl TogetherService {
 
     /// Choose how peers connect (loopback and direct-only modes are for tests and LANs).
     pub fn with_network(network: NetworkMode) -> Self {
-        Self { network }
+        Self {
+            network,
+            tuning: NetTuning::default(),
+            code_client: None,
+        }
     }
 
-    /// Check a pasted ticket without touching the network.
+    /// Use these relay, send-cap and buffer settings for sessions started from now on.
+    pub fn with_tuning(mut self, tuning: NetTuning) -> Self {
+        self.tuning = tuning.clamped();
+        self
+    }
+
+    /// The tuning new sessions will use.
+    pub fn tuning(&self) -> NetTuning {
+        self.tuning
+    }
+
+    /// Use the rendezvous service at `url` for 8-digit room codes. An empty, non-HTTPS or
+    /// placeholder URL leaves codes off: hosts show only the full ticket and guests must paste it.
+    #[must_use]
+    pub fn with_code_server(mut self, url: &str) -> Self {
+        self.code_client = CodeClient::new(url).map(Arc::new);
+        self
+    }
+
+    /// Whether room codes are configured on this service.
+    pub fn codes_enabled(&self) -> bool {
+        self.code_client.is_some()
+    }
+
+    /// Check a pasted ticket or room code without touching the network.
     pub fn validate_ticket(ticket: &str) -> Result<()> {
+        if looks_like_code(ticket) {
+            return Ok(());
+        }
         decode_ticket(ticket).map(|_| ())
     }
 
@@ -226,8 +279,15 @@ impl TogetherService {
         duration_us: Micros,
     ) -> Result<Pending<HostHandle>> {
         let path = path.as_ref().to_owned();
-        let network = self.network;
-        spawn_pending(HostHandle::start(path, duration_us, network))
+        let (network, tuning) = (self.network, self.tuning);
+        let code_client = self.code_client.clone();
+        spawn_pending(HostHandle::start(
+            path,
+            duration_us,
+            network,
+            tuning,
+            code_client,
+        ))
     }
 
     /// Blocking form of [`Self::host_async`]. Do not call from the UI thread.
@@ -254,16 +314,35 @@ impl TogetherService {
         profile: Profile,
         reconnect_key: Option<SecretKey>,
     ) -> Result<Pending<GuestHandle>> {
-        decode_ticket(ticket)?;
+        let code = RoomCode::parse(ticket);
+        if code.is_none() {
+            decode_ticket(ticket)?;
+        }
         let ticket = ticket.to_owned();
-        let network = self.network;
+        let (network, tuning) = (self.network, self.tuning);
+        let code_client = self.code_client.clone();
         spawn_pending(async move {
+            let ticket = match code {
+                Some(code) => {
+                    let client = code_client.ok_or(CodeError::Unavailable(
+                        "room codes are not available, ask for the full invite".into(),
+                    ))?;
+                    let resolved = tokio::task::spawn_blocking(move || client.resolve(&code))
+                        .await?
+                        .map_err(Error::from)?;
+                    // The service is untrusted: the answer must be a well-formed ticket.
+                    decode_ticket(&resolved)?;
+                    resolved
+                }
+                None => ticket,
+            };
             let local_file = match local_candidate {
                 Some(path) => tokio::task::spawn_blocking(move || fingerprint(path).ok()).await?,
                 None => None,
             };
             let options = GuestOptions {
                 network,
+                tuning,
                 local_file,
                 ..GuestOptions::default()
             };
@@ -313,6 +392,7 @@ pub struct HostHandle {
     wake: async_channel::Receiver<()>,
     pending: PendingApprovals,
     guests: Arc<Mutex<HashSet<PeerId>>>,
+    code: HostCode,
     _forwarder: AbortOnDrop,
 }
 
@@ -336,7 +416,13 @@ impl HostHandle {
         self.session.room()
     }
 
-    async fn start(path: PathBuf, duration_us: Micros, network: NetworkMode) -> Result<Self> {
+    async fn start(
+        path: PathBuf,
+        duration_us: Micros,
+        network: NetworkMode,
+        tuning: NetTuning,
+        code_client: Option<Arc<CodeClient>>,
+    ) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
         let pending: PendingApprovals = Arc::default();
         let approve = {
@@ -363,8 +449,12 @@ impl HostHandle {
                 }
             }
         };
-        let session = HostSession::bind(path, duration_us, network, approve).await?;
+        let session = HostSession::bind_tuned(path, duration_us, network, tuning, approve).await?;
         let ticket = session.ticket()?;
+        let code = HostCode::start(code_client, ticket.clone(), session.ticket_source(), {
+            let bus = bus.clone();
+            move |status| bus.send(HostUiEvent::Code(status))
+        });
         let guests: Arc<Mutex<HashSet<PeerId>>> = Arc::default();
         let mut feed = session.subscribe_events();
         let forwarder = {
@@ -389,6 +479,15 @@ impl HostHandle {
                             roster.remove(&PeerId(peer));
                             HostUiEvent::Left { peer: PeerId(peer) }
                         }
+                        HostEvent::PlaybackRequest {
+                            peer,
+                            participant,
+                            action,
+                        } => HostUiEvent::PlaybackRequest {
+                            peer: PeerId(peer),
+                            participant,
+                            action,
+                        },
                         HostEvent::Social { peer, message } => match message {
                             SocialMessage::Chat(text) => HostUiEvent::Chat {
                                 peer: PeerId(peer),
@@ -412,6 +511,7 @@ impl HostHandle {
             wake,
             pending,
             guests,
+            code,
             _forwarder: AbortOnDrop(forwarder.abort_handle()),
         })
     }
@@ -419,6 +519,11 @@ impl HostHandle {
     /// The short shareable ticket (`kinora1-...`) to give to guests.
     pub fn ticket(&self) -> &str {
         &self.ticket
+    }
+
+    /// The 8-digit room code's current state. A [`HostUiEvent::Code`] is sent on each change.
+    pub fn code_status(&self) -> CodeStatus {
+        self.code.status()
     }
 
     /// The shared file's name, size, duration and fingerprint.
@@ -447,6 +552,11 @@ impl HostHandle {
         roster.iter().copied().collect()
     }
 
+    /// The route to one connected guest: direct, or through which relay.
+    pub fn path_kind(&self, peer: PeerId) -> crate::PathKind {
+        self.session.room().path_of(peer.0)
+    }
+
     fn answer(&self, peer: PeerId, allow: bool) -> bool {
         let answer = self
             .pending
@@ -471,6 +581,20 @@ impl HostHandle {
     pub fn broadcast_sync(&self, state: PlaybackState, pos_us: Micros, rate: f64) -> Result<Sync> {
         self.session
             .broadcast_sync(state, pos_us, rate, local_time_us())
+    }
+
+    /// Let guests play, pause and seek (off by default). Mirrored to every guest at once; turning
+    /// it off also drops requests already in flight.
+    pub fn set_anyone_controls(&self, allow: bool) -> Result<()> {
+        self.session
+            .room()
+            .set_anyone_controls(allow)
+            .map_err(|_| Error::Closed)
+    }
+
+    /// Whether guests may currently control playback.
+    pub fn anyone_controls(&self) -> bool {
+        self.session.room().anyone_controls()
     }
 
     /// Send a chat message to all guests.
@@ -674,6 +798,11 @@ impl GuestHandle {
         )
     }
 
+    /// The route to the host: direct, or through which relay.
+    pub fn path_kind(&self) -> crate::PathKind {
+        crate::path::path_kind(&self.session.connection())
+    }
+
     /// Route (direct/relay), RTT, buffered bytes and throughput.
     pub fn quality(&self) -> ConnectionQuality {
         self.session.quality()
@@ -688,6 +817,24 @@ impl GuestHandle {
         }
         let meta = self.file_meta();
         bandwidth::check(quality.download_bps, meta.size, meta.duration_us)
+    }
+
+    /// True while the host lets guests control playback. Always false for hosts that predate the
+    /// feature, so [`Self::request_playback`] is never sent to them.
+    pub fn can_control(&self) -> bool {
+        self.session.room().anyone_controls()
+    }
+
+    /// Ask the host to play, pause or seek. The host applies it and the normal sync follows.
+    /// Fails (sending nothing) unless [`Self::can_control`].
+    pub fn request_playback(&self, action: PlaybackAction) -> Result<()> {
+        self.session
+            .room()
+            .request_playback(action)
+            .map_err(|error| match error {
+                kinora_core::rt::RtError::Closed => Error::Closed,
+                _ => Error::Configuration("the host controls playback"),
+            })
     }
 
     /// Send a chat message.

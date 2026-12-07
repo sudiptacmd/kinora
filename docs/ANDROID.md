@@ -45,6 +45,8 @@ Status: `todo` | `done` | `emu` (verified on emulator) | `unverified-hw` (needs 
 - Resume, queue/folder, A-B loop, screenshot: emu
 - Photo viewer: emu
 - Watch Together as guest (stream or local file, sync within ms, chat, reactions): emu against a desktop host
+- Guests control playback (host toggle in the room sheet; guest play/pause/seek/skip become requests, `together_act` ops 7 and 8,
+  poll fields `anyoneControls`/`canControl`): written, unverified-hw (not built or run yet)
 - Watch Together as host: UI and join-request path emu; media serving to a guest not verified, the emulator NAT and relay
   rate limit block it. Needs two real devices on one Wi-Fi: unverified-hw
 - Voice receive + mic send: emu with a synthetic mic. Real microphone and echo cancellation: unverified-hw
@@ -53,11 +55,25 @@ Status: `todo` | `done` | `emu` (verified on emulator) | `unverified-hw` (needs 
 - HTTPS URLs: deferred
 
 ## Release notes for maintainers
-- The signed arm64 APK is built locally (`cd android && ./gradlew assembleRelease`) and attached to the release by hand;
-  CI does not build it yet (needs the FFmpeg/libvpx Android build from `third_party/android-build`).
-- Signing: `~/.kinora-signing/signing.properties` or env `KINORA_KEYSTORE`, `KINORA_KEYSTORE_PASSWORD`, `KINORA_KEY_ALIAS`,
-  `KINORA_KEY_PASSWORD`. The keystore never lives in a git repo. Losing it means users cannot update in place.
-- Asset name: `kinora-<version>-android-arm64.apk`. Android has no auto-update; installs are sideloaded.
+- CI builds and attaches the APK: the `android` job in `.github/workflows/release.yml` runs on every release, build-only
+  run and Cut release (details and the one-time secret setup in `docs/RELEASING.md`). The 0.5.0-beta APK was built and
+  attached by hand; from the next release on, do not attach one manually.
+- Local build: `cd android && ./gradlew assembleRelease` (needs `third_party/ffmpeg-android/arm64-v8a` from
+  `android/scripts/build-ffmpeg.sh arm64-v8a`, plus cargo-ndk 4.1.2 and NDK 29.0.14206865).
+- Signing: CI uses the repo secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD`, mapped to the env vars below. Locally: `~/.kinora-signing/signing.properties` or env
+  `KINORA_KEYSTORE`, `KINORA_KEYSTORE_PASSWORD`, `KINORA_KEY_ALIAS`, `KINORA_KEY_PASSWORD`. The keystore never lives in a
+  git repo. Losing it means users cannot update in place; keep an offline backup.
+- Version: `versionName` is the Cargo workspace version. `versionCode = (major*10000 + minor*100 + patch) * 100 + stage`,
+  stage 99 for a final release, `80+n` for `rc.n`, `60+n` for `beta.n`, `40+n` for `alpha.n`, 20 for other tags
+  (0.6.0 -> 60099, 0.6.1-rc.2 -> 60182, 1.0.0 -> 1000099). The shipped 0.5.0-beta had versionCode 500, so every later
+  version updates it in place. Never lower a version, and never ship a pre-release after its final.
+- Asset name: `Kinora-<version>-android-arm64.apk` (was `kinora-<version>-android-arm64.apk` for 0.5.0-beta; the website
+  button matches `-android-arm64.apk` case-insensitively, so both work). Android has no auto-update; installs are sideloaded.
+- LGPL: `assets/licenses/` in the APK holds `FFMPEG-LICENSE.txt`, `FFMPEG-SOURCE-OFFER.txt`, `FFMPEG-BUILD-INFO.txt`,
+  `LIBVPX-LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `LICENSE`. The FFmpeg source is the same upstream `n9.1` archive the macOS
+  job attaches (`ffmpeg-source-n9.1.tar.gz`; the release job fails if it is missing). If the Android FFmpeg ever moves
+  to a different version or gets patches, attach its own source tarball from the `android` job.
 
 ## Shared-crate Android blockers
 (filled in by milestone 1)

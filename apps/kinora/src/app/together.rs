@@ -13,13 +13,14 @@ use iced::futures::StreamExt;
 use iced::{Subscription, Task};
 use kinora_core::{Command, PlaybackState};
 use kinora_media::ReadSeek;
+use kinora_together::CodeStatus;
 use kinora_together::{
     ConnectionQuality, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback,
-    NetworkMode, PeerId, Pending, ReadCanceller, Route, TogetherService,
+    NetworkMode, PeerId, Pending, PlaybackAction, ReadCanceller, Route, TogetherService,
 };
 
 use super::{App, Message, View};
-use crate::room::{self, ChatError, HostSync, Phase, Quality, Room, SEEK_COOLDOWN};
+use crate::room::{self, ChatError, CodeView, HostSync, Phase, Quality, Room, SEEK_COOLDOWN};
 use crate::{bg, urls};
 
 const HOST_HEARTBEAT: Duration = Duration::from_secs(1);
@@ -49,7 +50,10 @@ pub enum Msg {
     TicketInput(String),
     Paste,
     Pasted(Option<String>),
+    /// Copy the full `kinora1-...` ticket.
     CopyInvite,
+    /// Copy the 8-digit room code.
+    CopyCode,
     Allow(String),
     Deny(String),
     Send,
@@ -120,7 +124,7 @@ impl std::fmt::Debug for State {
 }
 
 impl State {
-    pub fn new() -> Self {
+    pub fn new(tuning: kinora_together::NetTuning, code_server: &str) -> Self {
         let network = if std::env::var_os("KINORA_TOGETHER_LOOPBACK").is_some_and(|v| v == "1") {
             NetworkMode::Loopback
         } else {
@@ -131,7 +135,9 @@ impl State {
             ticket_input: String::new(),
             error: None,
             picker: false,
-            service: TogetherService::with_network(network),
+            service: TogetherService::with_network(network)
+                .with_tuning(tuning)
+                .with_code_server(code_server),
             generation: 0,
             starting: None,
             joining: None,
@@ -152,6 +158,14 @@ impl State {
         }
     }
 
+    /// New rooms use `tuning`; a room being hosted also takes the new send cap at once.
+    pub(super) fn apply_tuning(&mut self, tuning: kinora_together::NetTuning) {
+        self.service = self.service.clone().with_tuning(tuning);
+        if let Some(host) = &self.host {
+            host.movie().set_send_cap(tuning);
+        }
+    }
+
     /// The panel should be visible from the start (scripted two-instance runs).
     #[cfg(debug_assertions)]
     pub fn debug_active(&self) -> bool {
@@ -168,6 +182,15 @@ impl State {
         } else {
             true
         }
+    }
+}
+
+fn code_view(status: CodeStatus) -> CodeView {
+    match status {
+        CodeStatus::Off => CodeView::Off,
+        CodeStatus::Publishing => CodeView::Pending,
+        CodeStatus::Ready(code) => CodeView::Ready(code.to_string()),
+        CodeStatus::Failed => CodeView::Failed,
     }
 }
 
@@ -224,6 +247,7 @@ fn wake_stream(
 
 fn quality_of(q: &ConnectionQuality) -> Quality {
     Quality {
+        path: q.path,
         direct: match q.route {
             Route::Direct => Some(true),
             Route::Relay => Some(false),
@@ -322,6 +346,20 @@ impl App {
             return false;
         }
         use crate::keymap::Action as A;
+        if self.guest_may_control() {
+            if let Some(action) = self.guest_request_for(msg) {
+                self.send_playback_request(action);
+                return true;
+            }
+            // The scrub preview is local; only releasing the bar asks the host to move.
+            if matches!(msg, Message::SeekStart(_) | Message::SeekDrag(_)) {
+                return false;
+            }
+        } else if let Message::SeekEnd(_, hover) = msg {
+            // A scrub that began while control was on must not stay stuck when it is revoked.
+            self.hover_seek = *hover;
+            self.scrubbing = false;
+        }
         let blocked = match msg {
             Message::TogglePause
             | Message::SeekStart(_)
@@ -360,6 +398,98 @@ impl App {
             self.together_toast("The host controls playback.");
         }
         blocked
+    }
+
+    /// The host lets this guest play, pause and seek right now. Read from the live room, so a
+    /// host turning it off takes effect on the next click.
+    pub(crate) fn guest_may_control(&self) -> bool {
+        self.tg.room.view_only() && self.tg.guest.as_ref().is_some_and(GuestHandle::can_control)
+    }
+
+    /// What a transport message means as a request to the host, if it is one.
+    fn guest_request_for(&mut self, msg: &Message) -> Option<PlaybackAction> {
+        use crate::keymap::Action as A;
+        let skip = |seconds: i64| Some(PlaybackAction::Skip(seconds * 1_000_000));
+        match msg {
+            Message::TogglePause => Some(self.guest_toggle()),
+            Message::SeekEnd(f, hover) => {
+                self.hover_seek = *hover;
+                self.scrubbing = false;
+                let to = (f.clamp(0.0, 1.0) as f64 * self.duration() as f64) as i64;
+                Some(PlaybackAction::Seek(to))
+            }
+            Message::SeekChapter(to) => Some(PlaybackAction::Seek(*to)),
+            Message::SeekBy(seconds) => skip(*seconds),
+            Message::Key(key, mods) if !self.kb_recording() => {
+                match self.keymap.lookup(self.key_scope(), key, *mods)? {
+                    A::PlayPause => Some(self.guest_toggle()),
+                    A::SeekBack => skip(-5),
+                    A::SeekForward => skip(5),
+                    A::SeekBackLarge => skip(-60),
+                    A::SeekForwardLarge => skip(60),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Explicit play or pause from what the host last said, so two guests clicking together
+    /// do not cancel each other out.
+    fn guest_toggle(&self) -> PlaybackAction {
+        let playing = self
+            .tg
+            .guest
+            .as_ref()
+            .and_then(GuestHandle::latest_sync)
+            .map_or_else(
+                || self.playing(),
+                |sync| {
+                    matches!(
+                        sync.state,
+                        PlaybackState::Playing | PlaybackState::Buffering
+                    )
+                },
+            );
+        if playing {
+            PlaybackAction::Pause
+        } else {
+            PlaybackAction::Play
+        }
+    }
+
+    fn send_playback_request(&mut self, action: PlaybackAction) {
+        let Some(guest) = &self.tg.guest else { return };
+        if let Err(error) = guest.request_playback(action) {
+            tracing::debug!(%error, "playback request not sent");
+            self.together_toast("The host controls playback.");
+        }
+    }
+
+    /// Host: do what an allowed guest asked on the host's own player. The normal sync broadcast
+    /// then moves every guest. Returns the toast text.
+    fn apply_playback_request(&mut self, who: &str, action: PlaybackAction) -> String {
+        match action {
+            PlaybackAction::Play => {
+                self.cmd(Command::Play);
+                format!("{who} resumed")
+            }
+            PlaybackAction::Pause => {
+                self.cmd(Command::Pause);
+                format!("{who} paused")
+            }
+            PlaybackAction::Seek(to) => {
+                let to = to.clamp(0, self.duration().max(0));
+                self.cmd(Command::Seek { to, exact: true });
+                format!("{who} jumped to {}", super::fmt_time(to))
+            }
+            PlaybackAction::Skip(delta) => {
+                self.cmd(Command::SeekRelative(delta));
+                let seconds = delta.abs() / 1_000_000;
+                let way = if delta < 0 { "back" } else { "forward" };
+                format!("{who} skipped {way} {seconds} s")
+            }
+        }
     }
 
     /// Opening something else would break the room. True when the request was refused.
@@ -511,6 +641,12 @@ impl App {
                     return iced::clipboard::write(ticket);
                 }
             }
+            Msg::CopyCode => {
+                if let CodeView::Ready(code) = self.tg.room.code.clone() {
+                    self.together_toast("Room code copied. Send it to your friend.");
+                    return iced::clipboard::write(code);
+                }
+            }
             Msg::Allow(id) => self.answer_join(&id, true),
             Msg::Deny(id) => self.answer_join(&id, false),
             Msg::Send => self.send_chat(),
@@ -550,6 +686,7 @@ impl App {
             Ok(host) => {
                 let name = host.file_meta().name.clone();
                 self.tg.room.started(host.ticket().to_owned(), name);
+                self.tg.room.code = code_view(host.code_status());
                 self.tg.host_sync.reset();
                 self.tg.generation += 1;
                 #[cfg(debug_assertions)]
@@ -587,6 +724,7 @@ impl App {
     fn drain_host(&mut self) {
         let mut toasts = Vec::new();
         let mut rejoin = false;
+        let mut requests = Vec::new();
         {
             let State {
                 host, room, peers, ..
@@ -631,7 +769,25 @@ impl App {
                         room.push_chat(label, false, text, now);
                     }
                     HostUiEvent::Reaction { peer: _, emoji } => room.add_reaction(emoji, now),
+                    HostUiEvent::Code(status) => room.code = code_view(status),
+                    HostUiEvent::PlaybackRequest {
+                        peer,
+                        participant,
+                        action,
+                    } => {
+                        let who = self.rt.part(participant.0).map_or_else(
+                            || room.label_of(&peer.to_string(), &peer.short()),
+                            |p| p.name.clone(),
+                        );
+                        requests.push((who, action));
+                    }
                 }
+            }
+        }
+        for (who, action) in requests {
+            if self.view == View::Player && self.info.is_some() {
+                let toast = self.apply_playback_request(&who, action);
+                toasts.push(toast);
             }
         }
         if rejoin {
@@ -697,11 +853,12 @@ impl App {
         }
         let ticket = self.tg.ticket_input.trim().to_owned();
         if ticket.is_empty() {
-            self.tg.error = Some("Paste the invite code your friend sent you.");
+            self.tg.error = Some("Enter the room code or paste the invite your friend sent you.");
             return;
         }
         if TogetherService::validate_ticket(&ticket).is_err() {
-            self.tg.error = Some("That invite code doesn't look right. Copy it again.");
+            self.tg.error =
+                Some("That code doesn't look right. Check it or copy the invite again.");
             return;
         }
         let candidate = self.local_file();

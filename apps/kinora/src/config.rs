@@ -68,6 +68,9 @@ pub struct Config {
     pub subdl_key: Secret,
     /// Upload speed in Mbit/s, used to warn a Watch Together host whose link is too slow. Unset: no warning.
     pub together_upload_mbps: Option<f64>,
+    /// Base URL of the room-code service (8-digit Watch Together codes). Empty turns codes off;
+    /// the full ticket always works.
+    pub together_code_server: String,
     /// Shortcut overrides (`"player.play_pause" = ["Space", "K"]`); everything else keeps its default.
     #[serde(
         deserialize_with = "lenient_keybinds",
@@ -76,6 +79,8 @@ pub struct Config {
     pub keybinds: BTreeMap<String, Vec<String>>,
     /// Watch Together v2 audio, camera and tile preferences (`[rt]` table).
     pub rt: RtConfig,
+    /// Watch Together relay, send-cap and buffer tuning (`[together_net]`).
+    pub together_net: kinora_together::NetTuning,
 }
 
 /// Watch Together v2 preferences. Device choices are stored by id (the platform's stable id
@@ -172,8 +177,10 @@ impl Default for Config {
             opensubtitles_key: Secret::default(),
             subdl_key: Secret::default(),
             together_upload_mbps: None,
+            together_code_server: kinora_together::DEFAULT_CODE_SERVER.to_owned(),
             keybinds: BTreeMap::new(),
             rt: RtConfig::default(),
+            together_net: kinora_together::NetTuning::default(),
         }
     }
 }
@@ -286,6 +293,36 @@ mod tests {
         assert!(text.contains("[keybinds]"), "{text}");
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn together_net_round_trips_and_a_config_without_it_gets_the_defaults() {
+        use kinora_together::{NetTuning, RelayChoice, SendCap};
+        let mut cfg = Config {
+            together_net: NetTuning {
+                relay: RelayChoice::AsiaPacific,
+                send_cap: SendCap::Fixed(3.5),
+                opening_burst_mbps: 8.0,
+                prefetch_fragments: 4,
+                receive_window_kib: 2048,
+                ..NetTuning::default()
+            },
+            ..Config::default()
+        };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("[together_net]"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.together_net, cfg.together_net);
+        for cap in [SendCap::Auto, SendCap::Off] {
+            cfg.together_net.send_cap = cap;
+            let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+            assert_eq!(back.together_net.send_cap, cap);
+        }
+        let old: Config = toml::from_str("volume = 0.5\n").unwrap();
+        assert_eq!(old.together_net, NetTuning::default());
+        let partial: Config = toml::from_str("[together_net]\nsend_window_kib = 1024\n").unwrap();
+        assert_eq!(partial.together_net.send_window_kib, 1024);
+        assert_eq!(partial.together_net.stream_window_kib, 1024);
     }
 
     #[test]

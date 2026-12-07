@@ -1,5 +1,6 @@
 //! Host an approved Watch Together session backed by a single read-only file.
 
+use crate::tuning::NetTuning;
 use std::collections::HashSet;
 use std::fs::File;
 use std::future::Future;
@@ -22,7 +23,8 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::fingerprint::fingerprint_file;
 use crate::protocol::{
     AuthoredSocial, CAMERA_BUDGET_FEATURE, CameraLimits, ClosedReason, Dialect, FileMeta, JoinMode,
-    JoinRejectReason, Message, Profile, ProtocolError, RosterDelta, SocialMessage, Sync,
+    JoinRejectReason, Message, PLAYBACK_CONTROL_FEATURE, PlaybackAction, Profile, ProtocolError,
+    RosterDelta, SocialMessage, Sync,
 };
 use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePacer, MoviePeer, serve_movie};
 use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
@@ -64,6 +66,28 @@ pub enum HostEvent {
         /// The validated message.
         message: SocialMessage,
     },
+    /// A guest asked to play, pause or seek and the room allows it. The request is already
+    /// validated: policy on, sender admitted, rate limited and the position clamped.
+    PlaybackRequest {
+        /// The author.
+        peer: EndpointId,
+        /// The author's room-local ID, for roster names.
+        participant: ParticipantId,
+        /// What to do.
+        action: PlaybackAction,
+    },
+}
+
+fn ticket_for(endpoint: &Endpoint, network: NetworkMode) -> Result<String> {
+    let mut addr = endpoint.addr();
+    if network == NetworkMode::Loopback {
+        for socket in endpoint.bound_sockets() {
+            if socket.ip().is_loopback() {
+                addr = addr.with_ip_addr(socket);
+            }
+        }
+    }
+    encode_ticket(&addr)
 }
 
 /// Running host. Dropping this handle closes the session and all guest connections.
@@ -96,14 +120,37 @@ impl HostSession {
         F: Fn(JoinApproval) -> Fut + Send + std::marker::Sync + 'static,
         Fut: Future<Output = bool> + Send + 'static,
     {
+        Self::bind_tuned(path, duration_us, network, NetTuning::default(), approve).await
+    }
+
+    /// [`Self::bind`] with explicit relay, send-cap and buffer tuning.
+    pub async fn bind_tuned<F, Fut>(
+        path: impl AsRef<Path>,
+        duration_us: Micros,
+        network: NetworkMode,
+        tuning: NetTuning,
+        approve: F,
+    ) -> Result<Self>
+    where
+        F: Fn(JoinApproval) -> Fut + Send + std::marker::Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
         let path = path.as_ref().to_owned();
-        runtime::run(Self::start(path, duration_us, network, approve)).await
+        runtime::run(Self::start(
+            path,
+            duration_us,
+            network,
+            tuning.clamped(),
+            approve,
+        ))
+        .await
     }
 
     async fn start<F, Fut>(
         path: PathBuf,
         duration_us: Micros,
         network: NetworkMode,
+        tuning: NetTuning,
         approve: F,
     ) -> Result<Self>
     where
@@ -133,13 +180,13 @@ impl HostSession {
         })
         .await??;
 
-        let endpoint = bind_endpoint(network, true, None).await?;
+        let endpoint = bind_endpoint(network, true, None, tuning).await?;
         let (sync, _) = watch::channel(None);
         let (social, _) = broadcast::channel(QUEUE_CAPACITY);
         let (events, _) = broadcast::channel(QUEUE_CAPACITY);
         let movie_bps = qos::movie_bps(file_meta.size, file_meta.duration_us);
         let room = Room::host(movie_bps);
-        let movie = HostMovie::new(movie_path);
+        let movie = HostMovie::new(movie_path, tuning);
         let shared = Arc::new(HostState {
             movie: movie.clone(),
             movie_bps,
@@ -174,15 +221,13 @@ impl HostSession {
 
     /// Encode the endpoint's current addresses into a shareable ticket.
     pub fn ticket(&self) -> Result<String> {
-        let mut addr = self.endpoint.addr();
-        if self.network == NetworkMode::Loopback {
-            for socket in self.endpoint.bound_sockets() {
-                if socket.ip().is_loopback() {
-                    addr = addr.with_ip_addr(socket);
-                }
-            }
-        }
-        encode_ticket(&addr)
+        ticket_for(&self.endpoint, self.network)
+    }
+
+    /// A handle that re-reads the current ticket without borrowing the session.
+    pub(crate) fn ticket_source(&self) -> impl Fn() -> Result<String> + Send + 'static + use<> {
+        let (endpoint, network) = (self.endpoint.clone(), self.network);
+        move || ticket_for(&endpoint, network)
     }
 
     /// Live room administration, roster and A/V transport.
@@ -326,6 +371,10 @@ where
                         incoming.await.map_err(Error::transport)
                     }).await;
                     if let Ok(connection) = connection {
+                        crate::path::watch(
+                            connection.clone(),
+                            format!("guest {}", connection.remote_id().fmt_short()),
+                        );
                         let connection = CloseConnection(connection);
                         let result = serve_guest(&connection.0, &shared).await;
                         close_on_error(&connection.0, &result);
@@ -403,6 +452,9 @@ where
     if camera_budget {
         shared.room.enable_camera_budget(id);
     }
+    if features & PLAYBACK_CONTROL_FEATURE != 0 && dialect == Dialect::V2 {
+        shared.room.enable_playback_control(id);
+    }
     let sync = shared.sync.subscribe();
     let social = shared.social.subscribe();
     write_control(
@@ -459,6 +511,7 @@ where
         room: &shared.room,
         goodput: &goodput,
         camera_budget,
+        duration_us: shared.file_meta.duration_us,
         movie: (mode == JoinMode::Stream && features & MOVIE_FEATURE != 0).then_some(&shared.movie),
     };
     let control = async {
@@ -540,6 +593,7 @@ struct GuestControl<'a> {
     room: &'a Room,
     goodput: &'a AtomicU64,
     camera_budget: bool,
+    duration_us: Micros,
     movie: Option<&'a HostMovie>,
 }
 
@@ -576,6 +630,23 @@ async fn read_guest_control(
             }
             Message::Chat(text) => SocialMessage::Chat(text),
             Message::Reaction(text) => SocialMessage::Reaction(text),
+            Message::PlaybackRequest(action) => {
+                // A request that loses a race with the host turning control off, or that
+                // exceeds the rate limit, is dropped without ending the connection.
+                if let Some(action) = pass.room.accept_playback(
+                    pass.id,
+                    action,
+                    std::time::Instant::now(),
+                    pass.duration_us,
+                ) {
+                    let _ = events.send(HostEvent::PlaybackRequest {
+                        peer,
+                        participant: pass.id,
+                        action,
+                    });
+                }
+                continue;
+            }
             message => {
                 // Bound roster and policy fan-out even if a peer floods reliable control updates.
                 sleep_until(next_control_update).await;
@@ -835,6 +906,8 @@ async fn serve_ranges(
                     host: host.clone(), room: pass.room.clone(), id: pass.id,
                     connection: pass.connection.clone(), pacer: limiter.bytes.clone(),
                 });
+                // Original-file ranges follow the same send cap as tier streams.
+                let rate = movie.as_ref().map_or(rate, |peer| peer.capped(rate, movie_bps));
                 let dialect = pass.dialect;
                 tasks.spawn(async move {
                     serve_stream(dialect, send, recv, file, size, limiter, rate, movie).await

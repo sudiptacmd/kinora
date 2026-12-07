@@ -53,6 +53,30 @@ fn route_text(quality: Option<Quality>) -> String {
     }
 }
 
+/// Friendly name of an iroh relay region; unknown names are shown as they are.
+fn region_name(code: &str) -> &str {
+    match code {
+        "use1" => "US East",
+        "usw1" => "US West",
+        "euc1" => "Europe",
+        "aps1" => "Asia-Pacific",
+        other => other,
+    }
+}
+
+/// "Direct" or "Relayed via <region>"; nothing until the route is known.
+fn path_text(path: kinora_core::rt::LinkPath) -> Option<String> {
+    use kinora_core::rt::LinkPath;
+    match path {
+        LinkPath::Unknown => None,
+        LinkPath::Direct => Some("Direct".into()),
+        LinkPath::Relay(region) => Some(match region_name(region.as_str()) {
+            "" => "Relayed".into(),
+            name => format!("Relayed via {name}"),
+        }),
+    }
+}
+
 /// Throughput as Mbit/s, or kbit/s below one megabit.
 fn speed_text(bps: u64) -> String {
     if bps >= 1_000_000 {
@@ -189,7 +213,7 @@ impl App {
         } else {
             txt("Open a video to host a room.", t.sm, t.muted).into()
         };
-        let input = text_input("Paste an invite code", &self.tg.ticket_input)
+        let input = text_input("Room code or ticket", &self.tg.ticket_input)
             .font(style::font())
             .on_input(|s| msg(TogetherMsg::TicketInput(s)))
             .on_submit(msg(TogetherMsg::Join))
@@ -197,7 +221,7 @@ impl App {
             .padding(8)
             .style(style::composer(t));
         let mut join = column![
-            txt("Join with an invite", t.md, t.text).font(style::bold()),
+            txt("Join a room", t.md, t.text).font(style::bold()),
             space().height(8),
             row![
                 input,
@@ -232,13 +256,51 @@ impl App {
     }
 
     fn host_actions(&self, t: Tokens) -> El<'_> {
-        let mut col = column![action_filled(
-            t,
-            Icon::Copy,
-            "Copy invite",
-            msg(TogetherMsg::CopyInvite),
-            t.surface_alt,
-        )];
+        let ticket_button = |label: &'static str| {
+            action_filled(
+                t,
+                Icon::Copy,
+                label,
+                msg(TogetherMsg::CopyInvite),
+                t.surface_alt,
+            )
+        };
+        let mut col = match &self.tg.room.code {
+            room::CodeView::Ready(code) => column![
+                txt("Room code", t.sm, t.muted),
+                space().height(4),
+                txt(code.clone(), t.xl, t.text).font(style::bold()),
+                space().height(8),
+                action_filled(
+                    t,
+                    Icon::Copy,
+                    "Copy code",
+                    msg(TogetherMsg::CopyCode),
+                    t.surface_alt,
+                ),
+                space().height(4),
+                button(txt("Copy full ticket", t.sm, t.muted))
+                    .padding([0, 4])
+                    .height(t.ctl_h)
+                    .style(style::ghost(t))
+                    .on_press(msg(TogetherMsg::CopyInvite)),
+            ],
+            room::CodeView::Pending => column![
+                txt("Getting a room code...", t.sm, t.muted),
+                space().height(8),
+                ticket_button("Copy full ticket"),
+            ],
+            room::CodeView::Failed => column![
+                txt(
+                    "Room code unavailable. Share the full ticket instead.",
+                    t.sm,
+                    t.muted
+                ),
+                space().height(8),
+                ticket_button("Copy full ticket"),
+            ],
+            room::CodeView::Off => column![ticket_button("Copy invite")],
+        };
         for prompt in &self.tg.room.prompts {
             let note = if prompt.sync_only {
                 "Already has the file"
@@ -303,9 +365,10 @@ impl App {
                     t.text,
                 ));
             for p in guests {
+                let path = path_text(p.path).map_or(String::new(), |t| format!(" · {t}"));
                 col = col.push(txt(
                     format!(
-                        "{}: {} ms · {} loss · ↑ {} ↓ {}",
+                        "{}: {} ms · {} loss{path} · ↑ {} ↓ {}",
                         p.name,
                         p.rtt_ms,
                         loss_text(p.link.loss),
@@ -334,7 +397,11 @@ impl App {
                     t.text,
                 ))
                 .push(txt(
-                    format!("Ping {ping}  ·  Loss {}", loss_text(q.link.loss)),
+                    format!(
+                        "Ping {ping}  ·  Loss {}{}",
+                        loss_text(q.link.loss),
+                        path_text(q.path).map_or(String::new(), |t| format!("  ·  {t}")),
+                    ),
                     t.sm,
                     if q.link.loss > 0.05 {
                         t.danger
@@ -798,6 +865,13 @@ impl App {
                 "Guests can share video.",
                 p.allow_cam,
                 |v| Message::Rt(RtMsg::Policy(PolicyEdit::AllowCam(v)))
+            ),
+            small_toggle(
+                t,
+                "Guests can control playback",
+                "Guests can play, pause and seek. You stay in charge of speed.",
+                self.rt.anyone_controls,
+                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AnyoneControls(v)))
             ),
             column![
                 txt("Guest camera quality", t.md, t.text).font(style::semibold()),

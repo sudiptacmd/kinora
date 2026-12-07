@@ -103,6 +103,9 @@ Online subtitle search uses the official [OpenSubtitles](https://www.opensubtitl
 [SubDL](https://subdl.com) APIs with keys supplied by the user. Kinora is not affiliated with either service.
 
 ## Android build
-The Android APK bundles FFmpeg 9.1 (LGPL, shared libraries, built from the source archive attached to the GitHub release (`ffmpeg-src.tar.gz`, build flags in the release notes;
-local copy in `third_party/android-build`, git-ignored) and libvpx (BSD-3-Clause,
-`libvpx-src.tar.gz`). The FFmpeg libraries are separate `.so` files and can be replaced by a rebuilt version.
+The Android APK bundles FFmpeg 9.1 (LGPL-2.1-or-later, no `--enable-gpl` / `--enable-nonfree`, shared libraries) built
+from the upstream `n9.1` source archive, which is attached to the GitHub release as `ffmpeg-source-n9.1.tar.gz`, with
+the configure line in `FFMPEG-BUILD-INFO-android-arm64.txt` (also at `assets/licenses/` inside the APK; the build script
+is `android/scripts/build-ffmpeg.sh`). libvpx 1.15.0 (BSD-3-Clause with patent grant) is linked statically into FFmpeg;
+its source is attached as `libvpx-source-v1.15.0.tar.gz`. The FFmpeg libraries are separate `.so` files and can be
+replaced by a rebuilt version.
