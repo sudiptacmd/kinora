@@ -68,6 +68,9 @@ pub struct Config {
     pub subdl_key: Secret,
     /// Upload speed in Mbit/s, used to warn a Watch Together host whose link is too slow. Unset: no warning.
     pub together_upload_mbps: Option<f64>,
+    /// Base URL of the room-code service (8-digit Watch Together codes). Empty turns codes off;
+    /// the full ticket always works.
+    pub together_code_server: String,
     /// Shortcut overrides (`"player.play_pause" = ["Space", "K"]`); everything else keeps its default.
     #[serde(
         deserialize_with = "lenient_keybinds",
@@ -172,6 +175,7 @@ impl Default for Config {
             opensubtitles_key: Secret::default(),
             subdl_key: Secret::default(),
             together_upload_mbps: None,
+            together_code_server: kinora_together::DEFAULT_CODE_SERVER.to_owned(),
             keybinds: BTreeMap::new(),
             rt: RtConfig::default(),
         }

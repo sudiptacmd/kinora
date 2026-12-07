@@ -345,6 +345,7 @@ impl App {
         engine.command(Command::SetMuted(cfg.muted));
         let ap = appearance::State::new(&cfg);
         let cfg_rt = cfg.rt.clone();
+        let code_server = cfg.together_code_server.clone();
         let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
@@ -380,7 +381,7 @@ impl App {
             ex: extra::State::new(wake_tx.clone()),
             keymap,
             kb: Default::default(),
-            tg: together::State::new(),
+            tg: together::State::new(&code_server),
             rt: rt::State::new(&cfg_rt),
             wake_tx,
             startup,

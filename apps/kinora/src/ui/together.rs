@@ -189,7 +189,7 @@ impl App {
         } else {
             txt("Open a video to host a room.", t.sm, t.muted).into()
         };
-        let input = text_input("Paste an invite code", &self.tg.ticket_input)
+        let input = text_input("Room code or ticket", &self.tg.ticket_input)
             .font(style::font())
             .on_input(|s| msg(TogetherMsg::TicketInput(s)))
             .on_submit(msg(TogetherMsg::Join))
@@ -197,7 +197,7 @@ impl App {
             .padding(8)
             .style(style::composer(t));
         let mut join = column![
-            txt("Join with an invite", t.md, t.text).font(style::bold()),
+            txt("Join a room", t.md, t.text).font(style::bold()),
             space().height(8),
             row![
                 input,
@@ -232,13 +232,51 @@ impl App {
     }
 
     fn host_actions(&self, t: Tokens) -> El<'_> {
-        let mut col = column![action_filled(
-            t,
-            Icon::Copy,
-            "Copy invite",
-            msg(TogetherMsg::CopyInvite),
-            t.surface_alt,
-        )];
+        let ticket_button = |label: &'static str| {
+            action_filled(
+                t,
+                Icon::Copy,
+                label,
+                msg(TogetherMsg::CopyInvite),
+                t.surface_alt,
+            )
+        };
+        let mut col = match &self.tg.room.code {
+            room::CodeView::Ready(code) => column![
+                txt("Room code", t.sm, t.muted),
+                space().height(4),
+                txt(code.clone(), t.xl, t.text).font(style::bold()),
+                space().height(8),
+                action_filled(
+                    t,
+                    Icon::Copy,
+                    "Copy code",
+                    msg(TogetherMsg::CopyCode),
+                    t.surface_alt,
+                ),
+                space().height(4),
+                button(txt("Copy full ticket", t.sm, t.muted))
+                    .padding([0, 4])
+                    .height(t.ctl_h)
+                    .style(style::ghost(t))
+                    .on_press(msg(TogetherMsg::CopyInvite)),
+            ],
+            room::CodeView::Pending => column![
+                txt("Getting a room code...", t.sm, t.muted),
+                space().height(8),
+                ticket_button("Copy full ticket"),
+            ],
+            room::CodeView::Failed => column![
+                txt(
+                    "Room code unavailable. Share the full ticket instead.",
+                    t.sm,
+                    t.muted
+                ),
+                space().height(8),
+                ticket_button("Copy full ticket"),
+            ],
+            room::CodeView::Off => column![ticket_button("Copy invite")],
+        };
         for prompt in &self.tg.room.prompts {
             let note = if prompt.sync_only {
                 "Already has the file"

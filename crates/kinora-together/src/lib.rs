@@ -4,9 +4,11 @@
 
 pub mod bandwidth;
 mod cache;
+pub mod code;
 pub mod fingerprint;
 pub mod guest;
 pub mod host;
+mod hostcode;
 pub mod protocol;
 pub mod rt;
 mod runtime;
@@ -14,8 +16,10 @@ pub mod service;
 mod session;
 pub mod sync;
 
+pub use code::{CodeClient, CodeError, DEFAULT_CODE_SERVER, RoomCode};
 pub use guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 pub use host::{HostEvent, HostSession, JoinApproval};
+pub use hostcode::CodeStatus;
 pub use protocol::{FileIdentity, FileMeta, JoinMode, SocialMessage, Sync};
 pub use service::{
     GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, PeerId, Pending, TogetherService,
@@ -38,6 +42,9 @@ pub enum Error {
     /// The ticket could not be parsed.
     #[error("invalid Watch Together ticket")]
     InvalidTicket,
+    /// A room code could not be turned into a ticket.
+    #[error(transparent)]
+    Code(#[from] code::CodeError),
     /// The host denied or did not answer the join request.
     #[error("the host declined the join request")]
     JoinRejected,
