@@ -349,6 +349,7 @@ impl App {
         let ap = appearance::State::new(&cfg);
         let cfg_rt = cfg.rt.clone();
         let cfg_net = cfg.together_net;
+        let code_server = cfg.together_code_server.clone();
         let mut app = App {
             decorated: ws.decorations,
             win_size: ws.size,
@@ -385,7 +386,7 @@ impl App {
             keymap,
             kb: Default::default(),
             net_draft: net::Draft::new(&cfg_net),
-            tg: together::State::new(cfg_net),
+            tg: together::State::new(cfg_net, &code_server),
             rt: rt::State::new(&cfg_rt),
             wake_tx,
             startup,

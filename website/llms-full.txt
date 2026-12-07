@@ -37,7 +37,7 @@ Kinora is a free, open-source media player and photo viewer for Windows, macOS a
 
 #### Is Kinora available on phones?
 
-Kinora runs on desktop. Android and iOS apps are planned.
+Kinora has an Android beta for arm64 phones and tablets running Android 8 or newer. Install the APK from the download page. An iOS app is planned.
 
 #### Does my friend need a copy of the video?
 
@@ -195,7 +195,7 @@ No. Both start off when you join or host a room. Kinora starts capturing from ea
 
 #### Can I join from a browser or phone?
 
-Guests use Kinora on Windows, macOS or Linux. Browser playback and mobile apps are planned.
+Guests use Kinora on Windows, macOS or Linux. Browser playback and an iOS app are planned. Android guests can join from the Android beta.
 
 ---
 
@@ -363,7 +363,7 @@ Kinora runs on Windows (x64 and ARM64), macOS (Intel and Apple silicon), and Lin
 
 #### Is there a mobile app?
 
-Kinora runs on desktop today. Android and iOS apps are planned.
+Kinora has an Android beta for arm64 phones and tablets running Android 8 or newer. Install the APK from the download page. An iOS app is planned.
 
 #### Where can I download Kinora?
 
@@ -494,7 +494,7 @@ Yes. Both people open Kinora, the host shares a room invite and playback follows
 
 #### Can I replace VLC on my phone with Kinora?
 
-Kinora is desktop software. VLC offers Android and iOS apps, and Kinora’s mobile apps are planned.
+Kinora is desktop software. VLC offers Android and iOS apps, and Kinora has an Android beta and an iOS app is planned.
 
 ---
 

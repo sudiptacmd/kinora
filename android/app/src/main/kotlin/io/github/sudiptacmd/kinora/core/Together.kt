@@ -23,6 +23,10 @@ data class Floating(val id: Long, val emoji: String, val lane: Float, val bornAt
 data class RoomState(
     val phase: Phase = Phase.Idle,
     val ticket: String? = null,
+    /** The 8-digit room code (`ABCD-1234`) once the rendezvous service published it. */
+    val code: String? = null,
+    /** `off`, `pending`, `ready` or `failed`. */
+    val codeState: String = "off",
     val roomName: String = "",
     val syncOnly: Boolean = false,
     val guests: Int = 0,
@@ -161,6 +165,8 @@ class TogetherController(private val player: PlayerController) {
             val base = it.copy(
                 phase = phase,
                 ticket = str(json, "ticket") ?: it.ticket.takeIf { phase == Phase.Hosting },
+                code = if (phase == Phase.Hosting) str(json, "code") else null,
+                codeState = if (phase == Phase.Hosting) json.optString("codeState", "off") else "off",
                 roomName = json.optString("room", it.roomName),
                 syncOnly = json.optBoolean("syncOnly"),
                 guests = json.optInt("guests", 0),

@@ -16,8 +16,8 @@ use kinora_core::{Command, Micros, PlaybackState};
 use kinora_player::engine::Engine;
 use kinora_player::voicehub::{self, AppOutput};
 use kinora_together::{
-    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback, PeerId, Pending,
-    SyncAction, TogetherService,
+    CodeStatus, DEFAULT_CODE_SERVER, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode,
+    LocalPlayback, PeerId, Pending, SyncAction, TogetherService,
 };
 use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
 use serde_json::{Value, json};
@@ -47,9 +47,25 @@ pub mod op {
 /// How long a room waits for the player's audio device before voice opens one of its own.
 const DEVICE_WAIT: Duration = Duration::from_secs(3);
 
+/// The service with room codes pointed at the default rendezvous server (off until it is deployed).
+pub struct Service(TogetherService);
+
+impl Default for Service {
+    fn default() -> Self {
+        Self(TogetherService::new().with_code_server(DEFAULT_CODE_SERVER))
+    }
+}
+
+impl std::ops::Deref for Service {
+    type Target = TogetherService;
+    fn deref(&self) -> &TogetherService {
+        &self.0
+    }
+}
+
 #[derive(Default)]
 pub struct Together {
-    service: TogetherService,
+    service: Service,
     starting: Option<Pending<HostHandle>>,
     joining: Option<(Pending<GuestHandle>, Option<PathBuf>)>,
     host: Option<HostHandle>,
@@ -294,6 +310,16 @@ impl Player {
         let out = json!({
             "phase": phase,
             "ticket": tg.host.as_ref().map(|h| h.ticket().to_owned()),
+            "code": tg.host.as_ref().and_then(|h| match h.code_status() {
+                CodeStatus::Ready(code) => Some(code.to_string()),
+                _ => None,
+            }),
+            "codeState": tg.host.as_ref().map(|h| match h.code_status() {
+                CodeStatus::Off => "off",
+                CodeStatus::Publishing => "pending",
+                CodeStatus::Ready(_) => "ready",
+                CodeStatus::Failed => "failed",
+            }),
             "room": tg.room_name,
             "syncOnly": tg.sync_only,
             "guests": tg.host.as_ref().map(|h| h.guests().len()),
@@ -511,6 +537,8 @@ impl Player {
                     tg.push_chat(&name, false, text);
                 }
                 HostUiEvent::Reaction { emoji, .. } => tg.reactions.push(emoji),
+                // The poll reads the status directly.
+                HostUiEvent::Code(_) => {}
             }
         }
     }

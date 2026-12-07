@@ -30,9 +30,11 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::bandwidth::{self, BandwidthWarning};
+use crate::code::{CodeClient, CodeError, RoomCode, looks_like_code};
 use crate::fingerprint::fingerprint;
 use crate::guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
 use crate::host::{HostEvent, HostSession, JoinApproval};
+use crate::hostcode::{CodeStatus, HostCode};
 use crate::protocol::{AuthoredSocial, FileMeta, JoinMode, Profile, SocialMessage, Sync};
 use crate::session::decode_ticket;
 use crate::sync::{LocalPlayback, SyncAction, SyncController};
@@ -71,6 +73,8 @@ pub enum HostUiEvent {
         /// `SyncOnly` when the guest already has an identical file.
         mode: JoinMode,
     },
+    /// The room code became available, unavailable or changed.
+    Code(CodeStatus),
     /// The request was withdrawn (timed out or the guest disconnected).
     JoinCancelled {
         /// The guest whose prompt should be dismissed.
@@ -199,10 +203,11 @@ fn spawn_pending<T: Send + 'static>(
 }
 
 /// Entry point. Cheap to create; the Tokio runtime is only built on first use.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TogetherService {
     network: NetworkMode,
     tuning: NetTuning,
+    code_client: Option<Arc<CodeClient>>,
 }
 
 impl TogetherService {
@@ -216,6 +221,7 @@ impl TogetherService {
         Self {
             network,
             tuning: NetTuning::default(),
+            code_client: None,
         }
     }
 
@@ -230,8 +236,24 @@ impl TogetherService {
         self.tuning
     }
 
-    /// Check a pasted ticket without touching the network.
+    /// Use the rendezvous service at `url` for 8-digit room codes. An empty, non-HTTPS or
+    /// placeholder URL leaves codes off: hosts show only the full ticket and guests must paste it.
+    #[must_use]
+    pub fn with_code_server(mut self, url: &str) -> Self {
+        self.code_client = CodeClient::new(url).map(Arc::new);
+        self
+    }
+
+    /// Whether room codes are configured on this service.
+    pub fn codes_enabled(&self) -> bool {
+        self.code_client.is_some()
+    }
+
+    /// Check a pasted ticket or room code without touching the network.
     pub fn validate_ticket(ticket: &str) -> Result<()> {
+        if looks_like_code(ticket) {
+            return Ok(());
+        }
         decode_ticket(ticket).map(|_| ())
     }
 
@@ -243,7 +265,14 @@ impl TogetherService {
     ) -> Result<Pending<HostHandle>> {
         let path = path.as_ref().to_owned();
         let (network, tuning) = (self.network, self.tuning);
-        spawn_pending(HostHandle::start(path, duration_us, network, tuning))
+        let code_client = self.code_client.clone();
+        spawn_pending(HostHandle::start(
+            path,
+            duration_us,
+            network,
+            tuning,
+            code_client,
+        ))
     }
 
     /// Blocking form of [`Self::host_async`]. Do not call from the UI thread.
@@ -270,10 +299,28 @@ impl TogetherService {
         profile: Profile,
         reconnect_key: Option<SecretKey>,
     ) -> Result<Pending<GuestHandle>> {
-        decode_ticket(ticket)?;
+        let code = RoomCode::parse(ticket);
+        if code.is_none() {
+            decode_ticket(ticket)?;
+        }
         let ticket = ticket.to_owned();
         let (network, tuning) = (self.network, self.tuning);
+        let code_client = self.code_client.clone();
         spawn_pending(async move {
+            let ticket = match code {
+                Some(code) => {
+                    let client = code_client.ok_or(CodeError::Unavailable(
+                        "room codes are not available, ask for the full invite".into(),
+                    ))?;
+                    let resolved = tokio::task::spawn_blocking(move || client.resolve(&code))
+                        .await?
+                        .map_err(Error::from)?;
+                    // The service is untrusted: the answer must be a well-formed ticket.
+                    decode_ticket(&resolved)?;
+                    resolved
+                }
+                None => ticket,
+            };
             let local_file = match local_candidate {
                 Some(path) => tokio::task::spawn_blocking(move || fingerprint(path).ok()).await?,
                 None => None,
@@ -330,6 +377,7 @@ pub struct HostHandle {
     wake: async_channel::Receiver<()>,
     pending: PendingApprovals,
     guests: Arc<Mutex<HashSet<PeerId>>>,
+    code: HostCode,
     _forwarder: AbortOnDrop,
 }
 
@@ -358,6 +406,7 @@ impl HostHandle {
         duration_us: Micros,
         network: NetworkMode,
         tuning: NetTuning,
+        code_client: Option<Arc<CodeClient>>,
     ) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
         let pending: PendingApprovals = Arc::default();
@@ -387,6 +436,10 @@ impl HostHandle {
         };
         let session = HostSession::bind_tuned(path, duration_us, network, tuning, approve).await?;
         let ticket = session.ticket()?;
+        let code = HostCode::start(code_client, ticket.clone(), session.ticket_source(), {
+            let bus = bus.clone();
+            move |status| bus.send(HostUiEvent::Code(status))
+        });
         let guests: Arc<Mutex<HashSet<PeerId>>> = Arc::default();
         let mut feed = session.subscribe_events();
         let forwarder = {
@@ -434,6 +487,7 @@ impl HostHandle {
             wake,
             pending,
             guests,
+            code,
             _forwarder: AbortOnDrop(forwarder.abort_handle()),
         })
     }
@@ -441,6 +495,11 @@ impl HostHandle {
     /// The short shareable ticket (`kinora1-...`) to give to guests.
     pub fn ticket(&self) -> &str {
         &self.ticket
+    }
+
+    /// The 8-digit room code's current state. A [`HostUiEvent::Code`] is sent on each change.
+    pub fn code_status(&self) -> CodeStatus {
+        self.code.status()
     }
 
     /// The shared file's name, size, duration and fingerprint.

@@ -13,13 +13,14 @@ use iced::futures::StreamExt;
 use iced::{Subscription, Task};
 use kinora_core::{Command, PlaybackState};
 use kinora_media::ReadSeek;
+use kinora_together::CodeStatus;
 use kinora_together::{
     ConnectionQuality, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback,
     NetworkMode, PeerId, Pending, ReadCanceller, Route, TogetherService,
 };
 
 use super::{App, Message, View};
-use crate::room::{self, ChatError, HostSync, Phase, Quality, Room, SEEK_COOLDOWN};
+use crate::room::{self, ChatError, CodeView, HostSync, Phase, Quality, Room, SEEK_COOLDOWN};
 use crate::{bg, urls};
 
 const HOST_HEARTBEAT: Duration = Duration::from_secs(1);
@@ -49,7 +50,10 @@ pub enum Msg {
     TicketInput(String),
     Paste,
     Pasted(Option<String>),
+    /// Copy the full `kinora1-...` ticket.
     CopyInvite,
+    /// Copy the 8-digit room code.
+    CopyCode,
     Allow(String),
     Deny(String),
     Send,
@@ -120,7 +124,7 @@ impl std::fmt::Debug for State {
 }
 
 impl State {
-    pub fn new(tuning: kinora_together::NetTuning) -> Self {
+    pub fn new(tuning: kinora_together::NetTuning, code_server: &str) -> Self {
         let network = if std::env::var_os("KINORA_TOGETHER_LOOPBACK").is_some_and(|v| v == "1") {
             NetworkMode::Loopback
         } else {
@@ -131,7 +135,9 @@ impl State {
             ticket_input: String::new(),
             error: None,
             picker: false,
-            service: TogetherService::with_network(network).with_tuning(tuning),
+            service: TogetherService::with_network(network)
+                .with_tuning(tuning)
+                .with_code_server(code_server),
             generation: 0,
             starting: None,
             joining: None,
@@ -154,7 +160,7 @@ impl State {
 
     /// New rooms use `tuning`; a room being hosted also takes the new send cap at once.
     pub(super) fn apply_tuning(&mut self, tuning: kinora_together::NetTuning) {
-        self.service = self.service.with_tuning(tuning);
+        self.service = self.service.clone().with_tuning(tuning);
         if let Some(host) = &self.host {
             host.movie().set_send_cap(tuning);
         }
@@ -176,6 +182,15 @@ impl State {
         } else {
             true
         }
+    }
+}
+
+fn code_view(status: CodeStatus) -> CodeView {
+    match status {
+        CodeStatus::Off => CodeView::Off,
+        CodeStatus::Publishing => CodeView::Pending,
+        CodeStatus::Ready(code) => CodeView::Ready(code.to_string()),
+        CodeStatus::Failed => CodeView::Failed,
     }
 }
 
@@ -520,6 +535,12 @@ impl App {
                     return iced::clipboard::write(ticket);
                 }
             }
+            Msg::CopyCode => {
+                if let CodeView::Ready(code) = self.tg.room.code.clone() {
+                    self.together_toast("Room code copied. Send it to your friend.");
+                    return iced::clipboard::write(code);
+                }
+            }
             Msg::Allow(id) => self.answer_join(&id, true),
             Msg::Deny(id) => self.answer_join(&id, false),
             Msg::Send => self.send_chat(),
@@ -559,6 +580,7 @@ impl App {
             Ok(host) => {
                 let name = host.file_meta().name.clone();
                 self.tg.room.started(host.ticket().to_owned(), name);
+                self.tg.room.code = code_view(host.code_status());
                 self.tg.host_sync.reset();
                 self.tg.generation += 1;
                 #[cfg(debug_assertions)]
@@ -640,6 +662,7 @@ impl App {
                         room.push_chat(label, false, text, now);
                     }
                     HostUiEvent::Reaction { peer: _, emoji } => room.add_reaction(emoji, now),
+                    HostUiEvent::Code(status) => room.code = code_view(status),
                 }
             }
         }
@@ -706,11 +729,12 @@ impl App {
         }
         let ticket = self.tg.ticket_input.trim().to_owned();
         if ticket.is_empty() {
-            self.tg.error = Some("Paste the invite code your friend sent you.");
+            self.tg.error = Some("Enter the room code or paste the invite your friend sent you.");
             return;
         }
         if TogetherService::validate_ticket(&ticket).is_err() {
-            self.tg.error = Some("That invite code doesn't look right. Copy it again.");
+            self.tg.error =
+                Some("That code doesn't look right. Check it or copy the invite again.");
             return;
         }
         let candidate = self.local_file();

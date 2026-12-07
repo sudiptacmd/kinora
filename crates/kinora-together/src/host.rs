@@ -67,6 +67,18 @@ pub enum HostEvent {
     },
 }
 
+fn ticket_for(endpoint: &Endpoint, network: NetworkMode) -> Result<String> {
+    let mut addr = endpoint.addr();
+    if network == NetworkMode::Loopback {
+        for socket in endpoint.bound_sockets() {
+            if socket.ip().is_loopback() {
+                addr = addr.with_ip_addr(socket);
+            }
+        }
+    }
+    encode_ticket(&addr)
+}
+
 /// Running host. Dropping this handle closes the session and all guest connections.
 #[derive(Debug)]
 pub struct HostSession {
@@ -198,15 +210,13 @@ impl HostSession {
 
     /// Encode the endpoint's current addresses into a shareable ticket.
     pub fn ticket(&self) -> Result<String> {
-        let mut addr = self.endpoint.addr();
-        if self.network == NetworkMode::Loopback {
-            for socket in self.endpoint.bound_sockets() {
-                if socket.ip().is_loopback() {
-                    addr = addr.with_ip_addr(socket);
-                }
-            }
-        }
-        encode_ticket(&addr)
+        ticket_for(&self.endpoint, self.network)
+    }
+
+    /// A handle that re-reads the current ticket without borrowing the session.
+    pub(crate) fn ticket_source(&self) -> impl Fn() -> Result<String> + Send + 'static + use<> {
+        let (endpoint, network) = (self.endpoint.clone(), self.network);
+        move || ticket_for(&endpoint, network)
     }
 
     /// Live room administration, roster and A/V transport.

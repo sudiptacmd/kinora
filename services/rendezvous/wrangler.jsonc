@@ -1,0 +1,17 @@
+{
+  "name": "kinora-rendezvous",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  // Never log: tickets are the payload. Keep observability off.
+  "observability": { "enabled": false },
+  "kv_namespaces": [
+    // Replace with ids from `wrangler kv namespace create ROOMS` (see README).
+    { "binding": "ROOMS", "id": "REPLACE_WITH_KV_NAMESPACE_ID", "preview_id": "REPLACE_WITH_KV_PREVIEW_ID" }
+  ],
+  "ratelimits": [
+    // Lookups: 30 per minute per IP (per Cloudflare location).
+    { "name": "LOOKUP_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
+    // Publish/refresh/delete: 20 per minute per IP.
+    { "name": "WRITE_LIMITER", "namespace_id": "1002", "simple": { "limit": 20, "period": 60 } }
+  ]
+}
