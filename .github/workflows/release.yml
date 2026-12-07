@@ -126,7 +126,7 @@ jobs:
             echo "targets=$targets"; echo "desktop=$desktop"; echo "android=$android"; } >> "$GITHUB_OUTPUT"
           echo "publish=$publish tag=$tag ref=$ref draft=$draft targets=$targets"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.meta.outputs.ref }}
           persist-credentials: false
@@ -159,7 +159,7 @@ jobs:
           - { arch: x86_64,  runner: ubuntu-24.04,     btbn: linux64 }
           - { arch: aarch64, runner: ubuntu-24.04-arm, btbn: linuxarm64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -268,7 +268,7 @@ jobs:
       # Overrides rust-toolchain.toml's plain "stable" so the host triple matches the runner.
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -385,7 +385,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -481,7 +481,7 @@ jobs:
     if: ${{ needs.prepare.outputs.desktop == 'true' }}
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
       - uses: actions/download-artifact@v4
@@ -540,7 +540,7 @@ jobs:
       PUBLISH: ${{ needs.prepare.outputs.publish }}
       DESKTOP: ${{ needs.prepare.outputs.desktop }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
 
@@ -742,7 +742,7 @@ jobs:
       id-token: write      # sigstore signing for the attestation
       attestations: write  # store the attestation
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
 
