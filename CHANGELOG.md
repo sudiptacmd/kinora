@@ -6,6 +6,23 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Watch Together room codes: hosts share a short code such as `ABCD-1234` instead of the long invite. Guests can type
+  the code or paste the full invite, which still works as a fallback. Codes expire after 12 hours and the host still
+  approves every join.
+- Hosts can let guests control playback (play, pause, seek, skip). It is off by default, and the host sees who did what.
+- The Watch Together panel shows whether each connection is direct or relayed, and through which region.
+- Settings → Watch Together → Network: relay region, send cap (Auto, Off or a fixed rate), opening burst, read-ahead
+  and QUIC buffer sizes, with Reset.
+- Releases now include the signed Android APK (`Kinora-<version>-android-arm64.apk`).
+
+### Changed
+- Kinora picks the nearest relay for each room instead of iroh's default choice. Relayed sessions between nearby
+  people (for example both in South Asia) no longer cross an ocean twice.
+- On relayed connections the host paces the movie to each guest's measured speed, so voice and cameras no longer
+  wait behind movie bursts.
+- Larger default QUIC windows (4 MiB send, 1 MiB per stream) keep long-distance links from capping the movie rate.
+
 ## [0.5.0] - 2026-12-06
 
 Linux is stable in this release. The Windows and macOS builds are beta.

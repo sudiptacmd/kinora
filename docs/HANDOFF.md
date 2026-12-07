@@ -138,6 +138,19 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
 5. Older gaps: 24 MP JPEG 80 ms target; photo switch blank frame; macOS HTTP stall test ignored.
 
 ## 7. Session log
+- 2026-12-08 (v0.6.0) — Branch `net-tuning` merged to main and released as v0.6.0 (desktop + Android APK, no Android
+  webcams yet). Contents: (1) connection path indicator + nearest-relay pinning (`path.rs`, `relay.rs`, one-relay
+  `RelayMap`; guests can still dial a host relay outside their map, see relay.rs comment); (2) relayed send cap and
+  tunable QUIC windows (`tuning.rs` `NetTuning`, config `[together_net]`, Settings -> Watch Together -> Network; send cap
+  applies live); (3) guest playback control (`PlaybackRequest`, host toggle, feature bit 1<<2); (4) 8-hex room codes
+  via the Cloudflare Worker `services/rendezvous` (deployed to the Sudiptadevelopermain account, workers.dev URL, Wrangler
+  OAuth limited to Workers/KV); (5) release workflow builds the signed Android APK (`targets` input all/desktop/android;
+  signing secrets ANDROID_* set on the repo). Build-only release run 47937301169 green on all targets incl. Android.
+  Workspace tests: 614 pass; `camera_sandbox` overload and `http_stall_emits_buffering_and_recovers` fail only under
+  load/memory caps and pass alone (kinora-media untouched). Not verified: any of this on a real relayed session, two
+  real machines, Android on a device. Memory: this PC (16 GB) crashed the Claude app once with 4 parallel agent builds;
+  run heavy builds through a memory-capped `systemd-run --user --scope -p MemoryMax=...` and one at a time.
+  Next: Android-only v0.6.1 with webcams (agent worktree `agent-a50790fbde34346d1`).
 - 2026-12-08 (network diagnosis, no code changed) — Owner hosted a live v0.5.0 session with a guest in the same region;
   movie stutters, voice/camera lag. Host Wi-Fi is fine (-45 dBm, 780 Mbit/s). There was no direct path: all traffic went
   over one TCP socket to iroh relay `use1` (~280 ms RTT, so about 2x that guest->US->host), even though `aps1` connects
