@@ -37,7 +37,7 @@ sonora = "0.3"
 earshot = "2"
 iced = { version = "0.14", default-features = false, features = ["smol"] }
 wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "wgsl"] }
-iroh = "1.5"
+iroh = { version = "1.5", features = ["unstable-net-report"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
 rfd = "0.18"
 trash = "5"

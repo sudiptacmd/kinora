@@ -53,6 +53,30 @@ fn route_text(quality: Option<Quality>) -> String {
     }
 }
 
+/// Friendly name of an iroh relay region; unknown names are shown as they are.
+fn region_name(code: &str) -> &str {
+    match code {
+        "use1" => "US East",
+        "usw1" => "US West",
+        "euc1" => "Europe",
+        "aps1" => "Asia-Pacific",
+        other => other,
+    }
+}
+
+/// "Direct" or "Relayed via <region>"; nothing until the route is known.
+fn path_text(path: kinora_core::rt::LinkPath) -> Option<String> {
+    use kinora_core::rt::LinkPath;
+    match path {
+        LinkPath::Unknown => None,
+        LinkPath::Direct => Some("Direct".into()),
+        LinkPath::Relay(region) => Some(match region_name(region.as_str()) {
+            "" => "Relayed".into(),
+            name => format!("Relayed via {name}"),
+        }),
+    }
+}
+
 /// Throughput as Mbit/s, or kbit/s below one megabit.
 fn speed_text(bps: u64) -> String {
     if bps >= 1_000_000 {
@@ -303,9 +327,10 @@ impl App {
                     t.text,
                 ));
             for p in guests {
+                let path = path_text(p.path).map_or(String::new(), |t| format!(" · {t}"));
                 col = col.push(txt(
                     format!(
-                        "{}: {} ms · {} loss · ↑ {} ↓ {}",
+                        "{}: {} ms · {} loss{path} · ↑ {} ↓ {}",
                         p.name,
                         p.rtt_ms,
                         loss_text(p.link.loss),
@@ -334,7 +359,11 @@ impl App {
                     t.text,
                 ))
                 .push(txt(
-                    format!("Ping {ping}  ·  Loss {}", loss_text(q.link.loss)),
+                    format!(
+                        "Ping {ping}  ·  Loss {}{}",
+                        loss_text(q.link.loss),
+                        path_text(q.path).map_or(String::new(), |t| format!("  ·  {t}")),
+                    ),
                     t.sm,
                     if q.link.loss > 0.05 {
                         t.danger

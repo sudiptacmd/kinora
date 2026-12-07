@@ -350,6 +350,10 @@ where
                         incoming.await.map_err(Error::transport)
                     }).await;
                     if let Ok(connection) = connection {
+                        crate::path::watch(
+                            connection.clone(),
+                            format!("guest {}", connection.remote_id().fmt_short()),
+                        );
                         let connection = CloseConnection(connection);
                         let result = serve_guest(&connection.0, &shared).await;
                         close_on_error(&connection.0, &result);

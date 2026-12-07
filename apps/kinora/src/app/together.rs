@@ -224,6 +224,7 @@ fn wake_stream(
 
 fn quality_of(q: &ConnectionQuality) -> Quality {
     Quality {
+        path: q.path,
         direct: match q.route {
             Route::Direct => Some(true),
             Route::Relay => Some(false),

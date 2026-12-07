@@ -76,6 +76,8 @@ pub struct Floating {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quality {
     pub direct: Option<bool>,
+    /// Direct, or through which relay.
+    pub path: kinora_core::rt::LinkPath,
     pub rtt_ms: Option<u32>,
     pub buffered_bytes: u64,
     /// Current upload and download speed and recent packet loss of the connection.

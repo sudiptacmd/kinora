@@ -104,6 +104,8 @@ pub struct GuestSession {
 pub struct ConnectionQuality {
     /// Direct IP path or relayed.
     pub route: Route,
+    /// Direct or relayed, and through which relay (see [`crate::PathKind`]).
+    pub path: kinora_core::rt::LinkPath,
     /// Transport round-trip time of the selected path, when known.
     pub path_rtt: Option<Duration>,
     /// Latest application-level clock estimate (offset and RTT).
@@ -186,6 +188,7 @@ impl GuestSession {
                     .map_err(Error::transport)
             })
             .await?;
+            crate::path::watch(connection.clone(), "host".to_owned());
             Self::join(endpoint, CloseConnection(connection), options, profile).await
         })
         .await
@@ -375,6 +378,7 @@ impl GuestSession {
             sent_packets: totals.sent_packets,
             lost_packets: totals.lost_packets,
             route,
+            path: crate::path::path_kind(&self.connection).link_path(),
             path_rtt,
             clock: self.clock_estimate(),
             buffered_ahead_bytes,

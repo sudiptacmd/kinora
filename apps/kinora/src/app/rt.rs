@@ -67,6 +67,8 @@ pub struct Participant {
     pub cam_limit: CamLimit,
     /// Host only: speed and loss of this guest's connection to me.
     pub link: kinora_core::rt::LinkRates,
+    /// Host only: how this guest's connection reaches me.
+    pub path: kinora_core::rt::LinkPath,
     /// Smoothed speaking ring, 0.0 to 1.0.
     pub ring: f32,
 }
@@ -90,6 +92,7 @@ impl Participant {
             cam_cap: None,
             cam_limit: CamLimit::Full,
             link: kinora_core::rt::LinkRates::default(),
+            path: kinora_core::rt::LinkPath::Unknown,
             ring: 0.0,
         }
     }
@@ -1426,6 +1429,7 @@ impl State {
             part.host = p.id.is_host();
             part.signal = live::quality_of_route(p.route_quality.rtt_ms, p.route_quality.loss);
             part.rtt_ms = p.route_quality.rtt_ms;
+            part.path = p.route_quality.path;
             if !you && !p.id.is_host() {
                 part.link = self
                     .link_meters
@@ -1661,6 +1665,7 @@ impl App {
             self.tg.room.in_sync = true;
             self.tg.room.quality = Some(crate::room::Quality {
                 direct: Some(true),
+                path: kinora_core::rt::LinkPath::Direct,
                 rtt_ms: Some(34),
                 buffered_bytes: 14 * 1_048_576,
                 link: kinora_core::rt::LinkRates {

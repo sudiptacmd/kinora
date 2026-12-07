@@ -15,7 +15,7 @@ kinora-core.workspace = true
 postcard.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true
 
 [lints]

@@ -492,6 +492,21 @@ impl Room {
         self.0.changes.send_modify(|_| {});
     }
 
+    /// Route of the connection to the guest with this endpoint id (host only).
+    pub(crate) fn path_of(&self, endpoint: EndpointId) -> crate::path::PathKind {
+        let data = self.data();
+        match &data.role {
+            Role::Host(host) => host
+                .peers
+                .values()
+                .find(|peer| peer.endpoint == endpoint)
+                .map_or(crate::path::PathKind::Unknown, |peer| {
+                    crate::path::path_kind(&peer.link.connection)
+                }),
+            _ => crate::path::PathKind::Unknown,
+        }
+    }
+
     pub(crate) fn update_link(&self, id: ParticipantId, mut stats: LinkStats) {
         let mut data = self.data();
         if let Ok(peer) = data.peer_mut(id) {

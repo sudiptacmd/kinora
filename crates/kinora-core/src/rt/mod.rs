@@ -278,9 +278,53 @@ impl PriorityClass {
     }
 }
 
+/// Short relay name (`aps1`, `use1`) stored inline so [`LinkStats`] stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RelayRegion {
+    len: u8,
+    bytes: [u8; Self::MAX],
+}
+
+impl RelayRegion {
+    const MAX: usize = 7;
+
+    /// Keeps the first seven ASCII letters, digits and dashes of `name`.
+    pub fn new(name: &str) -> Self {
+        let mut out = Self::default();
+        for b in name
+            .bytes()
+            .filter(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            if usize::from(out.len) == Self::MAX {
+                break;
+            }
+            out.bytes[usize::from(out.len)] = b.to_ascii_lowercase();
+            out.len += 1;
+        }
+        out
+    }
+
+    pub fn as_str(&self) -> &str {
+        // Only ASCII bytes are ever stored.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+/// Route a connection currently sends on (local only; see `kinora_together::PathKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkPath {
+    #[default]
+    Unknown,
+    Direct,
+    Relay(RelayRegion),
+}
+
 /// Connection quality sample used by the host governor and guest ABR.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct LinkStats {
+    /// Route of the connection (local only, never sent).
+    #[serde(skip)]
+    pub path: LinkPath,
     pub goodput_bps: u64,
     pub rtt_ms: u32,
     pub loss: f32,
@@ -705,5 +749,19 @@ mod link_meter_tests {
             "loss must fade once the link is clean: {last:?}"
         );
         assert!(last.up_bps < 10_000);
+    }
+}
+
+#[cfg(test)]
+mod relay_region_tests {
+    use super::*;
+
+    #[test]
+    fn region_keeps_short_ascii_names() {
+        assert_eq!(RelayRegion::new("aps1").as_str(), "aps1");
+        assert_eq!(RelayRegion::new("USE1").as_str(), "use1");
+        assert_eq!(RelayRegion::new("a.b c").as_str(), "abc");
+        assert_eq!(RelayRegion::new("averyverylongname").as_str().len(), 7);
+        assert_eq!(RelayRegion::default().as_str(), "");
     }
 }
