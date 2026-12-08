@@ -267,3 +267,4 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   decodes host camera (0 errors), encodes and sends (145 frames, 0 errors); desktop roster shows the guest camera on, ~250 kbit/s
   incoming, 0 camera decode errors at debug level; sync 15-18 ms, direct path. NOT visually confirmed: the phone's picture on the
   desktop tile and its orientation (debug screenshots don't include camera tiles). Follow-up: the encode runs on the main thread.
+  Released as Android-only v0.6.1 (Cut release, targets=android; APK only, not marked Latest, v0.6.0 stays Latest).
