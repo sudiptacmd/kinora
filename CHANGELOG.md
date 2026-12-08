@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
 ### Added
 - Android: webcams in Watch Together. Turn your camera on, switch front/rear, and see everyone's camera in movable
   tiles over the movie (tap to enlarge, hide anyone with the eye button).
@@ -164,7 +166,8 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/sudiptacmd/kinora/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/sudiptacmd/kinora/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sudiptacmd/kinora/compare/v0.2.3...v0.5.0
 [0.2.3]: https://github.com/sudiptacmd/kinora/compare/v0.2.2...v0.2.3
