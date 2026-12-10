@@ -6,6 +6,8 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
 ### Added
 - Watch Together guests keep fetching the movie ahead of the playhead until they have all of it, so a weak or
   patchy connection no longer stalls the movie once enough is downloaded. The fetched part shows on the seek bar.
@@ -192,7 +194,8 @@ First public beta.
 ### Fixed
 - Recent-media thumbnails no longer show a blank white title card.
 
-[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/sudiptacmd/kinora/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/sudiptacmd/kinora/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/sudiptacmd/kinora/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/sudiptacmd/kinora/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/sudiptacmd/kinora/compare/v0.2.3...v0.5.0
