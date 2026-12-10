@@ -226,9 +226,14 @@ pub(crate) fn video_lifetime(keyframe: bool) -> Duration {
     })
 }
 
-/// No initial range burst. A slow read or a missed scheduling tick does not bank credit.
+/// No initial range burst. A slow read or a long stall does not bank credit, but a wake-up up to
+/// one timer tick late is made up: Windows sleeps in ~15.6 ms steps, and without this every short
+/// sleep loses time and the stream runs far below its rate.
 #[derive(Debug)]
 pub(crate) struct Pacer(pub(crate) tokio::time::Instant);
+
+/// Lateness the pacer catches up on (one Windows timer tick).
+const PACER_SLACK: Duration = Duration::from_millis(16);
 
 impl Pacer {
     pub(crate) fn reserve(
@@ -237,7 +242,9 @@ impl Pacer {
         bytes: usize,
         bps: u64,
     ) -> tokio::time::Instant {
-        self.0 = self.0.max(now) + Duration::from_secs_f64(bytes as f64 * 8.0 / bps.max(1) as f64);
+        let floor = now.checked_sub(PACER_SLACK).unwrap_or(now);
+        self.0 =
+            self.0.max(floor) + Duration::from_secs_f64(bytes as f64 * 8.0 / bps.max(1) as f64);
         self.0
     }
 }
