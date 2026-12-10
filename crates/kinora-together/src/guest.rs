@@ -995,6 +995,8 @@ struct RangeDownloads {
     cancelled: Arc<AtomicBool>,
     stats: Arc<RemoteStats>,
     prefetch: Arc<Prefetch>,
+    /// Blocks past the playhead that may stay in RAM; later ones are read back from disk.
+    hot_blocks: u64,
     state: Mutex<RangeState>,
 }
 
@@ -1089,6 +1091,7 @@ impl RemoteFile {
             cancelled: Arc::new(AtomicBool::new(false)),
             stats,
             prefetch,
+            hot_blocks: readahead,
             state: Mutex::new(RangeState {
                 cache: BlockCache::new(options.cache_capacity),
                 pending: HashMap::new(),
@@ -1387,32 +1390,49 @@ impl RangeDownloads {
         self.runtime.spawn(async move {
             let range = Range { offset, len };
             let result = download_block(&connection, range, urgent, &stats, cancel_rx).await;
-            if let (Some(Ok(block)), Some(owner)) = (&result, owner.upgrade()) {
-                owner.store_block(index, block);
-            }
+            let on_disk = match (&result, owner.upgrade()) {
+                (Some(Ok(block)), Some(owner)) => owner.store_block(index, block),
+                _ => false,
+            };
             if let Some(owner) = owner.upgrade() {
-                owner.finish_fetch(index, result);
+                owner.finish_fetch(index, result, on_disk);
             }
         });
     }
 
     /// Keep a fetched block on disk, unless the disk guard says the cache must stop growing
     /// (the block then lives only in the bounded hot cache, as before the disk cache existed).
-    fn store_block(&self, index: u64, block: &Bytes) {
+    /// Returns whether the block is now on disk.
+    fn store_block(&self, index: u64, block: &Bytes) -> bool {
         let Some(store) = self.prefetch.store() else {
-            return;
+            return false;
         };
-        if !store.is_writable() || store.contains(index) {
-            return;
+        if store.contains(index) {
+            return true;
+        }
+        if !store.is_writable() {
+            return false;
         }
         let allowed = store.guard().allows(block.len() as u64);
         self.prefetch.note_disk(allowed);
-        if allowed && let Err(error) = store.write(index, block) {
-            tracing::warn!(target: "kinora::prefetch", %error, "disk cache write failed; continuing in memory");
+        if !allowed {
+            return false;
+        }
+        match store.write(index, block) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(target: "kinora::prefetch", %error, "disk cache write failed; continuing in memory");
+                false
+            }
         }
     }
 
-    fn finish_fetch(self: &Arc<Self>, index: u64, result: Option<io::Result<Bytes>>) {
+    fn finish_fetch(
+        self: &Arc<Self>,
+        index: u64,
+        result: Option<io::Result<Bytes>>,
+        on_disk: bool,
+    ) {
         let mut state = self.lock();
         state.pending.remove(&index);
         let Some(result) = result else {
@@ -1421,7 +1441,17 @@ impl RangeDownloads {
         };
         let downloaded = result.is_ok();
         if let Ok(block) = &result {
-            state.cache.insert(index, block.clone());
+            // Background blocks far past the playhead live only on disk, so RAM stays at the
+            // read-ahead window however much of the movie has been fetched.
+            let playhead = state.position / BLOCK_SIZE as u64;
+            let near = index <= playhead.saturating_add(self.hot_blocks);
+            let demanded = state
+                .demand
+                .as_ref()
+                .is_some_and(|demand| demand.index == index);
+            if !on_disk || near || demanded {
+                state.cache.insert(index, block.clone());
+            }
             self.update_health(&state);
         }
         if let Some(demand) = state.demand.take_if(|demand| demand.index == index) {
