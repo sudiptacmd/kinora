@@ -894,6 +894,7 @@ impl GuestHandle {
 
     fn start(mut session: GuestSession, plan: Option<ReconnectPlan>) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
+        let social = session.take_social_feed();
         let shared = Arc::new(GuestShared {
             file_meta: session.file_meta().clone(),
             reconnect_key: session.reconnect_key(),
@@ -905,7 +906,7 @@ impl GuestHandle {
             leaving: AtomicBool::new(false),
         });
         *shared.session() = Some(session);
-        let forwarder = tokio_spawn(run_guest(Arc::clone(&shared), bus, plan))?;
+        let forwarder = tokio_spawn(run_guest(Arc::clone(&shared), bus, plan, social))?;
         Ok(Self {
             shared,
             events,
@@ -1058,7 +1059,12 @@ impl GuestHandle {
 }
 
 /// Forward a guest's events and, when a plan exists, rejoin after a dropped connection.
-async fn run_guest(shared: Arc<GuestShared>, bus: Bus<GuestUiEvent>, plan: Option<ReconnectPlan>) {
+async fn run_guest(
+    shared: Arc<GuestShared>,
+    bus: Bus<GuestUiEvent>,
+    plan: Option<ReconnectPlan>,
+    mut first_social: Option<broadcast::Receiver<SocialMessage>>,
+) {
     let mut ticket = plan.as_ref().map(|plan| plan.ticket.clone());
     loop {
         let (mut sync_feed, mut social, connection, mut noted) = {
@@ -1066,7 +1072,9 @@ async fn run_guest(shared: Arc<GuestShared>, bus: Bus<GuestUiEvent>, plan: Optio
             let Some(session) = guard.as_ref() else { break };
             (
                 session.subscribe_sync(),
-                session.subscribe_social(),
+                first_social
+                    .take()
+                    .unwrap_or_else(|| session.subscribe_social()),
                 session.connection(),
                 session.close_noted(),
             )
@@ -1105,7 +1113,7 @@ async fn run_guest(shared: Arc<GuestShared>, bus: Bus<GuestUiEvent>, plan: Optio
             }
             ticket.as_deref().is_some_and(|t| t != plan.ticket)
         };
-        let Some(next) = rejoin(
+        let Some((next, feed)) = rejoin(
             &shared,
             &bus,
             plan,
@@ -1117,6 +1125,7 @@ async fn run_guest(shared: Arc<GuestShared>, bus: Bus<GuestUiEvent>, plan: Optio
             break;
         };
         ticket = Some(next);
+        first_social = feed;
     }
     shared.set_state(LinkState::Lost);
     bus.send(GuestUiEvent::Disconnected);
@@ -1130,7 +1139,7 @@ async fn rejoin(
     plan: &ReconnectPlan,
     ticket: String,
     announced: bool,
-) -> Option<String> {
+) -> Option<(String, Option<broadcast::Receiver<SocialMessage>>)> {
     let lost_at = Instant::now();
     if let Some(session) = shared.session().as_mut() {
         session.hand_off_cache();
@@ -1162,6 +1171,7 @@ async fn rejoin(
                 if shared.leaving.load(Ordering::Acquire) {
                     return None;
                 }
+                let feed = fresh.take_social_feed();
                 let reader = fresh.take_remote_file();
                 let sync = fresh.subscribe_sync();
                 let latest = *sync.borrow();
@@ -1176,7 +1186,7 @@ async fn rejoin(
                 } else {
                     bus.poke();
                 }
-                return Some(ticket);
+                return Some((ticket, feed));
             }
             Ok(Err(error)) => {
                 tracing::debug!(%error, attempt, "Together guest redial failed");

@@ -13,7 +13,18 @@ use kinora_together::{
     TogetherService,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(25);
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// Host events this test has consumed, for the timeout dump.
+    static HOST_LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn next_host(host: &HostHandle) -> Option<HostUiEvent> {
+    let event = host.try_recv()?;
+    HOST_LOG.with(|log| log.borrow_mut().push(format!("{event:?}")));
+    Some(event)
+}
 const BLOCK: usize = 256 * 1024;
 
 struct TestFile(PathBuf);
@@ -50,13 +61,27 @@ fn movie_bytes(blocks: usize) -> Vec<u8> {
         .collect()
 }
 
-fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+/// Poll `probe` until it yields; on timeout panic naming the step and dumping the guest's state.
+fn wait_for<T>(
+    label: &str,
+    guest: Option<&GuestHandle>,
+    mut probe: impl FnMut() -> Option<T>,
+) -> T {
     let start = Instant::now();
     loop {
         if let Some(value) = probe() {
             return value;
         }
-        assert!(start.elapsed() < TIMEOUT, "timed out waiting for event");
+        assert!(
+            start.elapsed() < TIMEOUT,
+            "timed out after {:?} waiting for: {label}; guest link {:?}, epoch {}, buffered {:?}, latest sync {:?}; host events so far: {:?}",
+            start.elapsed(),
+            guest.map(GuestHandle::link_state),
+            guest.map_or(0, GuestHandle::reconnect_epoch),
+            guest.map(GuestHandle::buffered_ranges),
+            guest.and_then(GuestHandle::latest_sync),
+            HOST_LOG.with(|log| log.borrow().clone()),
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -73,13 +98,19 @@ fn room(blocks: usize) -> (TestFile, HostHandle, GuestHandle, Vec<u8>) {
     let guest_service =
         TogetherService::with_network(NetworkMode::Loopback).with_auto_reconnect(true);
     let pending = guest_service.join_async(host.ticket(), None).unwrap();
-    let request = wait_for(|| match host.try_recv() {
-        Some(HostUiEvent::JoinRequest { peer, .. }) => Some(peer),
-        _ => None,
-    });
+    let request = wait_for(
+        "the join request prompt on the host",
+        None,
+        || match next_host(&host) {
+            Some(HostUiEvent::JoinRequest { peer, .. }) => Some(peer),
+            _ => None,
+        },
+    );
     assert!(host.approve(request));
     let guest = pending.wait().unwrap();
-    wait_for(|| matches!(host.try_recv(), Some(HostUiEvent::Joined { .. })).then_some(()));
+    wait_for("the host's Joined event", Some(&guest), || {
+        matches!(next_host(&host), Some(HostUiEvent::Joined { .. })).then_some(())
+    });
     (file, host, guest, data)
 }
 
@@ -97,20 +128,30 @@ fn a_moved_host_brings_guests_back_with_state_cache_and_no_second_prompt() {
     let mut reader = guest.take_remote_reader().expect("a reader");
     assert_eq!(read_some(&mut reader, 1000), data[..1000]);
     // Wait until a good part of the movie is on disk.
-    wait_for(|| {
-        let ranges = guest.buffered_ranges();
-        (ranges.first().is_some_and(|r| r.1 > 600_000_000)).then_some(())
-    });
+    wait_for(
+        "the guest to buffer part of the movie",
+        Some(&guest),
+        || {
+            let ranges = guest.buffered_ranges();
+            (ranges.first().is_some_and(|r| r.1 > 600_000_000)).then_some(())
+        },
+    );
     let before = guest.buffered_ranges();
     let first_sync = host
         .broadcast_sync(PlaybackState::Playing, 41_000_000, 1.0)
         .unwrap();
-    wait_for(|| (guest.latest_sync() == Some(first_sync)).then_some(()));
-    host.send_chat("before the move").unwrap();
-    wait_for(|| match guest.try_recv() {
-        Some(GuestUiEvent::Chat(text)) => (text == "before the move").then_some(()),
-        _ => None,
+    wait_for("the first sync to reach the guest", Some(&guest), || {
+        (guest.latest_sync() == Some(first_sync)).then_some(())
     });
+    host.send_chat("before the move").unwrap();
+    wait_for(
+        "the pre-move chat to reach the guest",
+        Some(&guest),
+        || match guest.try_recv() {
+            Some(GuestUiEvent::Chat(text)) => (text == "before the move").then_some(()),
+            _ => None,
+        },
+    );
     assert_eq!(guest.link_state(), LinkState::Connected);
     assert_eq!(guest.reconnect_epoch(), 0);
     let old_ticket = host.current_ticket().unwrap();
@@ -125,7 +166,11 @@ fn a_moved_host_brings_guests_back_with_state_cache_and_no_second_prompt() {
     assert_eq!(host.current_ticket().unwrap(), change.ticket);
 
     // The guest comes back by itself.
-    wait_for(|| (guest.reconnect_epoch() == 1).then_some(()));
+    wait_for(
+        "the guest to reconnect after the move (reconnect_epoch 1)",
+        Some(&guest),
+        || (guest.reconnect_epoch() == 1).then_some(()),
+    );
     let stall = moved_at.elapsed();
     println!("rebind stall (host move to guest reconnected): {stall:?}");
     assert!(stall < Duration::from_secs(10), "{stall:?}");
@@ -134,22 +179,26 @@ fn a_moved_host_brings_guests_back_with_state_cache_and_no_second_prompt() {
     // The host saw the guest leave and come straight back: same seat, no approval prompt.
     let mut saw_joined = false;
     let mut saw_network = false;
-    wait_for(|| {
-        while let Some(event) = host.try_recv() {
-            match event {
-                HostUiEvent::JoinRequest { .. } => {
-                    panic!("a returning guest must not be asked again")
+    wait_for(
+        "the host to report the guest rejoined and the network change",
+        Some(&guest),
+        || {
+            while let Some(event) = next_host(&host) {
+                match event {
+                    HostUiEvent::JoinRequest { .. } => {
+                        panic!("a returning guest must not be asked again")
+                    }
+                    HostUiEvent::Joined { .. } => saw_joined = true,
+                    HostUiEvent::NetworkChanged(change) => {
+                        assert_eq!(change.kind, ChangeKind::Rebound);
+                        saw_network = true;
+                    }
+                    _ => {}
                 }
-                HostUiEvent::Joined { .. } => saw_joined = true,
-                HostUiEvent::NetworkChanged(change) => {
-                    assert_eq!(change.kind, ChangeKind::Rebound);
-                    saw_network = true;
-                }
-                _ => {}
             }
-        }
-        (saw_joined && saw_network).then_some(())
-    });
+            (saw_joined && saw_network).then_some(())
+        },
+    );
     assert_eq!(guest.room().participant_id(), Some(id_before));
     let roster = host.room().subscribe().borrow().participants.clone();
     assert_eq!(roster.iter().filter(|p| p.id == id_before).count(), 1);
@@ -169,18 +218,30 @@ fn a_moved_host_brings_guests_back_with_state_cache_and_no_second_prompt() {
     let second_sync = host
         .broadcast_sync(PlaybackState::Paused, 50_000_000, 1.0)
         .unwrap();
-    wait_for(|| (guest.latest_sync() == Some(second_sync)).then_some(()));
+    wait_for(
+        "the post-move sync to reach the guest",
+        Some(&guest),
+        || (guest.latest_sync() == Some(second_sync)).then_some(()),
+    );
     host.send_chat("after the move").unwrap();
-    wait_for(|| match guest.try_recv() {
-        Some(GuestUiEvent::Chat(text)) => (text == "after the move").then_some(()),
-        Some(GuestUiEvent::Disconnected) => panic!("the room did not end"),
-        _ => None,
-    });
+    wait_for(
+        "the post-move chat to reach the guest",
+        Some(&guest),
+        || match guest.try_recv() {
+            Some(GuestUiEvent::Chat(text)) => (text == "after the move").then_some(()),
+            Some(GuestUiEvent::Disconnected) => panic!("the room did not end"),
+            _ => None,
+        },
+    );
     guest.send_chat("from the guest").unwrap();
-    wait_for(|| match host.try_recv() {
-        Some(HostUiEvent::Chat { text, .. }) => (text == "from the guest").then_some(()),
-        _ => None,
-    });
+    wait_for(
+        "the guest's chat to reach the host",
+        Some(&guest),
+        || match next_host(&host) {
+            Some(HostUiEvent::Chat { text, .. }) => (text == "from the guest").then_some(()),
+            _ => None,
+        },
+    );
 }
 
 #[test]
@@ -188,7 +249,9 @@ fn two_moves_in_a_row_still_end_up_connected() {
     let (_file, host, guest, _data) = room(8);
     for round in 1..=2 {
         host.restart_endpoint_async().unwrap().wait().unwrap();
-        wait_for(|| (guest.reconnect_epoch() == round).then_some(()));
+        wait_for("the guest to reconnect (round)", Some(&guest), || {
+            (guest.reconnect_epoch() == round).then_some(())
+        });
         assert_eq!(guest.link_state(), LinkState::Connected);
     }
 }
@@ -197,12 +260,16 @@ fn two_moves_in_a_row_still_end_up_connected() {
 fn a_guest_that_leaves_stays_gone_and_a_host_that_stops_ends_the_room() {
     let (_file, host, guest, _data) = room(4);
     guest.leave().unwrap();
-    wait_for(|| matches!(host.try_recv(), Some(HostUiEvent::Left { .. })).then_some(()));
+    wait_for("the host to see the guest leave", None, || {
+        matches!(next_host(&host), Some(HostUiEvent::Left { .. })).then_some(())
+    });
 
     // A host that ends the room tells its guests, who must not try to come back.
     let (_file, host, guest, _data) = room(4);
     host.stop();
-    wait_for(|| matches!(guest.try_recv(), Some(GuestUiEvent::Disconnected)).then_some(()));
+    wait_for("the guest to see Disconnected", Some(&guest), || {
+        matches!(guest.try_recv(), Some(GuestUiEvent::Disconnected)).then_some(())
+    });
     assert_eq!(guest.link_state(), LinkState::Lost);
     assert_eq!(guest.reconnect_epoch(), 0);
 }

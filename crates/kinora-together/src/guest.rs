@@ -100,6 +100,8 @@ pub struct GuestSession {
     outgoing: mpsc::Sender<Message>,
     sync: watch::Receiver<Option<Sync>>,
     social: broadcast::Receiver<SocialMessage>,
+    /// Sees every social message since the join (unlike `subscribe_social`).
+    social_feed: Option<broadcast::Receiver<SocialMessage>>,
     remote: Option<RemoteFile>,
     options: GuestOptions,
     movie: Option<GuestMovie>,
@@ -276,6 +278,7 @@ impl GuestSession {
         let (clock_tx, clock_rx) = watch::channel(clock);
         let (sync_tx, sync) = watch::channel(None);
         let (social_tx, social) = broadcast::channel(QUEUE_CAPACITY);
+        let social_feed = Some(social_tx.subscribe());
         let (authored_tx, authored_social) = broadcast::channel(QUEUE_CAPACITY);
         let (closed_tx, closed_reason) = watch::channel(None);
         let (ticket_tx, host_ticket) = watch::channel(None);
@@ -358,6 +361,7 @@ impl GuestSession {
             outgoing,
             sync,
             social,
+            social_feed,
             remote,
             options,
             movie,
@@ -532,6 +536,12 @@ impl GuestSession {
     /// Subscribe to the latest host state. Updates may be coalesced.
     pub fn subscribe_sync(&self) -> watch::Receiver<Option<Sync>> {
         self.sync.clone()
+    }
+
+    /// The receiver created at join time: it holds everything received since, so a forwarder
+    /// started late loses nothing. Once.
+    pub(crate) fn take_social_feed(&mut self) -> Option<broadcast::Receiver<SocialMessage>> {
+        self.social_feed.take()
     }
 
     /// Subscribe to social messages sent after this call.

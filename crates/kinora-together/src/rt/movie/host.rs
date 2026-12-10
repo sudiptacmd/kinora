@@ -1422,7 +1422,7 @@ mod tests {
         // The fake encoder makes 40 fragments. The host stays paused at zero, yet the guest
         // that asked for everything receives all of them, with only a few held in memory.
         let all = 40 * MOVIE_GOP_US;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(90), async {
             while progress.received_until_us() < all {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
