@@ -31,7 +31,12 @@ pub const MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 /// The cap used when the free space cannot be queried.
 const UNKNOWN_FREE_CAP: u64 = 8 * 1024 * 1024 * 1024;
+/// Free space is cheap to read on unix (`statvfs`); on Windows it starts PowerShell, so it is read
+/// rarely and on a background thread.
+#[cfg(not(windows))]
 const FREE_CHECK_EVERY: Duration = Duration::from_secs(5);
+#[cfg(windows)]
+const FREE_CHECK_EVERY: Duration = Duration::from_secs(60);
 const RETAIN_FOR: Duration = Duration::from_secs(10 * 60);
 const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 const UNLIMITED: u32 = u32::MAX;
@@ -189,6 +194,9 @@ fn free_space(dir: &Path) -> Option<u64> {
     }
 }
 
+/// When free space was last read, and the result (`None`: the platform could not tell).
+type FreeReading = Option<(Instant, Option<u64>)>;
+
 /// Decides whether the cache may keep growing. Free space is re-read every few seconds.
 #[derive(Debug)]
 pub(crate) struct DiskGuard {
@@ -196,7 +204,10 @@ pub(crate) struct DiskGuard {
     min_free: u64,
     max_bytes: u64,
     used: AtomicU64,
-    free: Mutex<Option<(Instant, Option<u64>)>>,
+    free: Arc<Mutex<FreeReading>>,
+    /// A background free-space read is running (Windows only).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    refreshing: Arc<AtomicBool>,
 }
 
 impl DiskGuard {
@@ -206,7 +217,8 @@ impl DiskGuard {
             min_free,
             max_bytes,
             used: AtomicU64::new(0),
-            free: Mutex::new(None),
+            free: Arc::new(Mutex::new(None)),
+            refreshing: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -219,11 +231,40 @@ impl DiskGuard {
         let mut cached = self.free.lock().unwrap_or_else(PoisonError::into_inner);
         let stale = cached.is_none_or(|(at, _)| at.elapsed() >= FREE_CHECK_EVERY);
         if stale {
-            *cached = Some((Instant::now(), free_space(&self.dir)));
+            self.refresh_free(&mut cached);
         }
         match cached.and_then(|(_, free)| free) {
             Some(free) => free.saturating_sub(extra) >= self.min_free,
             None => used.saturating_add(extra) <= UNKNOWN_FREE_CAP,
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn refresh_free(&self, cached: &mut FreeReading) {
+        *cached = Some((Instant::now(), free_space(&self.dir)));
+    }
+
+    /// Never blocks the writer: the last reading (or none) is used until the thread reports.
+    #[cfg(windows)]
+    fn refresh_free(&self, _cached: &mut FreeReading) {
+        if self.refreshing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (dir, free, refreshing) = (
+            self.dir.clone(),
+            Arc::clone(&self.free),
+            Arc::clone(&self.refreshing),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("kinora-free-space".into())
+            .spawn(move || {
+                let value = free_space(&dir);
+                *free.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((Instant::now(), value));
+                refreshing.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.refreshing.store(false, Ordering::Release);
         }
     }
 
