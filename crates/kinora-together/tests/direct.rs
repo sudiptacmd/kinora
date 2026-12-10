@@ -465,8 +465,9 @@ async fn guest_fetches_the_whole_movie_to_disk_and_reports_ranges() {
     .unwrap();
     assert_eq!(first, data[..BLOCK]);
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // Blocks arrive in parallel and out of order, so a snapshot may still have gaps.
     let limited = guest.buffered_ranges();
-    assert_eq!(limited.len(), 1);
+    assert_eq!(limited.first().map(|range| range.0), Some(0));
     assert!(
         guest.prefetch_status().unwrap().cached_bytes < (30 * BLOCK) as u64,
         "a one-minute limit stays near the playhead"
