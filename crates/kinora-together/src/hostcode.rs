@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
 use tokio::task::{AbortHandle, spawn_blocking};
 
 use crate::code::{CodeClient, CodeError, Published, RoomCode};
@@ -44,6 +45,7 @@ impl HostCode {
         client: Option<Arc<CodeClient>>,
         initial_ticket: String,
         ticket_source: impl Fn() -> Result<String> + Send + 'static,
+        refresh_now: Arc<Notify>,
         notify: impl Fn(CodeStatus) + Send + 'static,
     ) -> Self {
         let Some(active) = client.clone() else {
@@ -60,6 +62,7 @@ impl HostCode {
             active,
             initial_ticket,
             ticket_source,
+            refresh_now,
             Arc::clone(&status),
             Arc::clone(&published),
             notify,
@@ -114,6 +117,7 @@ async fn run(
     client: Arc<CodeClient>,
     mut ticket: String,
     source: impl Fn() -> Result<String> + Send + 'static,
+    refresh_now: Arc<Notify>,
     status: Shared<CodeStatus>,
     shared: Shared<Option<Published>>,
     notify: impl Fn(CodeStatus) + Send + 'static,
@@ -143,7 +147,12 @@ async fn run(
             }
             continue;
         };
-        tokio::time::sleep(POLL_TICKET).await;
+        // A ticket change (relay or network switch) pings `refresh_now` so guests that type the
+        // code get the new addresses at once instead of after the next poll.
+        tokio::select! {
+            () = tokio::time::sleep(POLL_TICKET) => {}
+            () = refresh_now.notified() => {}
+        }
         let latest = source().unwrap_or_else(|_| ticket.clone());
         if latest == ticket && last_push.elapsed() < REFRESH_EVERY {
             continue;

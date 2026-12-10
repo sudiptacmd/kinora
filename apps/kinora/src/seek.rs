@@ -16,6 +16,9 @@ pub struct Seek<'a> {
     pub t: Tokens,
     pub pos: f32,
     pub buffered: f32,
+    /// Watch Together guest: movie time already fetched from the host, sorted `(start, end)`.
+    /// Drawn as a lighter segment of the track, behind the played part. Empty everywhere else.
+    pub fetched: &'a [(Micros, Micros)],
     /// Chapter start times; drawn as splits in the bar (empty = one continuous bar).
     pub chapters: &'a [Micros],
     pub duration: Micros,
@@ -171,6 +174,7 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
                 color,
             );
         };
+        let fetched_color = self.t.buffer;
         let played = self.pos.clamp(0.0, 1.0);
         let buffered = self.buffered.clamp(played, 1.0);
         let mut start = 0.0;
@@ -192,11 +196,7 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
             };
             let left = start * bounds.width + left_gap;
             let right = end * bounds.width - right_gap;
-            for (a, b, color) in [
-                (0.0, played, self.t.fill),
-                (played, buffered, self.t.buffer),
-                (buffered, 1.0, self.t.track),
-            ] {
+            let mut paint = |a: f32, b: f32, color: Color| {
                 let x = (a * bounds.width).max(left);
                 let width = (b * bounds.width).min(right) - x;
                 if width > 0.0 {
@@ -212,7 +212,21 @@ impl Widget<Message, Theme, Renderer> for Seek<'_> {
                         Border::default(),
                     );
                 }
+            };
+            // Back to front: the empty track, what the guest already holds, what the decoder has
+            // buffered, then the played part.
+            paint(0.0, 1.0, self.t.track);
+            for &(from, to) in self.fetched {
+                let (from, to) = (
+                    (from as f64 / duration) as f32,
+                    (to as f64 / duration) as f32,
+                );
+                if to > start && from < end {
+                    paint(from, to, fetched_color);
+                }
             }
+            paint(played, buffered, self.t.buffer);
+            paint(0.0, played, self.t.fill);
             start = end;
             left_gap = right_gap;
         }

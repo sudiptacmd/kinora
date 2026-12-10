@@ -1,6 +1,6 @@
 //! Host an approved Watch Together session backed by a single read-only file.
 
-use crate::tuning::NetTuning;
+use crate::tuning::{NetTuning, RelayChoice};
 use std::collections::HashSet;
 use std::fs::File;
 use std::future::Future;
@@ -16,15 +16,15 @@ use kinora_core::rt::{ParticipantId, PriorityClass};
 use kinora_core::{Micros, PlaybackState};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::fingerprint::fingerprint_file;
 use crate::protocol::{
     AuthoredSocial, CAMERA_BUDGET_FEATURE, CameraLimits, ClosedReason, Dialect, FileMeta, JoinMode,
-    JoinRejectReason, Message, PLAYBACK_CONTROL_FEATURE, PlaybackAction, Profile, ProtocolError,
-    RosterDelta, SocialMessage, Sync,
+    JoinRejectReason, MOVED_CLOSE_CODE, Message, PLAYBACK_CONTROL_FEATURE, PREFETCH_FEATURE,
+    PlaybackAction, Profile, ProtocolError, RosterDelta, SocialMessage, Sync, TICKET_FEATURE,
 };
 use crate::rt::movie::{HostMovie, MOVIE_FEATURE, MoviePacer, MoviePeer, serve_movie};
 use crate::rt::{IoSide, PeerLink, Room, RoomSnapshot, link_stats, qos, run_media};
@@ -76,6 +76,38 @@ pub enum HostEvent {
         /// What to do.
         action: PlaybackAction,
     },
+    /// The host's network mode or relay changed while the room ran (see
+    /// [`HostSession::set_network`]), or the endpoint's addresses changed so the ticket did.
+    NetworkChanged(NetworkChange),
+}
+
+/// How a runtime network change was applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// The request matched what was already in force.
+    Unchanged,
+    /// The relay map was edited on the running endpoint: nobody was disconnected. Guests on a
+    /// relayed path may need a few seconds to re-establish it through the new relay.
+    Rehomed,
+    /// The host's own addresses changed (for example it moved to another network); the ticket was
+    /// refreshed and pushed. Nobody was disconnected.
+    AddressesChanged,
+    /// The endpoint was replaced by a new one with the same node id. Guests were told the new
+    /// ticket and reconnect on their own (about 1 to 4 s without video).
+    Rebound,
+}
+
+/// The result of [`HostSession::set_network`] and the payload of [`HostEvent::NetworkChanged`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkChange {
+    /// The network mode now in force.
+    pub network: NetworkMode,
+    /// The relay choice now in force.
+    pub relay: RelayChoice,
+    /// How it was applied.
+    pub kind: ChangeKind,
+    /// The ticket guests need now (the same node id, so only the addresses may differ).
+    pub ticket: String,
 }
 
 fn ticket_for(endpoint: &Endpoint, network: NetworkMode) -> Result<String> {
@@ -90,19 +122,99 @@ fn ticket_for(endpoint: &Endpoint, network: NetworkMode) -> Result<String> {
     encode_ticket(&addr)
 }
 
-/// Running host. Dropping this handle closes the session and all guest connections.
-#[derive(Debug)]
-pub struct HostSession {
+/// What a host runs on right now. Replaced as a whole when the endpoint is rebound.
+struct LiveEndpoint {
     endpoint: Endpoint,
-    listening: JoinHandle<()>,
+    network: NetworkMode,
+    tuning: NetTuning,
+    /// Relays in the endpoint's map (what a runtime relay change diffs against).
+    relays: Vec<iroh::RelayUrl>,
+    /// Counts rebinds; a guest task of an older generation is told to move on.
+    generation: u64,
+    ticket: String,
+}
+
+/// Accept loops are started through this so `HostSession` need not know the approval callback type.
+type SpawnAccept = Box<dyn Fn(Endpoint, u64) -> JoinHandle<()> + Send + std::marker::Sync>;
+
+/// Shared by the session, its ticket watcher and its ticket source.
+struct Live {
+    cell: Mutex<LiveEndpoint>,
+    chan: Arc<Channels>,
+    /// Pinged whenever the ticket changes so the room code can be refreshed at once.
+    ticket_changed: Arc<Notify>,
+    events: broadcast::Sender<HostEvent>,
+    spawn_accept: SpawnAccept,
+}
+
+/// Signals every serving task listens to.
+struct Channels {
+    /// Latest ticket, pushed to guests that negotiated [`TICKET_FEATURE`].
+    tickets: watch::Sender<Option<String>>,
+    /// Generation and ticket of the newest endpoint; tasks of older generations say goodbye.
+    moved: watch::Sender<Moved>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Moved {
+    generation: u64,
+    ticket: String,
+}
+
+impl Live {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LiveEndpoint> {
+        self.cell.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn endpoint(&self) -> Endpoint {
+        self.lock().endpoint.clone()
+    }
+
+    /// Recompute the ticket; when it changed, remember it, push it to guests and tell the room
+    /// code publisher. Returns the current ticket.
+    fn refresh_ticket(&self) -> Result<String> {
+        let (ticket, changed) = {
+            let mut live = self.lock();
+            let ticket = ticket_for(&live.endpoint, live.network)?;
+            let changed = ticket != live.ticket;
+            if changed {
+                live.ticket.clone_from(&ticket);
+            }
+            (ticket, changed)
+        };
+        if changed {
+            self.chan.tickets.send_replace(Some(ticket.clone()));
+            self.ticket_changed.notify_one();
+        }
+        Ok(ticket)
+    }
+}
+
+/// Shortest gap between two ticket pushes caused by address changes alone.
+const TICKET_WATCH_EVERY: Duration = Duration::from_secs(5);
+
+/// Running host. Dropping this handle closes the session and all guest connections.
+pub struct HostSession {
+    live: Arc<Live>,
+    listening: Mutex<JoinHandle<()>>,
+    watcher: JoinHandle<()>,
+    switching: tokio::sync::Mutex<()>,
     movie: HostMovie,
     runtime: Handle,
-    network: NetworkMode,
     file_meta: FileMeta,
     sync: watch::Sender<Option<Sync>>,
     social: SocialBus,
     room: Room,
     events: broadcast::Sender<HostEvent>,
+}
+
+impl std::fmt::Debug for HostSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSession")
+            .field("file", &self.file_meta.name)
+            .field("network", &self.live.lock().network)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HostSession {
@@ -180,13 +292,17 @@ impl HostSession {
         })
         .await??;
 
-        let endpoint = bind_endpoint(network, true, None, tuning).await?;
+        let (endpoint, relays) = bind_endpoint(network, true, None, tuning).await?;
         let (sync, _) = watch::channel(None);
         let (social, _) = broadcast::channel(QUEUE_CAPACITY);
         let (events, _) = broadcast::channel(QUEUE_CAPACITY);
         let movie_bps = qos::movie_bps(file_meta.size, file_meta.duration_us);
         let room = Room::host(movie_bps);
         let movie = HostMovie::new(movie_path, tuning);
+        let chan = Arc::new(Channels {
+            tickets: watch::channel(None).0,
+            moved: watch::channel(Moved::default()).0,
+        });
         let shared = Arc::new(HostState {
             movie: movie.clone(),
             movie_bps,
@@ -197,6 +313,7 @@ impl HostSession {
             sync: sync.clone(),
             social: social.clone(),
             events: events.clone(),
+            chan: Arc::clone(&chan),
             asking: Mutex::new(HashSet::new()),
         });
         if network == NetworkMode::RelayAndDirect {
@@ -204,13 +321,36 @@ impl HostSession {
             // to proceed if the relay remains unavailable.
             let _ = timeout(Duration::from_secs(3), endpoint.online()).await;
         }
-        let listening = tokio::spawn(accept_guests(endpoint.clone(), shared));
+        let spawn_accept: SpawnAccept = {
+            let shared = Arc::clone(&shared);
+            Box::new(move |endpoint, generation| {
+                tokio::spawn(accept_guests(endpoint, Arc::clone(&shared), generation))
+            })
+        };
+        let ticket = ticket_for(&endpoint, network)?;
+        let listening = spawn_accept(endpoint.clone(), 0);
+        let live = Arc::new(Live {
+            cell: Mutex::new(LiveEndpoint {
+                endpoint,
+                network,
+                tuning,
+                relays,
+                generation: 0,
+                ticket,
+            }),
+            chan,
+            ticket_changed: Arc::new(Notify::new()),
+            events: events.clone(),
+            spawn_accept,
+        });
+        let watcher = tokio::spawn(watch_ticket(Arc::clone(&live)));
         Ok(Self {
-            endpoint,
-            listening,
+            live,
+            listening: Mutex::new(listening),
+            watcher,
+            switching: tokio::sync::Mutex::new(()),
             movie,
             runtime: Handle::current(),
-            network,
             file_meta,
             room,
             sync,
@@ -221,13 +361,186 @@ impl HostSession {
 
     /// Encode the endpoint's current addresses into a shareable ticket.
     pub fn ticket(&self) -> Result<String> {
-        ticket_for(&self.endpoint, self.network)
+        self.live.refresh_ticket()
     }
 
     /// A handle that re-reads the current ticket without borrowing the session.
     pub(crate) fn ticket_source(&self) -> impl Fn() -> Result<String> + Send + 'static + use<> {
-        let (endpoint, network) = (self.endpoint.clone(), self.network);
-        move || ticket_for(&endpoint, network)
+        let live = Arc::clone(&self.live);
+        move || live.refresh_ticket()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_relays(&self) -> Vec<iroh::RelayUrl> {
+        self.live.lock().relays.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_endpoint(&self) -> Endpoint {
+        self.live.endpoint()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_push_ticket(&self, ticket: String) {
+        self.live.chan.tickets.send_replace(Some(ticket));
+    }
+
+    /// Pinged (coalesced) every time the ticket changes.
+    pub(crate) fn ticket_changed(&self) -> Arc<Notify> {
+        Arc::clone(&self.live.ticket_changed)
+    }
+
+    /// The network mode and relay choice in force.
+    pub fn network(&self) -> (NetworkMode, RelayChoice) {
+        let live = self.live.lock();
+        (live.network, live.tuning.relay)
+    }
+
+    /// Change how this room is reachable while it runs, without ending it.
+    ///
+    /// * Same mode, different relay (`RelayAndDirect`): the relay map of the running endpoint is
+    ///   edited ([`ChangeKind::Rehomed`]). Nobody is disconnected.
+    /// * Switching between `RelayAndDirect` and `DirectOnly`: relays, address lookup and port
+    ///   mapping are builder-time settings of iroh, so a new endpoint with the same secret key
+    ///   (same node id) is bound ([`ChangeKind::Rebound`]). Guests are sent the new ticket and
+    ///   reconnect themselves; roster slots, chat history, playback state and the guests'
+    ///   prefetch caches survive. Expect about 1 to 4 seconds without new video; the guest's own
+    ///   buffer keeps playing meanwhile.
+    ///
+    /// Either way the current ticket is pushed to guests, [`HostEvent::NetworkChanged`] is
+    /// emitted and the room code is refreshed. Loopback sessions cannot change network.
+    pub async fn set_network(
+        &self,
+        network: NetworkMode,
+        relay: RelayChoice,
+    ) -> Result<NetworkChange> {
+        let _one_at_a_time = self.switching.lock().await;
+        let (current, mut tuning) = {
+            let live = self.live.lock();
+            (live.network, live.tuning)
+        };
+        if current == NetworkMode::Loopback || network == NetworkMode::Loopback {
+            return Err(Error::Configuration(
+                "a loopback session cannot change its network",
+            ));
+        }
+        tuning.relay = relay;
+        let tuning = tuning.clamped();
+        let relay = tuning.relay;
+        let kind = if network == current && network == NetworkMode::DirectOnly {
+            // No relay is involved; just remember the choice for a later switch.
+            self.live.lock().tuning = tuning;
+            ChangeKind::Unchanged
+        } else if network == current {
+            self.rehome(tuning).await?
+        } else {
+            self.rebind(network, tuning).await?
+        };
+        let ticket = self.live.refresh_ticket()?;
+        let change = NetworkChange {
+            network,
+            relay,
+            kind,
+            ticket,
+        };
+        if kind != ChangeKind::Unchanged {
+            let _ = self.events.send(HostEvent::NetworkChanged(change.clone()));
+        }
+        Ok(change)
+    }
+
+    /// Replace the endpoint with a fresh one on the same node id and network mode. Guests are told
+    /// the new ticket and reconnect. Use it after the host's own network changed under a running
+    /// room (a laptop woke up on another network), when the old sockets may be dead. Works for
+    /// loopback sessions too, which makes it the test hook for the move protocol.
+    pub async fn restart_endpoint(&self) -> Result<NetworkChange> {
+        let _one_at_a_time = self.switching.lock().await;
+        let (network, tuning) = {
+            let live = self.live.lock();
+            (live.network, live.tuning)
+        };
+        self.rebind(network, tuning).await?;
+        let ticket = self.live.refresh_ticket()?;
+        let change = NetworkChange {
+            network,
+            relay: tuning.relay,
+            kind: ChangeKind::Rebound,
+            ticket,
+        };
+        let _ = self.events.send(HostEvent::NetworkChanged(change.clone()));
+        Ok(change)
+    }
+
+    async fn rehome(&self, tuning: NetTuning) -> Result<ChangeKind> {
+        let (endpoint, current) = {
+            let live = self.live.lock();
+            (live.endpoint.clone(), live.relays.clone())
+        };
+        let now = crate::relay::rehome(&endpoint, &current, tuning.relay).await;
+        let changed = now != current || self.live.lock().tuning.relay != tuning.relay;
+        {
+            let mut live = self.live.lock();
+            live.relays = now.clone();
+            live.tuning = tuning;
+        }
+        // Give the endpoint a moment to connect to its new home relay so the ticket names it.
+        let _ = timeout(Duration::from_secs(3), async {
+            loop {
+                let homes: Vec<_> = endpoint.addr().relay_urls().cloned().collect();
+                if !homes.is_empty() && homes.iter().all(|home| now.contains(home)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        Ok(if changed {
+            ChangeKind::Rehomed
+        } else {
+            ChangeKind::Unchanged
+        })
+    }
+
+    async fn rebind(&self, network: NetworkMode, tuning: NetTuning) -> Result<ChangeKind> {
+        let (old, generation) = {
+            let live = self.live.lock();
+            (live.endpoint.clone(), live.generation + 1)
+        };
+        let key = old.secret_key().clone();
+        let (endpoint, relays) = bind_endpoint(network, true, Some(key), tuning).await?;
+        if network == NetworkMode::RelayAndDirect {
+            let _ = timeout(Duration::from_secs(3), endpoint.online()).await;
+        }
+        let ticket = ticket_for(&endpoint, network)?;
+        // Accept on the new endpoint before anyone is told to move there.
+        let accepting = (self.live.spawn_accept)(endpoint.clone(), generation);
+        {
+            let mut live = self.live.lock();
+            live.endpoint = endpoint;
+            live.network = network;
+            live.tuning = tuning;
+            live.relays = relays;
+            live.generation = generation;
+            live.ticket.clone_from(&ticket);
+        }
+        *self
+            .listening
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = accepting;
+        self.live.chan.tickets.send_replace(Some(ticket.clone()));
+        self.live.ticket_changed.notify_one();
+        // Tasks serving the old endpoint close their guests with the move code and the ticket.
+        self.live
+            .chan
+            .moved
+            .send_replace(Moved { generation, ticket });
+        self.runtime.spawn(async move {
+            // Let the close frames out, then free the old sockets. The old accept loop ends
+            // when its endpoint closes.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            old.close().await;
+        });
+        Ok(ChangeKind::Rebound)
     }
 
     /// Live room administration, roster and A/V transport.
@@ -303,14 +616,42 @@ impl Drop for HostSession {
     fn drop(&mut self) {
         self.movie.stop();
         self.room.close();
-        let listening = self.listening.abort_handle();
-        let endpoint = self.endpoint.clone();
+        self.watcher.abort();
+        let listening = self
+            .listening
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .abort_handle();
+        let endpoint = self.live.endpoint();
         drop(self.runtime.spawn(async move {
             // Give established v2 clients a short chance to receive Closed.
             tokio::time::sleep(Duration::from_millis(200)).await;
             listening.abort();
             endpoint.close().await;
         }));
+    }
+}
+
+/// Push ticket changes (new addresses after a network change on the host) to guests and the room
+/// code, at most once per [`TICKET_WATCH_EVERY`].
+async fn watch_ticket(live: Arc<Live>) {
+    loop {
+        tokio::time::sleep(TICKET_WATCH_EVERY).await;
+        let before = live.lock().ticket.clone();
+        if let Ok(now) = live.refresh_ticket()
+            && now != before
+        {
+            let (network, tuning) = {
+                let state = live.lock();
+                (state.network, state.tuning)
+            };
+            let _ = live.events.send(HostEvent::NetworkChanged(NetworkChange {
+                network,
+                relay: tuning.relay,
+                kind: ChangeKind::AddressesChanged,
+                ticket: now,
+            }));
+        }
     }
 }
 
@@ -324,6 +665,7 @@ struct HostState<F> {
     social: SocialBus,
     room: Room,
     events: broadcast::Sender<HostEvent>,
+    chan: Arc<Channels>,
     /// Peers with an approval prompt on screen; a second request is refused.
     asking: Mutex<HashSet<EndpointId>>,
 }
@@ -350,7 +692,7 @@ impl Drop for AskGuard<'_> {
     }
 }
 
-async fn accept_guests<F, Fut>(endpoint: Endpoint, shared: Arc<HostState<F>>)
+async fn accept_guests<F, Fut>(endpoint: Endpoint, shared: Arc<HostState<F>>, generation: u64)
 where
     F: Fn(JoinApproval) -> Fut + Send + std::marker::Sync + 'static,
     Fut: Future<Output = bool> + Send + 'static,
@@ -376,7 +718,7 @@ where
                             format!("guest {}", connection.remote_id().fmt_short()),
                         );
                         let connection = CloseConnection(connection);
-                        let result = serve_guest(&connection.0, &shared).await;
+                        let result = serve_guest(&connection.0, &shared, generation).await;
                         close_on_error(&connection.0, &result);
                     }
                 });
@@ -385,7 +727,11 @@ where
     }
 }
 
-async fn serve_guest<F, Fut>(connection: &Connection, shared: &HostState<F>) -> Result<()>
+async fn serve_guest<F, Fut>(
+    connection: &Connection,
+    shared: &HostState<F>,
+    generation: u64,
+) -> Result<()>
 where
     F: Fn(JoinApproval) -> Fut,
     Fut: Future<Output = bool>,
@@ -418,6 +764,17 @@ where
         peer: connection.remote_id(),
         mode,
     };
+    // A guest that dials again while its old seat is still held lost its path (or switched
+    // network) and the host has not noticed yet. It proved the same key, so retire the old
+    // connection and wait for the seat to go before admitting the new one.
+    if shared.room.evict_stale(approval.peer) {
+        for _ in 0..150 {
+            if !shared.room.is_seated(approval.peer) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     let returning = match shared.room.check_admission(approval.peer) {
         Ok(returning) => returning,
         Err(reason) => return reject_join(dialect, &mut send, connection, reason).await,
@@ -491,10 +848,24 @@ where
         .await?;
     }
 
+    let caps = if dialect == Dialect::V2 {
+        features & (PREFETCH_FEATURE | TICKET_FEATURE)
+    } else {
+        0
+    };
+    let prefetch = caps & PREFETCH_FEATURE != 0;
+    if prefetch {
+        shared.movie.expect_lead(id);
+    }
+    if caps != 0 {
+        write_control(dialect, &mut send, &Message::HostCaps(caps)).await?;
+    }
     if !shared.room.activate(id) {
         return Err(Error::Closed);
     }
     let _ = shared.events.send(HostEvent::Joined(approval));
+    let tickets = (caps & TICKET_FEATURE != 0).then(|| shared.chan.tickets.subscribe());
+    let mut moved = shared.chan.moved.subscribe();
     let (bye, guest_left) = oneshot::channel();
     let (pongs, pong_rx) = mpsc::channel(4);
     let IoSide {
@@ -511,6 +882,7 @@ where
         room: &shared.room,
         goodput: &goodput,
         camera_budget,
+        prefetch,
         duration_us: shared.file_meta.duration_us,
         movie: (mode == JoinMode::Stream && features & MOVIE_FEATURE != 0).then_some(&shared.movie),
     };
@@ -528,6 +900,7 @@ where
                     sync,
                     social,
                     guest_left,
+                    tickets,
                     pongs: pong_rx,
                     keyframes,
                     closing,
@@ -544,6 +917,15 @@ where
         result = control => result,
         result = serve_ranges(&pass, mode, &shared.file, &shared.file_meta, shared.movie_bps) => result,
         _ = run_media(connection, shared.room.clone(), Some(id), media, None), if dialect == Dialect::V2 => Ok(()),
+        ticket = async {
+            let moved = moved.wait_for(|m| m.generation > generation).await.map_err(|_| Error::Closed)?;
+            Ok::<_, Error>(moved.ticket.clone())
+        } => {
+            // The host moved to a new endpoint (same node id): tell this guest where, then let
+            // go. Guests that do not know the code just see a closed connection.
+            connection.close(MOVED_CLOSE_CODE.into(), ticket?.as_bytes());
+            Ok(())
+        }
         reason = async {
             let reason = wait_for_close(&mut close_timeout).await?;
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -593,6 +975,8 @@ struct GuestControl<'a> {
     room: &'a Room,
     goodput: &'a AtomicU64,
     camera_budget: bool,
+    /// The guest advertised and was acknowledged for far-ahead movie data.
+    prefetch: bool,
     duration_us: Micros,
     movie: Option<&'a HostMovie>,
 }
@@ -663,6 +1047,11 @@ async fn read_guest_control(
                                 .set_peer_movie_bps(pass.id, movie.bitrate_of(tier));
                         }
                     }
+                    Message::PrefetchLead(lead) if pass.prefetch => {
+                        if let Some(movie) = pass.movie {
+                            movie.set_lead(pass.id, lead);
+                        }
+                    }
                     Message::CameraProbeReport(bps) if pass.camera_budget => {
                         pass.room.downlink_probe(pass.id, bps);
                     }
@@ -691,6 +1080,8 @@ async fn read_guest_control(
 
 struct ControlFeed {
     sync: watch::Receiver<Option<Sync>>,
+    /// Present for guests that negotiated [`TICKET_FEATURE`].
+    tickets: Option<watch::Receiver<Option<String>>>,
     social: broadcast::Receiver<(Option<EndpointId>, AuthoredSocial)>,
     guest_left: oneshot::Receiver<()>,
     pongs: mpsc::Receiver<Message>,
@@ -777,6 +1168,13 @@ async fn write_guest_control(
                 latest_sync = Some(*feed.sync.borrow_and_update());
             }
             Some(pong) = feed.pongs.recv() => write_control(pass.dialect, &mut send, &pong).await?,
+            changed = async { feed.tickets.as_mut().expect("ticket feed").changed().await }, if feed.tickets.is_some() => {
+                changed.map_err(|_| Error::Closed)?;
+                let latest = feed.tickets.as_mut().expect("ticket feed").borrow_and_update().clone();
+                if let Some(ticket) = latest {
+                    write_control(pass.dialect, &mut send, &Message::HostTicket(ticket)).await?;
+                }
+            }
             update = room_updates.changed(), if pass.dialect == Dialect::V2 => {
                 update.map_err(|_| Error::Closed)?;
             }

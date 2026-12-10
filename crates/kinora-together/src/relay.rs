@@ -33,7 +33,7 @@
 
 use std::time::{Duration, Instant};
 
-use iroh::{Endpoint, RelayMap, RelayMode, Watcher};
+use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, Watcher};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::time::timeout;
 
@@ -105,7 +105,7 @@ fn fixed_region(choice: RelayChoice) -> Option<Region> {
         RelayChoice::UsWest => Some(Region::UsWest),
         RelayChoice::Europe => Some(Region::Europe),
         RelayChoice::AsiaPacific => Some(Region::AsiaPacific),
-        RelayChoice::Nearest | RelayChoice::Iroh => None,
+        RelayChoice::Nearest | RelayChoice::Iroh | RelayChoice::Custom(_) => None,
     }
 }
 
@@ -121,7 +121,7 @@ fn fastest(probes: &[(Region, Option<Duration>)]) -> Option<Region> {
 /// Which relay to pin for `choice` given probe results; `None` leaves the choice to iroh.
 fn pick(choice: RelayChoice, probes: &[(Region, Option<Duration>)]) -> Option<Region> {
     match choice {
-        RelayChoice::Iroh => None,
+        RelayChoice::Iroh | RelayChoice::Custom(_) => None,
         RelayChoice::Nearest => fastest(probes),
         fixed => fixed_region(fixed),
     }
@@ -170,10 +170,42 @@ async fn probe_all() -> Vec<(Region, Option<Duration>)> {
         .unwrap_or_else(|_| Region::ALL.iter().map(|r| (*r, None)).collect())
 }
 
-/// The relay mode to bind with, or `None` to keep iroh's default (its own probing).
-pub(crate) async fn select(choice: RelayChoice) -> Option<RelayMode> {
+/// The relay setup chosen for an endpoint.
+pub(crate) struct Selected {
+    /// What to pass to the endpoint builder, or `None` to keep the preset's default.
+    pub(crate) mode: Option<RelayMode>,
+    /// Every relay the endpoint holds in its map once bound with `mode`.
+    pub(crate) urls: Vec<RelayUrl>,
+}
+
+fn urls_of(map: &RelayMap) -> Vec<RelayUrl> {
+    map.urls::<Vec<_>>()
+}
+
+/// The relay mode to bind with (or `None` to keep iroh's default, which does its own probing)
+/// and the relays that map will hold.
+pub(crate) async fn select(choice: RelayChoice) -> Selected {
+    let default = || iroh::endpoint::default_relay_mode().relay_map();
+    if let RelayChoice::Custom(custom) = choice {
+        if let Some(url) = custom.url() {
+            tracing::info!(relay = %url, "pinning custom home relay");
+            let map = RelayMap::from_iter([url]);
+            return Selected {
+                urls: urls_of(&map),
+                mode: Some(RelayMode::Custom(map)),
+            };
+        }
+        tracing::warn!("custom relay URL is unusable, using iroh's default relays");
+        return Selected {
+            mode: None,
+            urls: urls_of(&default()),
+        };
+    }
     if choice == RelayChoice::Iroh || iroh::endpoint::force_staging_infra() {
-        return None;
+        return Selected {
+            mode: None,
+            urls: urls_of(&default()),
+        };
     }
     let probes = if choice == RelayChoice::Nearest {
         if std::env::var_os(SKIP_ENV).is_some() {
@@ -195,13 +227,71 @@ pub(crate) async fn select(choice: RelayChoice) -> Option<RelayMode> {
     match picked {
         Some(region) => {
             tracing::info!(?choice, home = region.short(), probes = ?summary, "pinning home relay");
-            Some(RelayMode::Custom(region.map()))
+            let map = region.map();
+            Selected {
+                urls: urls_of(&map),
+                mode: Some(RelayMode::Custom(map)),
+            }
         }
         None => {
             tracing::info!(?choice, probes = ?summary, "no relay pinned, iroh chooses");
-            None
+            Selected {
+                mode: None,
+                urls: urls_of(&default()),
+            }
         }
     }
+}
+
+/// What a runtime relay change must do to the endpoint's relay map.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct MapDiff {
+    pub(crate) insert: Vec<RelayUrl>,
+    pub(crate) remove: Vec<RelayUrl>,
+}
+
+/// Which relays to add and drop to go from `current` to `wanted`. Relays in both stay untouched,
+/// so a connection to a kept relay is never reset.
+pub(crate) fn diff(current: &[RelayUrl], wanted: &[RelayUrl]) -> MapDiff {
+    MapDiff {
+        insert: wanted
+            .iter()
+            .filter(|url| !current.contains(url))
+            .cloned()
+            .collect(),
+        remove: current
+            .iter()
+            .filter(|url| !wanted.contains(url))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Re-home a running endpoint on the relay `choice` names, without rebinding: new relays are
+/// inserted first (so there is always a relay to be homed on), then the old ones removed; iroh
+/// re-runs its network report and picks the new home relay. Returns the relays now in the map.
+///
+/// Peers on a direct path are not affected. A peer reaching this endpoint through the *old* home
+/// relay keeps that path only as long as iroh keeps its relay connection open, so such peers must
+/// learn the new ticket (see the host's ticket push and the guest's auto-reconnect).
+pub(crate) async fn rehome(
+    endpoint: &Endpoint,
+    current: &[RelayUrl],
+    choice: RelayChoice,
+) -> Vec<RelayUrl> {
+    let wanted = select(choice).await.urls;
+    let change = diff(current, &wanted);
+    let mut now: Vec<RelayUrl> = current.to_vec();
+    for url in change.insert {
+        let config = std::sync::Arc::new(RelayConfig::from(url.clone()));
+        endpoint.insert_relay(url.clone(), config).await;
+        now.push(url);
+    }
+    for url in change.remove {
+        endpoint.remove_relay(&url).await;
+        now.retain(|kept| *kept != url);
+    }
+    now
 }
 
 /// Once `endpoint` is online, log its home relay and the relay latencies iroh measured.
@@ -273,6 +363,32 @@ mod tests {
         assert_eq!(pick(RelayChoice::UsWest, &[]), Some(Region::UsWest));
         assert_eq!(pick(RelayChoice::Europe, &[]), Some(Region::Europe));
         assert_eq!(pick(RelayChoice::UsEast, &[]), Some(Region::UsEast));
+    }
+
+    fn url(text: &str) -> RelayUrl {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn diff_keeps_shared_relays_and_inserts_before_removing() {
+        let a = url("https://a.example/");
+        let b = url("https://b.example/");
+        let c = url("https://c.example/");
+        let change = diff(&[a.clone(), b.clone()], &[b.clone(), c.clone()]);
+        assert_eq!(change.insert, vec![c]);
+        assert_eq!(change.remove, vec![a]);
+        assert_eq!(
+            diff(std::slice::from_ref(&b), std::slice::from_ref(&b)),
+            MapDiff::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_choice_pins_exactly_that_relay() {
+        let choice = RelayChoice::custom("http://127.0.0.1:3340").unwrap();
+        let selected = select(choice).await;
+        assert_eq!(selected.urls, vec![url("http://127.0.0.1:3340/")]);
+        assert!(matches!(selected.mode, Some(RelayMode::Custom(_))));
     }
 
     #[test]

@@ -505,6 +505,33 @@ impl Room {
         self.0.changes.send_modify(|_| {});
     }
 
+    /// A peer that is already seated dialled again (its network changed or the old path died, so
+    /// the host has not noticed yet). The newcomer proved the same key, so close the old
+    /// connection to let the seat go; returns whether there was a seat to evict.
+    pub(crate) fn evict_stale(&self, endpoint: EndpointId) -> bool {
+        let data = self.data();
+        let Role::Host(host) = &data.role else {
+            return false;
+        };
+        let mut evicted = false;
+        for peer in host.peers.values().filter(|p| p.endpoint == endpoint) {
+            peer.link
+                .connection
+                .close(0u8.into(), b"replaced by a newer connection");
+            evicted = true;
+        }
+        evicted
+    }
+
+    /// Whether a peer with this endpoint id currently holds a seat (host only).
+    pub(crate) fn is_seated(&self, endpoint: EndpointId) -> bool {
+        let data = self.data();
+        match &data.role {
+            Role::Host(host) => host.peers.values().any(|p| p.endpoint == endpoint),
+            Role::Guest(_) => false,
+        }
+    }
+
     /// Route of the connection to the guest with this endpoint id (host only).
     pub(crate) fn path_of(&self, endpoint: EndpointId) -> crate::path::PathKind {
         let data = self.data();

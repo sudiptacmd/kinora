@@ -2,6 +2,7 @@ package io.github.sudiptacmd.kinora.ui.player
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -84,6 +85,9 @@ import kotlin.math.abs
 private const val AUTOHIDE_MS = 2500L
 private const val SKIP_US = 10_000_000L
 
+/** Rotation lock for this app run: it holds across videos until the user unlocks it. */
+private var rotationLockedThisRun by mutableStateOf(false)
+
 @Composable
 fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora.core.TogetherController, onClose: () -> Unit) {
     val room by together.state.collectAsState()
@@ -99,6 +103,7 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var rotationLocked by remember { mutableStateOf(rotationLockedThisRun) }
     var hud by remember { mutableStateOf<String?>(null) }
     var hudTick by remember { mutableLongStateOf(0) }
     var boost by remember { mutableStateOf(false) }
@@ -123,6 +128,17 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
         val controller = WindowCompat.getInsetsController(window, view)
         if (controlsVisible && !locked) controller.show(WindowInsetsCompat.Type.systemBars())
         else controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+    // Rotation lock: freeze the screen in the orientation it has now; unlocking (or leaving the player) goes back
+    // to whatever the activity had before.
+    DisposableEffect(Unit) {
+        val original = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        onDispose { activity?.requestedOrientation = original }
+    }
+    LaunchedEffect(rotationLocked) {
+        rotationLockedThisRun = rotationLocked
+        activity?.requestedOrientation =
+            if (rotationLocked) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     LaunchedEffect(playing) { view.keepScreenOn = playing }
     LaunchedEffect(controlsVisible, playing, sheet, scrubbing, hudTick) {
@@ -328,6 +344,7 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
                         bufferedFraction = 0f,
                         chapters = state.info?.chapters.orEmpty(),
                         durationUs = state.durationUs,
+                        fetched = if (room.isGuest && !room.syncOnly) room.ranges else emptyList(),
                         onSeekStart = { scrubbing = true },
                         onSeek = { scrubFraction = it },
                         onSeekDone = { f ->
@@ -338,6 +355,11 @@ fun PlayerScreen(player: PlayerController, together: io.github.sudiptacmd.kinora
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row {
                             IconTap(R.drawable.ic_lock, "Lock controls") { locked = true; controlsVisible = false }
+                            IconTap(
+                                R.drawable.ic_rotate,
+                                if (rotationLocked) "Unlock rotation" else "Lock rotation",
+                                tint = if (rotationLocked) KinoraColors.Accent else KinoraColors.Text,
+                            ) { rotationLocked = !rotationLocked; flash(if (rotationLocked) "Rotation locked" else "Rotation unlocked") }
                             IconTap(R.drawable.ic_speed, "Playback speed") { sheet = Sheet.Speed }
                         }
                         Row {
@@ -408,11 +430,11 @@ private fun SheetRow(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun IconTap(res: Int, description: String, size: androidx.compose.ui.unit.Dp = 48.dp, onClick: () -> Unit) {
+private fun IconTap(res: Int, description: String, size: androidx.compose.ui.unit.Dp = 48.dp, tint: Color = KinoraColors.Text, onClick: () -> Unit) {
     Box(
         Modifier.size(size).clip(CircleShape).clickable(role = Role.Button, onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { KIcon(res, description, tint = KinoraColors.Text, size = if (size > 48.dp) 32.dp else 24.dp) }
+    ) { KIcon(res, description, tint = tint, size = if (size > 48.dp) 32.dp else 24.dp) }
 }
 
 @Composable

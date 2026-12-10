@@ -264,9 +264,12 @@ impl RealEngine {
         if self.requests.is_none() {
             let (tx, rx) = crossbeam_channel::unbounded();
             let (prep_tx, prep_rx) = crossbeam_channel::unbounded();
+            let (voice_wake_tx, voice_wake_rx) = crossbeam_channel::bounded(1);
             let worker = Worker {
                 prep_tx,
                 prep_rx,
+                voice_wake_tx,
+                voice_wake_rx,
                 switch: None,
                 last_publish: None,
                 last_lag_log: None,
@@ -483,6 +486,9 @@ impl Engine for RealEngine {
 struct Worker {
     prep_tx: crossbeam_channel::Sender<Prepared>,
     prep_rx: crossbeam_channel::Receiver<Prepared>,
+    /// Voice attached to this worker's output (see `voicehub`): restart a suspended stream.
+    voice_wake_tx: crossbeam_channel::Sender<()>,
+    voice_wake_rx: crossbeam_channel::Receiver<()>,
     switch: Option<PendingSwitch>,
     switch_events: Sender<SwitchEvent>,
     /// When the last frame was published while playing (to log stalls).
@@ -538,9 +544,13 @@ impl Worker {
         let no_events = crossbeam_channel::never();
         let no_deadline = crossbeam_channel::never();
         let prepared = self.prep_rx.clone();
+        let voice_wake = self.voice_wake_rx.clone();
         loop {
             while let Ok(done) = prepared.try_recv() {
                 self.prepared(done);
+            }
+            if voice_wake.try_recv().is_ok() {
+                self.voice_attached();
             }
             if self.suspend_audio_at.is_some_and(|at| Instant::now() >= at) {
                 self.suspend_audio_at = None;
@@ -574,6 +584,10 @@ impl Worker {
                         continue;
                     },
                     recv(suspend) -> _ => continue,
+                    recv(voice_wake) -> _ => {
+                        self.voice_attached();
+                        continue;
+                    },
                     recv(events) -> event => {
                         if let (Ok(event), Some(session)) = (event, &mut self.session) {
                             match session.pipeline_event(event) {
@@ -602,6 +616,13 @@ impl Worker {
                 Some(Request::Control { revision, command }) => self.control(revision, command),
                 None => break,
             }
+        }
+    }
+
+    /// Voice picked up this output: it must keep playing while the movie is paused.
+    fn voice_attached(&mut self) {
+        if let Some(audio) = self.session.as_ref().and_then(|s| s.audio.as_ref()) {
+            audio.output.ensure_running();
         }
     }
 
@@ -650,7 +671,15 @@ impl Worker {
         self.set_state(PlaybackState::Loading);
         self.clock.set_rate(self.params.rate());
         let live_start = live.as_ref().map(|live| live.start_us);
-        match Session::open(path, reader, live, &self.params, &self.clock, interrupt) {
+        match Session::open(
+            path,
+            reader,
+            live,
+            &self.params,
+            &self.clock,
+            interrupt,
+            &self.voice_wake_tx,
+        ) {
             Ok((session, info, warning)) => {
                 tracing::info!(path = %path.display(), live_start_us = live_start, "media opened");
                 self.session = Some(session);
@@ -681,7 +710,7 @@ impl Worker {
         }
         match open_output(Arc::clone(&self.params), Arc::clone(&self.clock)) {
             Ok((output, producer)) => {
-                crate::voicehub::publish(&output);
+                crate::voicehub::publish(&output, self.voice_wake_tx.clone());
                 if self.state == PlaybackState::Playing {
                     output.resume();
                 }
@@ -1065,6 +1094,7 @@ impl Session {
         params: &Arc<SharedAudioParams>,
         clock: &Arc<MasterClock>,
         interrupt: InterruptHandle,
+        voice_wake: &crossbeam_channel::Sender<()>,
     ) -> Result<(Self, MediaInfo, Option<String>), String> {
         if interrupt.is_interrupted() {
             return Err("Media open cancelled".into());
@@ -1183,7 +1213,7 @@ impl Session {
                 .unwrap_or_else(open_audio)
             {
                 Ok((output, producer)) => {
-                    crate::voicehub::publish(&output);
+                    crate::voicehub::publish(&output, voice_wake.clone());
                     target = AudioTarget {
                         sample_rate: output.sample_rate(),
                         channels: output.channels(),

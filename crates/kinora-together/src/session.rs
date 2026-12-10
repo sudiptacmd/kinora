@@ -37,23 +37,30 @@ pub enum NetworkMode {
     Loopback,
 }
 
+/// Bind an endpoint. Also returns the relays it holds in its map (empty without relays), which a
+/// later runtime relay change diffs against.
 pub(crate) async fn bind_endpoint(
     network: NetworkMode,
     host: bool,
     identity: Option<SecretKey>,
     tuning: crate::tuning::NetTuning,
-) -> Result<Endpoint> {
+) -> Result<(Endpoint, Vec<iroh::RelayUrl>)> {
     let mut builder = Endpoint::builder(presets::N0);
     if let Some(identity) = identity {
         builder = builder.secret_key(identity);
     }
+    let mut relays = Vec::new();
     if network != NetworkMode::RelayAndDirect {
         builder = builder
             .relay_mode(RelayMode::Disabled)
             .clear_address_lookup()
             .portmapper_config(PortmapperConfig::Disabled);
-    } else if let Some(mode) = crate::relay::select(tuning.relay).await {
-        builder = builder.relay_mode(mode);
+    } else {
+        let selected = crate::relay::select(tuning.relay).await;
+        relays = selected.urls;
+        if let Some(mode) = selected.mode {
+            builder = builder.relay_mode(mode);
+        }
     }
     if network == NetworkMode::Loopback {
         builder = builder
@@ -97,7 +104,7 @@ pub(crate) async fn bind_endpoint(
     if network == NetworkMode::RelayAndDirect {
         crate::relay::log_when_online(endpoint.clone());
     }
-    Ok(endpoint)
+    Ok((endpoint, relays))
 }
 
 const B32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";

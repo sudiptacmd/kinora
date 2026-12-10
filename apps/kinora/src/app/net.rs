@@ -6,7 +6,7 @@
 //! at once; windows, relay and prefetch depth are fixed when a room starts.
 
 use iced::Task;
-use kinora_together::{NetTuning, RelayChoice, SendCap};
+use kinora_together::{NetTuning, PrefetchConfig, RelayChoice, SendCap};
 
 use super::{App, Message};
 
@@ -34,6 +34,12 @@ pub enum Msg {
     Relay(RelayChoice),
     Cap(CapMode),
     Text(Field, String),
+    /// "Custom" relay chosen: show the address box (and use the address if it is valid).
+    CustomRelayPick,
+    /// The custom relay address was edited.
+    CustomRelayText(String),
+    /// How far ahead a guest fetches: minutes, or `None` for the whole movie.
+    Prefetch(Option<u32>),
     Reset,
 }
 
@@ -48,6 +54,12 @@ pub struct Draft {
     pub stream_window: String,
     pub receive_window: String,
     pub datagram: String,
+    /// What is typed in the custom relay box.
+    pub custom_relay: String,
+    /// The custom relay box is showing (chosen, even before a valid address is typed).
+    pub custom_open: bool,
+    /// Why the typed custom relay address is refused.
+    pub custom_error: Option<String>,
 }
 
 /// Rate suggested when the user picks "Fixed" without a number yet.
@@ -71,6 +83,12 @@ impl Draft {
             stream_window: tuning.stream_window_kib.to_string(),
             receive_window: tuning.receive_window_kib.to_string(),
             datagram: tuning.datagram_buffer_kib.to_string(),
+            custom_relay: match &tuning.relay {
+                RelayChoice::Custom(url) => url.as_str().to_owned(),
+                _ => String::new(),
+            },
+            custom_open: matches!(tuning.relay, RelayChoice::Custom(_)),
+            custom_error: None,
         }
     }
 
@@ -129,11 +147,44 @@ pub fn with_field(tuning: NetTuning, field: Field, text: &str) -> Option<NetTuni
 
 impl App {
     pub(super) fn net_update(&mut self, msg: Msg) -> Task<Message> {
+        if let Msg::Prefetch(minutes) = msg {
+            let config = minutes.map_or_else(PrefetchConfig::unlimited, PrefetchConfig::minutes);
+            self.cfg.together_prefetch = config;
+            self.tg.apply_prefetch(config);
+            let cfg = self.cfg.clone();
+            return Task::perform(async move { cfg.save() }, |()| Message::Noop);
+        }
         let mut tuning = self.cfg.together_net;
         let reset = matches!(msg, Msg::Reset);
         let picked_fixed = matches!(msg, Msg::Cap(CapMode::Fixed));
         match msg {
-            Msg::Relay(relay) => tuning.relay = relay,
+            Msg::Relay(relay) => {
+                self.net_draft.custom_open = false;
+                tuning.relay = relay;
+            }
+            Msg::CustomRelayPick => {
+                self.net_draft.custom_open = true;
+                match RelayChoice::custom(&self.net_draft.custom_relay) {
+                    Ok(relay) => tuning.relay = relay,
+                    // Nothing valid typed yet: show the box, change nothing.
+                    Err(_) => return Task::none(),
+                }
+            }
+            Msg::CustomRelayText(text) => {
+                self.net_draft.custom_relay = text.clone();
+                match RelayChoice::custom(&text) {
+                    Ok(relay) => {
+                        self.net_draft.custom_error = None;
+                        tuning.relay = relay;
+                    }
+                    Err(error) => {
+                        self.net_draft.custom_error =
+                            (!text.trim().is_empty()).then(|| error.to_string());
+                        return Task::none();
+                    }
+                }
+            }
+            Msg::Prefetch(_) => {}
             Msg::Cap(mode) => {
                 tuning.send_cap = match mode {
                     CapMode::Auto => SendCap::Auto,
@@ -191,6 +242,22 @@ mod tests {
                 .receive_window_kib,
             0
         );
+    }
+
+    #[test]
+    fn the_custom_relay_box_starts_from_the_saved_address() {
+        let none = Draft::new(&NetTuning::default());
+        assert!(none.custom_relay.is_empty() && !none.custom_open);
+        let tuning = NetTuning {
+            relay: RelayChoice::custom("https://relay.example.net").unwrap(),
+            ..NetTuning::default()
+        };
+        let draft = Draft::new(&tuning);
+        assert!(draft.custom_open);
+        assert!(draft.custom_relay.starts_with("https://relay.example.net"));
+        // The same validation the box uses.
+        assert!(RelayChoice::custom("ftp://relay.example.net").is_err());
+        assert!(RelayChoice::custom("relay.example.net").is_err());
     }
 
     #[test]

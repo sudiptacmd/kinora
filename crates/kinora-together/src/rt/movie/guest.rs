@@ -20,6 +20,7 @@ use super::{
     QualityState,
 };
 use crate::guest::{ReadCanceller, RemoteStats, fetch_range, read_counted};
+use crate::prefetch::{Prefetch, Spool};
 use crate::protocol::{Dialect, Message, ProtocolError, Range, ViewerQuality};
 use crate::rt::{Room, qos};
 use crate::session::{IO_TIMEOUT, RANGE_TIMEOUT, require_end, within, write_control};
@@ -107,6 +108,7 @@ struct GuestInner {
     source_bps: u64,
     size: u64,
     tuning: NetTuning,
+    prefetch: Arc<Prefetch>,
     /// How long the first fragment of a replacement took last time (seconds, smoothed).
     prepare: Mutex<f64>,
     streams: Mutex<HashMap<u64, mpsc::Sender<Chunk>>>,
@@ -138,6 +140,7 @@ impl GuestInner {
 }
 
 impl GuestMovie {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         connection: Connection,
         room: Room,
@@ -146,6 +149,7 @@ impl GuestMovie {
         source_bps: u64,
         size: u64,
         tuning: NetTuning,
+        prefetch: Arc<Prefetch>,
     ) -> Self {
         Self(Arc::new(GuestInner {
             connection,
@@ -155,6 +159,7 @@ impl GuestMovie {
             source_bps,
             size,
             tuning,
+            prefetch,
             prepare: Mutex::new(3.0),
             catalog: watch::channel(None).0,
             subtitles: broadcast::channel(64).0,
@@ -474,30 +479,65 @@ impl GuestMovie {
             received: AtomicI64::new(start.start_us.saturating_add(MOVIE_GOP_US)),
             window,
         }));
+        self.0.prefetch.set_tier(progress.clone());
         let received = progress.clone();
         let stats = self.0.stats.clone();
+        let prefetch = self.0.prefetch.clone();
+        let fragment_bytes = (bps.saturating_mul(MOVIE_GOP_US as u64) / 8_000_000).max(256 * 1024);
         let task = tokio::spawn(async move {
             let _registration = guard;
+            let mut pchanges = prefetch.subscribe();
             let mut early: BTreeMap<u64, Chunk> = BTreeMap::new();
+            let mut hand = Hand {
+                fragments,
+                spool: None,
+                delivered: 1,
+                read_ahead: read_ahead as u64,
+            };
             let mut next_seq = 1u64;
             let mut requested = next_seq;
             let outcome = loop {
+                if let Err(error) = hand.drain(next_seq, &wants.borrow()) {
+                    break Err(error);
+                }
+                // Fragments beyond the small window are fetched only when the host agreed and the
+                // disk guard allows; they wait in a spool file, not in memory.
+                // Only on a link with room to spare and a healthy buffer: on a slow one, fetching
+                // ahead would take bandwidth from the fragments the playhead is waiting for.
+                let playback = stats.playback_buffer.load(Ordering::Relaxed);
+                let healthy = stats.snapshot().1 >= bps.saturating_mul(5) / 2
+                    && !*stats.hold_original.borrow()
+                    && (playback == 0 || playback > qos::URGENT_BUFFER_SECS * 1_000_000);
+                let deep = healthy
+                    .then(|| prefetch.deep_tier(MOVIE_GOP_US, fragment_bytes))
+                    .flatten();
+                let ahead = match deep {
+                    Some(None) => u64::MAX / 4,
+                    Some(Some(fragments)) => fragments.max(read_ahead as u64),
+                    None => read_ahead as u64,
+                };
                 // Request ahead even when the decoder is idle. The window counts both cached
                 // fragments and requests in flight, so the cache stays bounded while paused.
                 let fill = async {
-                    if requested == next_seq {
-                        wants
-                            .wait_for(|window| window.allows(requested, read_ahead))
-                            .await
-                            .map_err(|_| Error::Closed)?;
+                    if requested == next_seq && !wants.borrow().allows(requested, ahead) {
+                        // Wake for a decoder step (to hand over spooled fragments) or a new limit.
+                        tokio::select! {
+                            changed = wants.changed() => changed.map_err(|_| Error::Closed)?,
+                            _ = pchanges.changed() => {}
+                            // The link or buffer may have become healthy with nothing to wake us.
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        }
+                        return Ok(());
                     }
                     while requested - next_seq < PIPELINE as u64
-                        && wants.borrow().allows(requested, read_ahead)
+                        && wants.borrow().allows(requested, ahead)
                     {
+                        let background = requested > wants.borrow().current + read_ahead as u64;
                         let playback = stats.playback_buffer.load(Ordering::Relaxed);
-                        let urgent = *stats.hold_original.borrow()
-                            || playback == 0
-                            || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000;
+                        let urgent = !background
+                            && (*stats.hold_original.borrow()
+                                || playback == 0
+                                || playback - 1 < qos::URGENT_BUFFER_SECS * 1_000_000);
                         write_control(Dialect::V2, &mut send, &Message::MovieNext(urgent)).await?;
                         requested += 1;
                     }
@@ -531,8 +571,17 @@ impl GuestMovie {
                             None => return Ok(None),
                         }
                     }
-                }
-                .await;
+                };
+                let chunk = tokio::select! {
+                    chunk = chunk => chunk,
+                    // The decoder moved on or the limit changed: hand over spooled fragments.
+                    changed = wants.changed(), if hand.delivered < next_seq => {
+                        if changed.is_err() {
+                            break Err(Error::Closed);
+                        }
+                        continue;
+                    }
+                };
                 match chunk {
                     Ok(Some(chunk)) if !chunk.init.is_empty() => {
                         break Err(ProtocolError::Invalid("duplicate movie initialization").into());
@@ -543,15 +592,26 @@ impl GuestMovie {
                             .0
                             .received
                             .fetch_add(MOVIE_GOP_US, Ordering::Relaxed);
-                        if fragments.try_send(Ok(Some(chunk))).is_err() {
-                            break Err(Error::Closed);
+                        if let Err(error) = hand.place(&prefetch, chunk, &wants.borrow()) {
+                            break Err(error);
                         }
                     }
                     Ok(None) => break Ok(()),
                     Err(error) => break Err(error),
                 }
             };
-            let _ = fragments.try_send(outcome.map(|()| None).map_err(io::Error::other));
+            // Everything received before a clean end still goes to the decoder, in order.
+            let mut outcome = outcome;
+            while outcome.is_ok() && hand.delivered < next_seq {
+                if let Err(error) = hand.drain(next_seq, &wants.borrow()) {
+                    outcome = Err(error);
+                } else if hand.delivered < next_seq && wants.changed().await.is_err() {
+                    outcome = Err(Error::Closed);
+                }
+            }
+            let _ = hand
+                .fragments
+                .try_send(outcome.map(|()| None).map_err(io::Error::other));
             let _ = send.finish();
         });
         let reader = LiveMovieReader {
@@ -782,6 +842,58 @@ struct Chunk {
 
 type FragmentReply = io::Result<Option<Chunk>>;
 
+/// Hands received fragments to the decoder's bounded channel in order. Anything that does not
+/// fit the small window waits in a spool file on disk until the decoder comes close.
+struct Hand {
+    fragments: crossbeam_channel::Sender<FragmentReply>,
+    spool: Option<Spool>,
+    /// Next sequence number to give the decoder.
+    delivered: u64,
+    read_ahead: u64,
+}
+
+impl Hand {
+    fn room(&self, window: &ReadWindow) -> bool {
+        self.delivered <= window.current + if window.hold { 1 } else { self.read_ahead }
+    }
+
+    fn give(&mut self, chunk: Chunk) -> Result<()> {
+        self.delivered = chunk.seq + 1;
+        self.fragments
+            .try_send(Ok(Some(chunk)))
+            .map_err(|_| Error::Closed)
+    }
+
+    fn place(&mut self, prefetch: &Prefetch, chunk: Chunk, window: &ReadWindow) -> Result<()> {
+        if chunk.seq == self.delivered && self.room(window) {
+            return self.give(chunk);
+        }
+        if self.spool.is_none() {
+            self.spool = Some(prefetch.spool()?);
+        }
+        let spool = self.spool.as_mut().expect("spool");
+        spool.push(chunk.seq, &chunk.fragment)?;
+        Ok(())
+    }
+
+    /// Move spooled fragments into the channel while the decoder has room for them.
+    fn drain(&mut self, received: u64, window: &ReadWindow) -> Result<()> {
+        while self.delivered < received && self.room(window) {
+            let Some(spool) = self.spool.as_mut().filter(|s| s.contains(self.delivered)) else {
+                break;
+            };
+            let seq = self.delivered;
+            let fragment = spool.take(seq)?;
+            self.give(Chunk {
+                init: Bytes::new(),
+                fragment,
+                seq,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Sequential blocking fragmented MP4 reader. Pass to
 /// `kinora_media::remote::SandboxedSource::open_live_reader` on a media thread.
 #[derive(Debug)]
@@ -815,13 +927,18 @@ struct ReadWindow {
 }
 
 impl ReadWindow {
-    fn allows(&self, seq: u64, read_ahead: usize) -> bool {
-        let ahead = if self.hold { 1 } else { read_ahead as u64 };
-        seq <= self.current + ahead
+    fn allows(&self, seq: u64, read_ahead: u64) -> bool {
+        let ahead = if self.hold { 1 } else { read_ahead };
+        seq <= self.current.saturating_add(ahead)
     }
 }
 
 impl LiveProgress {
+    /// Where this tier's data begins on the movie timeline.
+    pub(crate) fn start_us(&self) -> Micros {
+        self.0.start_us
+    }
+
     /// Whether the contiguous received fragments contain this point on the movie timeline.
     pub fn covers(&self, position_us: Micros) -> bool {
         self.0.start_us <= position_us && position_us < self.received_until_us()

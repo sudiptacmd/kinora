@@ -356,6 +356,18 @@ pub enum Message {
     /// Guest to host: ask to play, pause or seek. Only sent while the room's
     /// `anyone_controls` is on; the host stays the clock and answers with a normal `Sync`.
     PlaybackRequest(PlaybackAction),
+    /// Host to guest: capability bits the host supports, sent once after joining to a guest
+    /// that advertised [`PREFETCH_FEATURE`]. A guest never sends the messages of a capability the
+    /// host has not announced, so older hosts never see them.
+    HostCaps(u64),
+    /// Guest to host: how far ahead of the host's playhead this guest wants movie data, in
+    /// seconds (`None` = all the way to the end). Only sent after `HostCaps` announced
+    /// [`PREFETCH_FEATURE`].
+    PrefetchLead(Option<u32>),
+    /// Host to guest: the host's current ticket, pushed whenever it changes (the relay or network
+    /// mode was switched). A guest that loses its connection dials this ticket. Only sent after
+    /// [`TICKET_FEATURE`] was negotiated.
+    HostTicket(String),
 }
 
 impl Message {
@@ -401,6 +413,18 @@ impl Message {
             Self::RosterDelta(RosterDelta::Joined(p) | RosterDelta::Updated(p)) => p.validate(),
             Self::AuthoredSocial(social) => social.message.validate(),
             Self::PlaybackRequest(action) => action.validate(),
+            Self::PrefetchLead(Some(0)) => Err(ProtocolError::Invalid("prefetch lead")),
+            Self::PrefetchLead(Some(secs)) if *secs > MAX_PREFETCH_LEAD_SECS => {
+                Err(ProtocolError::Invalid("prefetch lead"))
+            }
+            Self::HostTicket(ticket)
+                if ticket.is_empty()
+                    || ticket.len() > MAX_PUSHED_TICKET
+                    || ticket.chars().any(char::is_control) =>
+            {
+                Err(ProtocolError::Invalid("host ticket"))
+            }
+            Self::PrefetchLead(_) | Self::HostCaps(_) | Self::HostTicket(_) => Ok(()),
             Self::JoinRejectV2(_)
             | Self::RoomState(_)
             | Self::RosterDelta(RosterDelta::Left(_))
@@ -733,6 +757,9 @@ mod tests {
             }]),
             Message::CameraProbeReport(350_000),
             Message::PlaybackRequest(PlaybackAction::Skip(-10_000_000)),
+            Message::HostCaps(PREFETCH_FEATURE),
+            Message::PrefetchLead(Some(600)),
+            Message::HostTicket("kinora1-abcdefg".into()),
         ];
         for (offset, message) in examples.into_iter().enumerate() {
             let mut bytes = Dialect::V2.encode(&message).unwrap();
@@ -741,6 +768,33 @@ mod tests {
             bytes[4] = 1;
             assert!(Dialect::Legacy.decode(&bytes).is_err());
         }
+    }
+
+    #[test]
+    fn prefetch_lead_round_trips_and_rejects_nonsense() {
+        for lead in [None, Some(60), Some(MAX_PREFETCH_LEAD_SECS)] {
+            let message = Message::PrefetchLead(lead);
+            assert_eq!(
+                decode_frame(&encode_frame(&message).unwrap()).unwrap(),
+                message
+            );
+        }
+        assert!(encode_frame(&Message::PrefetchLead(Some(0))).is_err());
+        assert!(encode_frame(&Message::PrefetchLead(Some(MAX_PREFETCH_LEAD_SECS + 1))).is_err());
+        assert!(Dialect::Legacy.encode(&Message::HostCaps(1)).is_err());
+        assert!(
+            Dialect::Legacy
+                .encode(&Message::HostTicket("kinora1-x".into()))
+                .is_err()
+        );
+        for bad in ["", "kinora1-\nx", &"k".repeat(MAX_PUSHED_TICKET + 1)] {
+            assert!(
+                encode_frame(&Message::HostTicket(bad.into())).is_err(),
+                "{bad:.20}"
+            );
+        }
+        let ok = Message::HostTicket("kinora1-abc".into());
+        assert_eq!(decode_frame(&encode_frame(&ok).unwrap()).unwrap(), ok);
     }
 
     #[test]

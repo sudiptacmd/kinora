@@ -1,55 +1,110 @@
 //! Watch Together side panel and the reactions that float over the video.
+//!
+//! Layout, top to bottom: title and room actions, status, then (in a room) the share card or the
+//! connection summary, people, chat and the way out. Spacing follows one scale (4, 8, 12, 16, 24)
+//! and type sizes come from the theme tokens; the only filled boxes are the room code card, a
+//! join request and the composer.
 
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, text_input, toggler, tooltip,
+    button, column, container, mouse_area, row, scrollable, slider, text, text_input, toggler,
+    tooltip,
 };
 use iced::{Alignment, Length, Padding};
 use kinora_core::rt::{CamState, CamTier, MicState, Tier};
+use kinora_together::{NetworkMode, RelayChoice};
 
-use super::{El, PANEL_W, action_filled, icon_button, space, txt};
+use super::{El, PANEL_W, icon_button, space, txt, with_tip};
 use crate::app::{
-    App, Message, Participant, PolicyEdit, RtMsg, TogetherMsg, cam_tier_label,
+    App, Message, NetEdit, Participant, PolicyEdit, RtMsg, TogetherMsg, cam_tier_label,
     projected_upload_kbps, tier_label,
 };
 use crate::icons::Icon;
 use crate::room::{self, Phase, Quality, Role};
 use crate::style::{self, Tokens};
 
+/// The spacing scale.
+const S1: f32 = 4.0;
+const S2: f32 = 8.0;
+const S3: f32 = 12.0;
+const S4: f32 = 16.0;
+const S5: f32 = 24.0;
+/// Panel side padding: content is `PANEL_W - 2 * SIDE` wide.
+const SIDE: f32 = 20.0;
+/// Height of the compact buttons inside the panel.
+const BTN_H: f32 = 36.0;
+
 fn msg(m: TogetherMsg) -> Message {
     Message::Together(m)
 }
 
-fn avatar<'a>(t: Tokens, name: &str) -> El<'a> {
+fn avatar<'a>(t: Tokens, name: &str, size: f32) -> El<'a> {
+    avatar_on(t, name, size, t.surface_alt)
+}
+
+fn avatar_on<'a>(t: Tokens, name: &str, size: f32, bg: iced::Color) -> El<'a> {
     container(txt(room::initials(name), t.xs, t.text).font(style::bold()))
-        .center(30)
-        .style(style::fill(t.surface_alt, 15.0))
+        .center(size)
+        .style(style::fill(bg, size / 2.0))
         .into()
 }
 
-fn person_row<'a>(t: Tokens, name: &str, role: &'a str) -> El<'a> {
-    row![
-        avatar(t, name),
-        txt(name.to_owned(), t.sm, t.text).font(style::bold()),
-        space().width(Length::Fill),
-        txt(role, t.xs, t.muted),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(8)
-    .into()
+/// A section title with an optional note on the right.
+fn section_head<'a>(t: Tokens, title: &'a str, aside: Option<String>) -> El<'a> {
+    let mut line = row![txt(title, t.sm, t.text).font(style::bold())].align_y(Alignment::Center);
+    if let Some(aside) = aside {
+        line = line
+            .push(space().width(Length::Fill))
+            .push(txt(aside, t.xs, t.muted));
+    }
+    line.into()
 }
 
-fn route_text(quality: Option<Quality>) -> String {
-    let Some(q) = quality else {
-        return "Connecting".into();
-    };
-    let route = match q.direct {
-        Some(true) => "Direct connection",
-        Some(false) => "Relayed connection",
-        None => "Connecting",
-    };
-    match q.rtt_ms {
-        Some(ms) => format!("{route} · {ms} ms"),
-        None => route.into(),
+/// A full-width button; `primary` is the one main action of a view.
+fn wide_button<'a>(
+    t: Tokens,
+    icon: Option<Icon>,
+    label: &'a str,
+    primary: bool,
+    message: Message,
+) -> El<'a> {
+    let ink = if primary { t.accent_text } else { t.text };
+    let mut content = row![].spacing(S2).align_y(Alignment::Center);
+    if let Some(icon) = icon {
+        content = content.push(icon.view(18.0, ink));
+    }
+    content = content.push(txt(label, t.sm, ink).font(style::bold()));
+    let b = button(container(content).center(Length::Fill))
+        .width(Length::Fill)
+        .height(BTN_H)
+        .padding([0.0, S3])
+        .on_press(message);
+    if primary {
+        b.style(style::primary(t)).into()
+    } else {
+        b.style(style::action(t, Some(t.surface_alt))).into()
+    }
+}
+
+/// A text input without its own box, to sit inside the composer.
+fn bare_input(t: Tokens) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: iced::Color::TRANSPARENT.into(),
+        border: iced::Border::default(),
+        icon: t.text,
+        placeholder: t.muted,
+        value: t.text,
+        selection: style::alpha(t.focus, 0.4),
+    }
+}
+
+fn route_name(q: Quality) -> String {
+    match q.path {
+        kinora_core::rt::LinkPath::Unknown => match q.direct {
+            Some(true) => "Direct".into(),
+            Some(false) => "Relayed".into(),
+            None => "Connecting".into(),
+        },
+        path => path_text(path).unwrap_or_default(),
     }
 }
 
@@ -77,6 +132,19 @@ fn path_text(path: kinora_core::rt::LinkPath) -> Option<String> {
     }
 }
 
+/// The short form for a roster line.
+fn path_short(path: kinora_core::rt::LinkPath) -> Option<String> {
+    use kinora_core::rt::LinkPath;
+    match path {
+        LinkPath::Unknown => None,
+        LinkPath::Direct => Some("Direct".into()),
+        LinkPath::Relay(region) => Some(match region_name(region.as_str()) {
+            "" => "Relay".into(),
+            name => format!("Relay, {name}"),
+        }),
+    }
+}
+
 /// Throughput as Mbit/s, or kbit/s below one megabit.
 fn speed_text(bps: u64) -> String {
     if bps >= 1_000_000 {
@@ -94,105 +162,181 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
+fn leave_label(phase: Phase) -> Option<&'static str> {
+    match phase {
+        Phase::Hosting => Some("End session"),
+        Phase::Guest => Some("Leave room"),
+        Phase::Starting | Phase::Joining => Some("Cancel"),
+        Phase::Idle => None,
+    }
+}
+
+fn relay_label(relay: &RelayChoice) -> &'static str {
+    match relay {
+        RelayChoice::Nearest => "Nearest",
+        RelayChoice::Iroh => "iroh default",
+        RelayChoice::UsEast => "US East",
+        RelayChoice::UsWest => "US West",
+        RelayChoice::Europe => "Europe",
+        RelayChoice::AsiaPacific => "Asia-Pacific",
+        RelayChoice::Custom(_) => "Custom",
+    }
+}
+
 impl App {
     pub(super) fn together_panel(&self, t: Tokens) -> El<'_> {
         if self.rt.settings_open && self.rt.you_host() && self.rt_live() {
             return self.room_settings(t);
         }
         let room = &self.tg.room;
-        let (status, dot) = match room.phase {
-            Phase::Idle => ("No active room".to_owned(), t.muted),
-            Phase::Starting => ("Starting the room...".to_owned(), t.muted),
-            Phase::Joining => ("Waiting for the host to let you in...".to_owned(), t.muted),
-            Phase::Hosting => match room.people.len() {
-                0 => ("Waiting for guests".to_owned(), t.success),
-                1 => ("Hosting · 1 watching".to_owned(), t.success),
-                n => (format!("Hosting · {n} watching"), t.success),
-            },
-            Phase::Guest => {
-                let sync = if room.in_sync { "In sync" } else { "Syncing" };
-                let color = if room.in_sync { t.success } else { t.muted };
-                (format!("{sync} · {}", route_text(room.quality)), color)
-            }
-        };
-        let mut top = column![
-            row![
-                txt("Watch Together", t.xl, t.text)
-                    .font(style::bold())
-                    .width(Length::Fill),
-                icon_button(
-                    t,
-                    Icon::Close,
-                    "Close room panel",
-                    Some(Message::ToggleTogether),
-                    false,
-                    tooltip::Position::Bottom
-                )
-            ]
-            .align_y(Alignment::Center),
-            row![
-                container(space().width(6).height(6)).style(style::fill(dot, 3.0)),
-                txt(status, t.sm, t.muted)
-            ]
-            .align_y(Alignment::Center)
-            .spacing(7),
-            space().height(16),
-        ];
-        top = match room.phase {
-            Phase::Idle => top.push(self.idle_actions(t)),
-            Phase::Starting | Phase::Joining => top,
-            Phase::Hosting => top.push(self.host_actions(t)),
-            Phase::Guest => top.push(self.guest_notes(t)),
-        };
+        let live = matches!(room.phase, Phase::Hosting | Phase::Guest);
+        let mut col = column![self.panel_header(t)].width(Length::Fill);
+        if let Some(status) = self.status_line(t) {
+            col = col.push(space().height(S1)).push(status);
+        }
         if let Some(warning) = &room.warning {
-            top = top
-                .push(space().height(12))
+            col = col
+                .push(space().height(S2))
                 .push(txt(warning.as_str(), t.sm, t.danger));
         }
-
-        let mut body = column![top].width(Length::Fill).height(Length::Fill);
-        if matches!(room.phase, Phase::Hosting | Phase::Guest) {
-            body = body
-                .push(self.connection_block(t))
-                .push(space().height(24))
-                .push(if self.rt.fake || self.rt.live.is_some() {
+        col = col.push(space().height(S4));
+        match room.phase {
+            Phase::Idle => {
+                col = col
+                    .push(self.idle_actions(t))
+                    .push(space().height(Length::Fill));
+            }
+            Phase::Starting | Phase::Joining => {
+                col = col.push(space().height(Length::Fill));
+            }
+            Phase::Hosting | Phase::Guest => {
+                let mut top = column![].spacing(S5);
+                if room.hosting() {
+                    top = top.push(self.share_card(t));
+                    for prompt in &room.prompts {
+                        top = top.push(self.join_prompt(t, prompt));
+                    }
+                } else {
+                    top = top.push(self.guest_connection(t));
+                }
+                top = top.push(if self.rt.fake || self.rt.live.is_some() {
                     self.rt_roster(t)
                 } else {
                     self.people_list(t)
-                })
-                .push(space().height(24))
-                .push(self.chat(t));
-        } else {
-            body = body.push(space().height(Length::Fill));
+                });
+                let compact = self.win_size.height < 640.0;
+                if compact {
+                    // A short window: everything scrolls together, chat keeps a fixed height.
+                    let mut all =
+                        column![top, space().height(S5), self.chat(t, Length::Fixed(240.0))];
+                    if let Some(label) = leave_label(room.phase) {
+                        all = all
+                            .push(space().height(S2))
+                            .push(self.leave_button(t, label));
+                    }
+                    col = col.push(
+                        scrollable(all)
+                            .direction(thin_bar())
+                            .width(Length::Fill)
+                            .height(Length::Fill),
+                    );
+                    return container(col)
+                        .width(PANEL_W)
+                        .height(Length::Fill)
+                        .padding([SIDE, SIDE])
+                        .style(style::fill(t.surface, 0.0))
+                        .into();
+                }
+                // The top part scrolls when the window is short, so chat always keeps room.
+                let limit = (self.win_size.height * 0.5).max(220.0);
+                col = col
+                    .push(
+                        container(scrollable(top).direction(thin_bar()).height(Length::Shrink))
+                            .max_height(limit),
+                    )
+                    .push(space().height(S5))
+                    .push(self.chat(t, Length::Fill));
+            }
         }
-        if room.hosting() {
-            body = body.push(action_filled(
-                t,
-                Icon::Settings,
-                "Room settings",
-                Message::Rt(RtMsg::Settings(true)),
-                t.surface_alt,
-            ));
-            body = body.push(space().height(8));
+        if let Some(label) = leave_label(room.phase) {
+            col = col
+                .push(space().height(if live { S2 } else { S4 }))
+                .push(self.leave_button(t, label));
         }
-        body = match room.phase {
-            Phase::Hosting => body.push(self.bottom_button(t, "End session")),
-            Phase::Guest => body.push(self.bottom_button(t, "Leave room")),
-            Phase::Starting | Phase::Joining => body.push(self.bottom_button(t, "Cancel")),
-            Phase::Idle => body,
-        };
-        container(body)
+        container(col)
             .width(PANEL_W)
             .height(Length::Fill)
-            .padding([20, 24])
+            .padding([SIDE, SIDE])
             .style(style::fill(t.surface, 0.0))
             .into()
     }
 
-    fn bottom_button(&self, t: Tokens, label: &'static str) -> El<'_> {
-        button(container(txt(label, t.sm, t.danger).font(style::bold())).center_y(Length::Fill))
-            .padding([0, 4])
-            .height(t.ctl_h)
+    fn panel_header(&self, t: Tokens) -> El<'_> {
+        let mut head = row![
+            txt("Watch Together", t.lg, t.text)
+                .font(style::bold())
+                .width(Length::Fill)
+        ]
+        .align_y(Alignment::Center);
+        if self.tg.room.hosting() {
+            head = head.push(icon_button(
+                t,
+                Icon::Settings,
+                "Room settings",
+                Some(Message::Rt(RtMsg::Settings(true))),
+                false,
+                tooltip::Position::Bottom,
+            ));
+        }
+        head.push(icon_button(
+            t,
+            Icon::Close,
+            "Close room panel",
+            Some(Message::ToggleTogether),
+            false,
+            tooltip::Position::Bottom,
+        ))
+        .into()
+    }
+
+    fn status_line(&self, t: Tokens) -> Option<El<'_>> {
+        let room = &self.tg.room;
+        let (text, dot) = match room.phase {
+            Phase::Idle => return None,
+            Phase::Starting => ("Starting the room...".to_owned(), t.muted),
+            Phase::Joining => ("Waiting for the host to let you in...".to_owned(), t.muted),
+            Phase::Hosting => match room.people.len().max(self.rt.parts.len().saturating_sub(1)) {
+                0 => ("Waiting for guests".to_owned(), t.success),
+                1 => ("Hosting, 1 watching".to_owned(), t.success),
+                n => (format!("Hosting, {n} watching"), t.success),
+            },
+            Phase::Guest if room.reconnecting => {
+                ("Reconnecting to the host...".to_owned(), t.accent)
+            }
+            Phase::Guest if room.in_sync => ("In sync".to_owned(), t.success),
+            Phase::Guest => ("Syncing".to_owned(), t.muted),
+        };
+        let mut line = row![
+            container(space().width(6).height(6)).style(style::fill(dot, 3.0)),
+            txt(text, t.sm, t.muted)
+        ]
+        .align_y(Alignment::Center)
+        .spacing(S2);
+        if room.guest() && !room.reconnecting {
+            let note = if self.guest_may_control() {
+                "You can play, pause and seek."
+            } else {
+                "The host controls playback."
+            };
+            return Some(column![line, txt(note, t.xs, t.muted)].spacing(S1).into());
+        }
+        line = line.spacing(S2);
+        Some(line.into())
+    }
+
+    fn leave_button(&self, t: Tokens, label: &'static str) -> El<'_> {
+        button(txt(label, t.sm, t.danger).font(style::bold()))
+            .padding([S2, S2])
             .on_press(msg(TogetherMsg::End))
             .style(style::ghost(t))
             .into()
@@ -203,26 +347,34 @@ impl App {
             && self.info.is_some()
             && !self.together_is_remote();
         let start: El<'_> = if has_file {
-            action_filled(
-                t,
-                Icon::Together,
-                "Start a room",
-                msg(TogetherMsg::Start),
-                t.surface_alt,
-            )
+            column![
+                wide_button(
+                    t,
+                    Some(Icon::Together),
+                    "Start a room",
+                    true,
+                    msg(TogetherMsg::Start)
+                ),
+                txt(
+                    "Friends join with a room code. The video streams straight from this computer.",
+                    t.xs,
+                    t.muted
+                ),
+            ]
+            .spacing(S2)
+            .into()
         } else {
             txt("Open a video to host a room.", t.sm, t.muted).into()
         };
-        let input = text_input("Room code or ticket", &self.tg.ticket_input)
+        let input = text_input("Room code or invite", &self.tg.ticket_input)
             .font(style::font())
             .on_input(|s| msg(TogetherMsg::TicketInput(s)))
             .on_submit(msg(TogetherMsg::Join))
             .size(t.sm)
-            .padding(8)
+            .padding(S2 + 2.0)
             .style(style::composer(t));
         let mut join = column![
-            txt("Join a room", t.md, t.text).font(style::bold()),
-            space().height(8),
+            section_head(t, "Join a room", None),
             row![
                 input,
                 icon_button(
@@ -235,278 +387,315 @@ impl App {
                 )
             ]
             .align_y(Alignment::Center)
-            .spacing(4),
-        ];
+            .spacing(S1),
+        ]
+        .spacing(S2);
         if let Some(error) = self.tg.error {
-            join = join
-                .push(space().height(6))
-                .push(txt(error, t.sm, t.danger));
+            join = join.push(txt(error, t.xs, t.danger));
         }
-        join = join.push(space().height(10)).push(
-            button(
-                container(txt("Join", t.md, t.accent_text).font(style::bold()))
-                    .center_y(Length::Fill),
-            )
-            .padding([0, 16])
-            .height(t.ctl_h)
-            .style(style::primary(t))
-            .on_press(msg(TogetherMsg::Join)),
-        );
-        column![start, space().height(24), join].into()
+        join = join.push(wide_button(
+            t,
+            None,
+            "Join",
+            !has_file,
+            msg(TogetherMsg::Join),
+        ));
+        column![start, space().height(S5), join].into()
     }
 
-    fn host_actions(&self, t: Tokens) -> El<'_> {
-        let ticket_button = |label: &'static str| {
-            action_filled(
-                t,
-                Icon::Copy,
-                label,
-                msg(TogetherMsg::CopyInvite),
-                t.surface_alt,
-            )
-        };
-        let mut col = match &self.tg.room.code {
+    /// The room code with the ways to share it.
+    fn share_card(&self, t: Tokens) -> El<'_> {
+        let body: El<'_> = match &self.tg.room.code {
             room::CodeView::Ready(code) => column![
-                txt("Room code", t.sm, t.muted),
-                space().height(4),
+                txt("ROOM CODE", t.xs, t.muted).font(style::bold()),
                 txt(code.clone(), t.xl, t.text).font(style::bold()),
-                space().height(8),
-                action_filled(
-                    t,
-                    Icon::Copy,
-                    "Copy code",
-                    msg(TogetherMsg::CopyCode),
-                    t.surface_alt,
-                ),
-                space().height(4),
-                button(txt("Copy full ticket", t.sm, t.muted))
-                    .padding([0, 4])
-                    .height(t.ctl_h)
-                    .style(style::ghost(t))
+                space().height(S1),
+                row![
+                    button(
+                        container(
+                            row![
+                                Icon::Copy.view(18.0, t.accent_text),
+                                txt("Copy code", t.sm, t.accent_text).font(style::bold())
+                            ]
+                            .spacing(S2)
+                            .align_y(Alignment::Center)
+                        )
+                        .center(Length::Fill)
+                    )
+                    .width(Length::Fill)
+                    .height(BTN_H)
+                    .style(style::primary(t))
+                    .on_press(msg(TogetherMsg::CopyCode)),
+                    button(
+                        container(txt("Copy invite", t.sm, t.text).font(style::bold()))
+                            .center(Length::Fill)
+                    )
+                    .width(Length::Fill)
+                    .height(BTN_H)
+                    .style(style::action(t, Some(t.surface)))
                     .on_press(msg(TogetherMsg::CopyInvite)),
-            ],
+                ]
+                .spacing(S2),
+            ]
+            .spacing(S1)
+            .into(),
             room::CodeView::Pending => column![
+                txt("ROOM CODE", t.xs, t.muted).font(style::bold()),
                 txt("Getting a room code...", t.sm, t.muted),
-                space().height(8),
-                ticket_button("Copy full ticket"),
-            ],
+                space().height(S1),
+                wide_button(
+                    t,
+                    Some(Icon::Copy),
+                    "Copy invite",
+                    true,
+                    msg(TogetherMsg::CopyInvite)
+                ),
+            ]
+            .spacing(S1)
+            .into(),
             room::CodeView::Failed => column![
+                txt("INVITE", t.xs, t.muted).font(style::bold()),
                 txt(
-                    "Room code unavailable. Share the full ticket instead.",
+                    "No room code right now. Share the full invite instead.",
                     t.sm,
                     t.muted
                 ),
-                space().height(8),
-                ticket_button("Copy full ticket"),
-            ],
-            room::CodeView::Off => column![ticket_button("Copy invite")],
+                space().height(S1),
+                wide_button(
+                    t,
+                    Some(Icon::Copy),
+                    "Copy invite",
+                    true,
+                    msg(TogetherMsg::CopyInvite)
+                ),
+            ]
+            .spacing(S1)
+            .into(),
+            room::CodeView::Off => column![
+                txt("INVITE", t.xs, t.muted).font(style::bold()),
+                txt("Send this to your friends so they can join.", t.sm, t.muted),
+                space().height(S1),
+                wide_button(
+                    t,
+                    Some(Icon::Copy),
+                    "Copy invite",
+                    true,
+                    msg(TogetherMsg::CopyInvite)
+                ),
+            ]
+            .spacing(S1)
+            .into(),
         };
-        for prompt in &self.tg.room.prompts {
-            let note = if prompt.sync_only {
-                "Already has the file"
-            } else {
-                "Will stream your video"
-            };
-            col = col.push(space().height(12)).push(
-                container(column![
-                    txt(format!("{} wants to join", prompt.label), t.md, t.text)
-                        .font(style::bold()),
-                    txt(note, t.xs, t.muted),
-                    space().height(10),
-                    row![
-                        button(
-                            container(txt("Allow", t.sm, t.accent_text).font(style::bold()))
-                                .center_y(Length::Fill)
-                        )
-                        .padding([0, 14])
-                        .height(t.ctl_h)
-                        .style(style::primary(t))
-                        .on_press(msg(TogetherMsg::Allow(prompt.id.clone()))),
-                        button(
-                            container(txt("Deny", t.sm, t.text).font(style::bold()))
-                                .center_y(Length::Fill)
-                        )
-                        .padding([0, 14])
-                        .height(t.ctl_h)
-                        .style(style::ghost(t))
-                        .on_press(msg(TogetherMsg::Deny(prompt.id.clone()))),
-                    ]
-                    .spacing(8),
-                ])
-                .padding(12)
-                .width(Length::Fill)
-                .style(style::fill(t.surface_alt, t.r_lg)),
-            );
-        }
-        col.into()
-    }
-
-    /// Live speed, ping and loss. A guest sees their own link; the host sees the total over all
-    /// guests and one line per guest, to tell whose connection is struggling.
-    fn connection_block(&self, t: Tokens) -> El<'_> {
-        let room = &self.tg.room;
-        let mut col = column![].spacing(4);
-        if room.hosting() {
-            let guests: Vec<_> = self.rt.parts.iter().filter(|p| !p.you && !p.host).collect();
-            if guests.is_empty() {
-                return col.into();
-            }
-            let up: u64 = guests.iter().map(|p| p.link.up_bps).sum();
-            let down: u64 = guests.iter().map(|p| p.link.down_bps).sum();
-            col = col
-                .push(txt("Connection", t.md, t.text).font(style::bold()))
-                .push(txt(
-                    format!(
-                        "Upload {}  ·  Download {}",
-                        speed_text(up),
-                        speed_text(down)
-                    ),
-                    t.sm,
-                    t.text,
-                ));
-            for p in guests {
-                let path = path_text(p.path).map_or(String::new(), |t| format!(" · {t}"));
-                col = col.push(txt(
-                    format!(
-                        "{}: {} ms · {} loss{path} · ↑ {} ↓ {}",
-                        p.name,
-                        p.rtt_ms,
-                        loss_text(p.link.loss),
-                        speed_text(p.link.up_bps),
-                        speed_text(p.link.down_bps),
-                    ),
-                    t.xs,
-                    if p.link.loss > 0.05 || p.rtt_ms > 250 {
-                        t.danger
-                    } else {
-                        t.muted
-                    },
-                ));
-            }
-        } else if let Some(q) = room.quality {
-            let ping = q.rtt_ms.map_or("–".to_owned(), |ms| format!("{ms} ms"));
-            col = col
-                .push(txt("Connection", t.md, t.text).font(style::bold()))
-                .push(txt(
-                    format!(
-                        "Upload {}  ·  Download {}",
-                        speed_text(q.link.up_bps),
-                        speed_text(q.link.down_bps)
-                    ),
-                    t.sm,
-                    t.text,
-                ))
-                .push(txt(
-                    format!(
-                        "Ping {ping}  ·  Loss {}{}",
-                        loss_text(q.link.loss),
-                        path_text(q.path).map_or(String::new(), |t| format!("  ·  {t}")),
-                    ),
-                    t.sm,
-                    if q.link.loss > 0.05 {
-                        t.danger
-                    } else {
-                        t.muted
-                    },
-                ))
-                .push(txt(
-                    "Current traffic, not your line's top speed.",
-                    t.xs,
-                    t.muted,
-                ));
-        }
-        container(col)
-            .padding(Padding {
-                top: 16.0,
-                ..Padding::ZERO
-            })
+        container(body)
+            .padding(S4)
+            .width(Length::Fill)
+            .style(style::fill(t.surface_alt, t.r_lg))
             .into()
     }
 
-    fn guest_notes(&self, t: Tokens) -> El<'_> {
+    /// A guest waiting at the door.
+    fn join_prompt<'a>(&'a self, t: Tokens, prompt: &'a room::JoinPrompt) -> El<'a> {
+        let note = if prompt.sync_only {
+            "Already has the file"
+        } else {
+            "Will stream your video"
+        };
+        container(
+            column![
+                row![
+                    avatar_on(t, &prompt.label, 32.0, t.surface),
+                    column![
+                        txt(format!("{} wants to join", prompt.label), t.sm, t.text)
+                            .font(style::bold()),
+                        txt(note, t.xs, t.muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                ]
+                .spacing(S3)
+                .align_y(Alignment::Center),
+                row![
+                    button(
+                        container(txt("Deny", t.sm, t.text).font(style::bold()))
+                            .center(Length::Fill)
+                    )
+                    .width(Length::Fill)
+                    .height(BTN_H)
+                    .style(style::action(t, Some(t.surface)))
+                    .on_press(msg(TogetherMsg::Deny(prompt.id.clone()))),
+                    button(
+                        container(txt("Allow", t.sm, t.accent_text).font(style::bold()))
+                            .center(Length::Fill)
+                    )
+                    .width(Length::Fill)
+                    .height(BTN_H)
+                    .style(style::primary(t))
+                    .on_press(msg(TogetherMsg::Allow(prompt.id.clone()))),
+                ]
+                .spacing(S2),
+            ]
+            .spacing(S3),
+        )
+        .padding(S3)
+        .width(Length::Fill)
+        .style(style::fill(t.surface_alt, t.r_lg))
+        .into()
+    }
+
+    /// Guest: how the link to the host is doing and how much of the movie is already here.
+    fn guest_connection(&self, t: Tokens) -> El<'_> {
         let room = &self.tg.room;
-        let mut col = column![txt("The host controls playback.", t.sm, t.muted)].spacing(4);
+        let mut col = column![section_head(t, "Connection", None)].spacing(S1);
+        if let Some(q) = room.quality {
+            let ping = q.rtt_ms.map_or(String::new(), |ms| format!(" · {ms} ms"));
+            let bad = q.link.loss > 0.05;
+            col = col
+                .push(space().height(S1))
+                .push(txt(format!("{}{ping}", route_name(q)), t.md, t.text))
+                .push(txt(
+                    format!(
+                        "↓ {}   ↑ {}   {} loss",
+                        speed_text(q.link.down_bps),
+                        speed_text(q.link.up_bps),
+                        loss_text(q.link.loss)
+                    ),
+                    t.xs,
+                    if bad { t.danger } else { t.muted },
+                ));
+        } else {
+            col = col.push(txt("Connecting...", t.sm, t.muted));
+        }
         if room.sync_only {
-            col = col.push(txt("Playing your copy of the file.", t.sm, t.muted));
+            col = col.push(txt("Playing your copy of the file.", t.xs, t.muted));
         } else if let Some(q) = room.quality {
-            col = col.push(txt(
-                format!("{} buffered", megabytes(q.buffered_bytes)),
-                t.sm,
-                t.muted,
-            ));
+            let ahead = match self.cfg.together_prefetch.minutes_ahead {
+                None => "the whole movie".to_owned(),
+                Some(m) => format!("up to {m} min"),
+            };
+            col = col
+                .push(txt(
+                    format!("{} buffered", megabytes(q.buffered_bytes)),
+                    t.xs,
+                    t.muted,
+                ))
+                .push(txt(format!("Fetching {ahead} ahead"), t.xs, t.muted));
+            if room.disk_limited {
+                col = col.push(txt(
+                    "Disk is nearly full, so only a short stretch is fetched ahead.",
+                    t.xs,
+                    t.danger,
+                ));
+            }
         }
         col.into()
     }
 
     fn people_list(&self, t: Tokens) -> El<'_> {
         let room = &self.tg.room;
-        let you = if room.hosting() { "Host" } else { "Guest" };
+        let you = if room.hosting() { "Host" } else { "" };
         let mut people = column![
-            txt("In this room", t.md, t.text).font(style::bold()),
-            person_row(t, "You", you)
+            section_head(t, "People", Some(format!("{}", room.people.len() + 1))),
+            space().height(S1),
+            self.person_line(t, "You", you),
         ]
-        .spacing(12);
+        .spacing(S3);
         for person in &room.people {
             let role = match (person.role, person.sync_only) {
                 (Role::Host, _) => "Host",
-                (Role::Guest, true) => "Guest · has file",
-                (Role::Guest, false) => "Guest",
+                (Role::Guest, true) => "Has the file",
+                (Role::Guest, false) => "",
             };
-            people = people.push(person_row(t, &person.label, role));
+            people = people.push(self.person_line(t, &person.label, role));
         }
         people.into()
     }
 
-    fn chat(&self, t: Tokens) -> El<'_> {
-        let room = &self.tg.room;
-        let mut messages = column![].spacing(18).width(Length::Fill);
-        for line in &room.chat {
-            messages = messages.push(
-                column![
-                    row![
-                        avatar(t, &line.who),
-                        txt(line.who.as_str(), t.sm, t.text).font(style::bold()),
-                        space().width(Length::Fill),
-                        txt(room::ago(line.at, self.now), t.xs, t.muted),
-                    ]
-                    .align_y(Alignment::Center)
-                    .spacing(8),
-                    container(txt(line.text.as_str(), t.md, t.text)).padding(Padding {
-                        left: 38.0,
-                        ..Padding::ZERO
-                    }),
-                ]
-                .spacing(4),
-            );
+    fn person_line<'a>(&self, t: Tokens, name: &str, note: &'a str) -> El<'a> {
+        let mut who = column![txt(name.to_owned(), t.sm, t.text).font(style::semibold())];
+        if !note.is_empty() {
+            who = who.push(txt(note, t.xs, t.muted));
         }
+        row![avatar(t, name, 32.0), who]
+            .spacing(S3)
+            .align_y(Alignment::Center)
+            .into()
+    }
+
+    fn chat(&self, t: Tokens, height: Length) -> El<'_> {
+        let room = &self.tg.room;
+        let list: El<'_> = if room.chat.is_empty() {
+            container(
+                column![
+                    Icon::Chat.view(24.0, t.muted),
+                    txt("No messages yet", t.sm, t.text).font(style::semibold()),
+                    txt("Say hello to the room.", t.xs, t.muted),
+                ]
+                .spacing(S1)
+                .align_x(Alignment::Center),
+            )
+            .center(Length::Fill)
+            .into()
+        } else {
+            let mut messages = column![].spacing(S3).width(Length::Fill);
+            for line in &room.chat {
+                messages = messages.push(
+                    column![
+                        row![
+                            txt(
+                                line.who.as_str(),
+                                t.sm,
+                                if line.you { t.accent } else { t.text }
+                            )
+                            .font(style::bold()),
+                            space().width(Length::Fill),
+                            txt(room::ago(line.at, self.now), t.xs, t.muted),
+                        ]
+                        .align_y(Alignment::Center),
+                        txt(line.text.as_str(), t.sm, t.text),
+                    ]
+                    .spacing(2),
+                );
+            }
+            scrollable(container(messages).padding(Padding {
+                right: S2,
+                ..Padding::ZERO
+            }))
+            .direction(thin_bar())
+            .anchor_bottom()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        };
         let mut chat = column![
-            txt("Chat", t.md, t.text).font(style::bold()),
-            container(scrollable(messages).anchor_bottom().width(Length::Fill))
-                .height(Length::Fill)
-                .padding([14, 0]),
+            section_head(t, "Chat", None),
+            container(list).height(Length::Fill).padding([S3, 0.0]),
         ]
-        .height(Length::Fill);
+        .height(height);
         if self.tg.picker {
-            let mut picks = row![].spacing(2);
+            let mut picks = row![].spacing(S1);
             for (i, emoji) in room::REACTIONS.iter().enumerate() {
                 picks = picks.push(
                     button(txt(*emoji, t.lg, t.text))
-                        .padding([7, 10])
+                        .padding([S2 - 1.0, S3 - 2.0])
                         .style(style::ghost(t))
                         .on_press(msg(TogetherMsg::React(i))),
                 );
             }
-            chat = chat.push(container(picks).padding([0, 0]));
+            chat = chat.push(container(picks).padding(Padding {
+                bottom: S2,
+                ..Padding::ZERO
+            }));
         }
         let used = self.chat_input.chars().count();
+        let can_send = !self.chat_input.trim().is_empty();
         chat = chat.push(
             container(
                 row![
                     text_input("Write a message", &self.chat_input)
                         .font(style::font())
                         .size(t.sm)
-                        .padding(8)
-                        .style(style::composer(t))
+                        .padding([S2 + 2.0, S3])
+                        .style(bare_input(t))
                         .on_input(Message::ChatChanged)
                         .on_submit(msg(TogetherMsg::Send)),
                     icon_button(
@@ -522,13 +711,13 @@ impl App {
                         Icon::Send,
                         "Send message",
                         Some(msg(TogetherMsg::Send)),
-                        false,
+                        can_send,
                         tooltip::Position::Top
                     ),
                 ]
                 .align_y(Alignment::Center),
             )
-            .style(style::fill(t.surface_alt, t.r_sm)),
+            .style(style::fill(t.surface_alt, t.r_lg)),
         );
         if used + 60 >= room::CHAT_MAX {
             chat = chat.push(txt(format!("{used} / {}", room::CHAT_MAX), t.xs, t.muted));
@@ -567,6 +756,11 @@ impl App {
     }
 }
 
+/// A slim scrollbar that overlays the right edge (content keeps its own right padding).
+fn thin_bar() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4))
+}
+
 fn small_toggle<'a>(
     t: Tokens,
     label: &'static str,
@@ -579,71 +773,111 @@ fn small_toggle<'a>(
             "Lock room" if on => Icon::Lock,
             "Lock room" => Icon::Unlock,
             "Allow microphones" => Icon::Mic,
+            "Guests can control playback" => Icon::Play,
             _ => Icon::Cam,
         })
         .view(20.0, t.muted),
         column![
-            txt(label, t.md, t.text).font(style::semibold()),
+            txt(label, t.sm, t.text).font(style::semibold()),
             txt(note, t.xs, t.muted)
         ]
         .width(Length::Fill)
         .spacing(2),
         toggler(on).on_toggle(f).size(20),
     ]
-    .spacing(12)
+    .spacing(S3)
     .align_y(Alignment::Center)
     .into()
 }
 
-fn mini_chip<'a>(t: Tokens, label: &'a str, selected: bool, msg: Message) -> El<'a> {
+/// A small choice pill. `None` as the message shows it dimmed and inert.
+fn mini_chip<'a>(t: Tokens, label: &'a str, selected: bool, msg: Option<Message>) -> El<'a> {
+    let ink = if msg.is_none() {
+        style::alpha(t.muted, 0.7)
+    } else if selected {
+        t.accent
+    } else {
+        t.text
+    };
     button(
-        container(txt(label, t.sm, if selected { t.accent } else { t.text }))
-            .center_y(Length::Fill),
+        container(
+            text(label)
+                .size(t.xs + 1.0)
+                .color(ink)
+                .font(style::semibold()),
+        )
+        .center_y(Length::Fill),
     )
-    .padding([0, 10])
-    .height(32)
+    .padding([0.0, S3])
+    .height(30)
     .style(move |th, st| {
-        let mut s = style::action(t, Some(t.surface))(th, st);
+        let mut s = style::action(t, Some(t.surface_alt))(th, st);
         s.border = iced::Border::default()
             .rounded(t.r_sm)
-            .width(if selected { 2.0 } else { 1.0 })
-            .color(if selected { t.accent } else { t.edge });
+            .width(if selected { 2.0 } else { 0.0 })
+            .color(t.accent);
         s
     })
-    .on_press(msg)
+    .on_press_maybe(msg)
     .into()
+}
+
+/// A title for a block of settings.
+fn group_title<'a>(t: Tokens, label: &'a str) -> El<'a> {
+    txt(label, t.xs, t.muted).font(style::bold()).into()
 }
 
 impl App {
     /// The roster: one row per person with mic and camera glyphs, signal, speaking dot and, on
     /// hover, volume and the per-person menu.
     fn rt_roster(&self, t: Tokens) -> El<'_> {
-        let mut list = column![txt("In this room", t.md, t.text).font(style::bold())].spacing(6);
+        let hosting = self.rt.you_host();
+        let aside = hosting
+            .then(|| {
+                let guests = self.rt.parts.iter().filter(|p| !p.you && !p.host);
+                let (up, down) =
+                    guests.fold((0, 0), |(u, d), p| (u + p.link.up_bps, d + p.link.down_bps));
+                (up + down > 0).then(|| format!("↑ {}  ↓ {}", speed_text(up), speed_text(down)))
+            })
+            .flatten();
+        let mut list = column![section_head(t, "People", aside), space().height(S1),].spacing(S1);
         for p in &self.rt.parts {
             list = list.push(self.roster_row(t, p));
         }
-        let mut head = row![list.width(Length::Fill)];
+        let mut head = row![list.width(Length::Fill)].spacing(S2);
         if self.rt.deafened {
             head = head.push(Icon::Headphones.view(18.0, t.muted));
         }
-        container(
-            scrollable(container(head).padding(Padding {
-                right: 12.0,
-                ..Padding::ZERO
-            }))
-            .height(Length::Shrink),
-        )
-        .max_height((self.win_size.height - 380.0).max(140.0))
-        .into()
+        head.into()
+    }
+
+    /// The second line of a roster row: what the host sees of a guest's link, or the role.
+    fn roster_note(&self, p: &Participant) -> (String, bool) {
+        if self.rt.you_host() && !p.you && !p.host {
+            let mut parts = Vec::new();
+            if p.tier != Tier::Auto {
+                parts.push(tier_label(p.tier).to_owned());
+            }
+            if p.rtt_ms > 0 {
+                parts.push(format!("{} ms", p.rtt_ms));
+            }
+            if let Some(path) = path_short(p.path) {
+                parts.push(path);
+            }
+            if p.link.loss >= 0.01 {
+                parts.push(format!("{} loss", loss_text(p.link.loss)));
+            }
+            let bad = p.link.loss > 0.05 || p.rtt_ms > 250;
+            return (parts.join(" · "), bad);
+        }
+        let note = if p.host { "Host" } else { "" };
+        (note.to_owned(), false)
     }
 
     fn roster_row<'a>(&'a self, t: Tokens, p: &'a Participant) -> El<'a> {
         let id = p.id.0;
         let expanded = self.rt.row_hover == Some(id) && !p.you;
-        let mut glyphs = row![].spacing(6).align_y(Alignment::Center);
-        if self.rt.you_host() && !p.you {
-            glyphs = glyphs.push(txt(tier_label(p.tier), t.xs, t.muted));
-        }
+        let mut glyphs = row![].spacing(S2 - 1.0).align_y(Alignment::Center);
         glyphs = glyphs.push(match (p.mic_allowed, p.media.mic) {
             (false, _) => Icon::Lock.view(16.0, t.muted),
             (_, MicState::Live) => Icon::Mic.view(16.0, t.text),
@@ -660,41 +894,50 @@ impl App {
             _ => Icon::Signal3,
         };
         glyphs = glyphs.push(signal.view(16.0, if p.signal <= 1 { t.danger } else { t.muted }));
-        if p.host {
-            glyphs = glyphs.push(Icon::Crown.view(16.0, t.accent));
-        }
         let name = if p.you {
             "You".to_owned()
         } else {
             p.name.clone()
         };
-        let role = if p.host { "Host" } else { "" };
-        let mut line = row![
-            container(avatar(t, &p.name))
+        let (note, bad) = self.roster_note(p);
+        let mut who = row![txt(name, t.sm, t.text).font(style::semibold())]
+            .spacing(S1 + 2.0)
+            .align_y(Alignment::Center);
+        if p.host {
+            who = who.push(Icon::Crown.view(14.0, t.accent));
+        }
+        if p.media.speaking {
+            who = who.push(container(space().width(6).height(6)).style(style::fill(t.accent, 3.0)));
+        }
+        let mut names = column![who].spacing(2).width(Length::Fill);
+        if !note.is_empty() {
+            names = names.push(
+                container(
+                    txt(note, t.xs, if bad { t.danger } else { t.muted })
+                        .wrapping(text::Wrapping::None),
+                )
+                .clip(true)
+                .width(Length::Fill),
+            );
+        }
+        let line = row![
+            container(avatar(t, &p.name, 32.0))
                 .style(move |_| {
                     let c = style::alpha(t.accent, p.ring);
                     container::Style::default().border(
                         iced::Border::default()
                             .color(c)
                             .width(2.0 * p.ring)
-                            .rounded(17.0),
+                            .rounded(19.0),
                     )
                 })
                 .padding(2),
-            column![
-                txt(name, t.sm, t.text).font(style::semibold()),
-                txt(role, t.xs, t.muted),
-            ]
-            .width(Length::Fill),
+            names,
             glyphs,
         ]
-        .spacing(8)
+        .spacing(S2)
         .align_y(Alignment::Center);
-        if p.media.speaking {
-            line =
-                line.push(container(space().width(6).height(6)).style(style::fill(t.accent, 3.0)));
-        }
-        let mut col = column![line].spacing(4);
+        let mut col = column![line].spacing(S1);
         if expanded {
             col = col.push(
                 row![
@@ -732,7 +975,7 @@ impl App {
                         tooltip::Position::Top
                     ),
                 ]
-                .spacing(6)
+                .spacing(S2 - 2.0)
                 .align_y(Alignment::Center),
             );
         }
@@ -740,6 +983,84 @@ impl App {
             .on_enter(Message::Rt(RtMsg::RowHover(Some(id))))
             .on_exit(Message::Rt(RtMsg::RowHover(None)))
             .into()
+    }
+
+    /// The host's network controls: relay and connection mode, applied while the room runs.
+    fn network_section(&self, t: Tokens) -> Option<El<'_>> {
+        let room = &self.tg.room;
+        let (mode, relay) = room.net?;
+        let busy = room.net_busy;
+        let pick = |edit: NetEdit| (!busy).then(|| Message::Together(TogetherMsg::Net(edit)));
+        let mut modes = row![].spacing(S2);
+        for (m, label) in [
+            (NetworkMode::RelayAndDirect, "Relay + direct"),
+            (NetworkMode::DirectOnly, "Direct only"),
+        ] {
+            modes = modes.push(mini_chip(t, label, mode == m, pick(NetEdit::Mode(m))));
+        }
+        let mut relays = row![].spacing(S2);
+        for choice in [
+            RelayChoice::Nearest,
+            RelayChoice::Iroh,
+            RelayChoice::UsEast,
+            RelayChoice::UsWest,
+            RelayChoice::Europe,
+            RelayChoice::AsiaPacific,
+        ] {
+            relays = relays.push(mini_chip(
+                t,
+                relay_label(&choice),
+                relay == choice,
+                pick(NetEdit::Relay(choice)),
+            ));
+        }
+        // The address itself is typed once, in Settings; the room reuses it.
+        let custom = match (relay, self.cfg.together_net.relay) {
+            (RelayChoice::Custom(url), _) | (_, RelayChoice::Custom(url)) => Some(url),
+            _ => None,
+        };
+        if let Some(url) = custom {
+            relays = relays.push(mini_chip(
+                t,
+                "Custom",
+                matches!(relay, RelayChoice::Custom(_)),
+                pick(NetEdit::Relay(RelayChoice::Custom(url))),
+            ));
+        }
+        let state = if busy {
+            "Switching..."
+        } else if mode == NetworkMode::DirectOnly {
+            "Guests connect straight to you, without a relay."
+        } else {
+            "Guests connect directly, or through the relay when they cannot."
+        };
+        Some(
+            column![
+                group_title(t, "NETWORK"),
+                column![
+                    txt("Connection", t.sm, t.text).font(style::semibold()),
+                    modes.wrap(),
+                    txt(state, t.xs, t.muted),
+                ]
+                .spacing(S2),
+                column![
+                    txt("Relay", t.sm, t.text).font(style::semibold()),
+                    relays.wrap().vertical_spacing(S2),
+                    txt(
+                        if custom.is_some() {
+                            "Switching relay keeps guests connected. Changing the connection mode makes them reconnect for a few seconds."
+                        } else {
+                            "Switching relay keeps guests connected. To use your own relay, add its address in Settings, Watch Together."
+                        },
+                        t.xs,
+                        t.muted
+                    ),
+                ]
+                .spacing(S2),
+            ]
+            .spacing(S3)
+            .into(),
+        )
     }
 
     /// Host-only inline sheet replacing the panel body (no modal).
@@ -753,7 +1074,8 @@ impl App {
             .collect();
         let people = self.rt.parts.len();
         let kbps = projected_upload_kbps(people, &cams, p.guest_cam_cap);
-        let mut cap_row = row![].spacing(6);
+        let policy = |e: PolicyEdit| Some(Message::Rt(RtMsg::Policy(e)));
+        let mut cap_row = row![].spacing(S2);
         for cap in [
             None,
             Some(CamTier::Low),
@@ -764,26 +1086,28 @@ impl App {
                 t,
                 cam_tier_label(cap),
                 p.guest_cam_cap == cap,
-                Message::Rt(RtMsg::Policy(PolicyEdit::CamCap(cap))),
+                policy(PolicyEdit::CamCap(cap)),
             ));
         }
-        let mut max_row = row![].spacing(6);
+        let mut max_row = row![].spacing(S2);
         for tier in [Tier::Original, Tier::P1080, Tier::P720, Tier::P480] {
-            let sel = p.max_guest_quality == tier;
             max_row = max_row.push(mini_chip(
                 t,
                 tier_label(tier),
-                sel,
-                Message::Rt(RtMsg::Policy(PolicyEdit::MaxQuality(tier))),
+                p.max_guest_quality == tier,
+                policy(PolicyEdit::MaxQuality(tier)),
             ));
         }
-        let mut people_col =
-            column![txt("Participants", t.md, t.text).font(style::bold())].spacing(8);
-        for x in self.rt.parts.iter().filter(|x| !x.you) {
+        let mut people_col = column![group_title(t, "GUESTS")].spacing(S3);
+        let guests: Vec<_> = self.rt.parts.iter().filter(|x| !x.you).collect();
+        if guests.is_empty() {
+            people_col = people_col.push(txt("No one has joined yet.", t.sm, t.muted));
+        }
+        for x in guests {
             let id = x.id.0;
             people_col = people_col.push(
                 row![
-                    avatar(t, &x.name),
+                    avatar(t, &x.name, 28.0),
                     txt(x.name.as_str(), t.sm, t.text).width(Length::Fill),
                     icon_button(
                         t,
@@ -826,95 +1150,111 @@ impl App {
                         tooltip::Position::Top
                     ),
                 ]
-                .spacing(4)
+                .spacing(S1)
                 .align_y(Alignment::Center),
             );
         }
-        let body = column![
-            row![
-                icon_button(
+        let back = with_tip(
+            t,
+            button(
+                container(
+                    Icon::ChevronRight
+                        .view(20.0, t.text)
+                        .rotation(iced::Radians(std::f32::consts::PI)),
+                )
+                .center(Length::Fill),
+            )
+            .padding(0)
+            .width(t.ctl_h)
+            .height(t.ctl_h)
+            .style(style::ghost(t))
+            .on_press(Message::Rt(RtMsg::Settings(false)))
+            .into(),
+            "Back to the room",
+            tooltip::Position::Bottom,
+        );
+        let mut body = column![
+            column![
+                group_title(t, "ACCESS"),
+                small_toggle(
                     t,
-                    Icon::ChevronRight,
-                    "Back to the room",
-                    Some(Message::Rt(RtMsg::Settings(false))),
-                    false,
-                    tooltip::Position::Bottom
+                    "Lock room",
+                    "No one new can join until you unlock it.",
+                    p.locked,
+                    |v| Message::Rt(RtMsg::Policy(PolicyEdit::Lock(v)))
                 ),
-                txt("Room settings", t.xl, t.text).font(style::bold()),
             ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-            space().height(8),
-            small_toggle(
-                t,
-                "Lock room",
-                "No one new can join until you unlock it.",
-                p.locked,
-                |v| Message::Rt(RtMsg::Policy(PolicyEdit::Lock(v)))
-            ),
-            small_toggle(
-                t,
-                "Allow microphones",
-                "Guests can speak.",
-                p.allow_mic,
-                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AllowMic(v)))
-            ),
-            small_toggle(
-                t,
-                "Allow cameras",
-                "Guests can share video.",
-                p.allow_cam,
-                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AllowCam(v)))
-            ),
-            small_toggle(
-                t,
-                "Guests can control playback",
-                "Guests can play, pause and seek. You stay in charge of speed.",
-                self.rt.anyone_controls,
-                |v| Message::Rt(RtMsg::Policy(PolicyEdit::AnyoneControls(v)))
-            ),
+            .spacing(S3),
             column![
-                txt("Guest camera quality", t.md, t.text).font(style::semibold()),
-                cap_row,
-                txt(
-                    format!(
-                        "Projected camera upload: {:.1} Mbit/s",
-                        kbps as f32 / 1000.0
+                group_title(t, "GUESTS CAN"),
+                small_toggle(
+                    t,
+                    "Allow microphones",
+                    "Speak in the room.",
+                    p.allow_mic,
+                    |v| { Message::Rt(RtMsg::Policy(PolicyEdit::AllowMic(v))) }
+                ),
+                small_toggle(t, "Allow cameras", "Share video.", p.allow_cam, |v| {
+                    Message::Rt(RtMsg::Policy(PolicyEdit::AllowCam(v)))
+                }),
+                small_toggle(
+                    t,
+                    "Guests can control playback",
+                    "Play, pause and seek. You stay in charge of speed.",
+                    self.rt.anyone_controls,
+                    |v| Message::Rt(RtMsg::Policy(PolicyEdit::AnyoneControls(v)))
+                ),
+            ]
+            .spacing(S3),
+            column![
+                group_title(t, "QUALITY"),
+                column![
+                    txt("Guest camera", t.sm, t.text).font(style::semibold()),
+                    cap_row.wrap().vertical_spacing(S2),
+                    txt(
+                        format!(
+                            "Projected camera upload: {:.1} Mbit/s",
+                            kbps as f32 / 1000.0
+                        ),
+                        t.xs,
+                        t.muted
                     ),
-                    t.xs,
-                    t.muted
-                ),
+                ]
+                .spacing(S2),
+                column![
+                    txt("Movie, at most", t.sm, t.text).font(style::semibold()),
+                    max_row.wrap().vertical_spacing(S2),
+                    txt(
+                        "Each guest can also pick a lower quality for themselves.",
+                        t.xs,
+                        t.muted
+                    ),
+                ]
+                .spacing(S2),
             ]
-            .spacing(6),
-            column![
-                txt("Max movie quality for guests", t.md, t.text).font(style::semibold()),
-                max_row,
-                txt(
-                    "Each guest can also pick a lower quality for themselves.",
-                    t.xs,
-                    t.muted
-                ),
-            ]
-            .spacing(6),
-            people_col,
+            .spacing(S3),
         ]
-        .spacing(18);
-        container(
-            // The bar sits in its own lane beside the content (`spacing`), so toggles at the right
-            // edge are never covered by it.
-            scrollable(container(body).width(Length::Fill))
-                .direction(scrollable::Direction::Vertical(
-                    scrollable::Scrollbar::new()
-                        .width(6)
-                        .scroller_width(6)
-                        .spacing(10),
-                ))
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
+        .spacing(S5);
+        if let Some(net) = self.network_section(t) {
+            body = body.push(net);
+        }
+        body = body.push(people_col);
+        container(column![
+            row![back, txt("Room settings", t.lg, t.text).font(style::bold()),]
+                .spacing(S1)
+                .align_y(Alignment::Center),
+            space().height(S3),
+            scrollable(container(body).padding(Padding {
+                right: S3,
+                ..Padding::ZERO
+            }))
+            .direction(thin_bar())
+            .width(Length::Fill)
+            .height(Length::Fill),
+        ])
         .width(PANEL_W)
         .height(Length::Fill)
-        .padding([20, 24])
+        .padding([SIDE, SIDE])
         .style(style::fill(t.surface, 0.0))
         .into()
     }

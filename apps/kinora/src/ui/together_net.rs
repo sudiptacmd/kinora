@@ -37,13 +37,62 @@ impl App {
             .width(Length::Fill)
             .into()
         };
+        let custom_on =
+            matches!(tuning.relay, RelayChoice::Custom(_)) || self.net_draft.custom_open;
         let mut relay = row![].spacing(8);
         for (choice, label) in RELAYS {
             relay = relay.push(chip(
                 t,
                 label,
-                tuning.relay == choice,
+                !custom_on && tuning.relay == choice,
                 Message::Net(Msg::Relay(choice)),
+            ));
+        }
+        relay = relay.push(chip(
+            t,
+            "Custom",
+            custom_on,
+            Message::Net(Msg::CustomRelayPick),
+        ));
+        let mut relay_col =
+            column![txt("Relay", t.md, t.text).font(style::bold()), relay.wrap(),].spacing(6);
+        if custom_on {
+            relay_col = relay_col.push(
+                text_input("https://relay.example.net", &self.net_draft.custom_relay)
+                    .font(style::font())
+                    .on_input(|v| Message::Net(Msg::CustomRelayText(v)))
+                    .size(t.md)
+                    .padding(10)
+                    .style(style::composer(t)),
+            );
+            if let Some(error) = &self.net_draft.custom_error {
+                relay_col = relay_col.push(txt(error.as_str(), t.sm, t.danger));
+            }
+        }
+        relay_col = relay_col.push(txt(
+            if custom_on {
+                "Your own iroh-relay server, for example one on a BDIX-connected server for users in Bangladesh. Everyone in the room should use the same relay so relayed traffic stays in the country. It is used for rooms you start or join from now on."
+            } else {
+                "Used when two devices cannot connect directly. Nearest tests the relays when a room starts and picks the fastest."
+            },
+            t.sm,
+            t.muted,
+        ));
+        let mut fetch = row![].spacing(8);
+        let current = self.cfg.together_prefetch.minutes_ahead;
+        for (minutes, label) in [
+            (None, "Unlimited"),
+            (Some(5), "5 min"),
+            (Some(10), "10 min"),
+            (Some(20), "20 min"),
+            (Some(30), "30 min"),
+            (Some(60), "60 min"),
+        ] {
+            fetch = fetch.push(chip(
+                t,
+                label,
+                current == minutes,
+                Message::Net(Msg::Prefetch(minutes)),
             ));
         }
         let cap = |label: &'static str, selected: bool, mode| {
@@ -86,11 +135,12 @@ impl App {
                 t.sm,
                 t.muted
             ),
+            relay_col,
             column![
-                txt("Relay", t.md, t.text).font(style::bold()),
-                relay.wrap(),
+                txt("Fetch ahead", t.md, t.text).font(style::bold()),
+                fetch.wrap(),
                 txt(
-                    "Used when two devices cannot connect directly. Nearest tests the relays when a room starts and picks the fastest.",
+                    "How much of the host's movie you download in advance when watching together. Unlimited downloads it all as fast as the link allows. Choose a limit to save disk space and data. Applies at once.",
                     t.sm,
                     t.muted
                 ),

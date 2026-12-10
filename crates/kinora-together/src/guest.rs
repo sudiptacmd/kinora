@@ -19,10 +19,11 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::cache::{BLOCK_SIZE, BlockCache, DEFAULT_CACHE_CAP};
+use crate::prefetch::{self, BlockStore, Prefetch, PrefetchConfig};
 use crate::protocol::{
     self, AuthoredSocial, CAMERA_BUDGET_FEATURE, ClosedReason, Dialect, FileIdentity, FileMeta,
-    JoinMode, JoinRequestV2, Message, PLAYBACK_CONTROL_FEATURE, Profile, ProtocolError, Range,
-    SocialMessage, Sync, Welcome,
+    JoinMode, JoinRequestV2, MOVED_CLOSE_CODE, Message, PLAYBACK_CONTROL_FEATURE, PREFETCH_FEATURE,
+    Profile, ProtocolError, Range, SocialMessage, Sync, TICKET_FEATURE, Welcome,
 };
 use crate::rt::movie::{GuestMovie, MOVIE_FEATURE};
 use crate::rt::{GuestRoom, PeerLink, Room, qos, run_media};
@@ -38,6 +39,8 @@ const DEFAULT_READAHEAD_BLOCKS: usize = 256;
 const MIN_READAHEAD_BLOCKS: usize = 8;
 const READAHEAD_SECS: u64 = 12;
 const MAX_RANGE_DOWNLOADS: usize = crate::session::MAX_ACTIVE_RANGES as usize;
+/// Network slots background prefetch may use, leaving the rest for the playhead.
+const BACKGROUND_SLOTS: usize = MAX_RANGE_DOWNLOADS - 2;
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 const DEFAULT_CLOCK_REFRESH: Duration = Duration::from_secs(5);
@@ -60,6 +63,9 @@ pub struct GuestOptions {
     pub read_timeout: Duration,
     /// How often the clock offset is re-measured with a Ping.
     pub clock_refresh: Duration,
+    /// How far ahead of the playhead to keep fetching in the background. Can also be changed
+    /// while playing with [`GuestSession::set_prefetch`].
+    pub prefetch: PrefetchConfig,
 }
 
 impl Default for GuestOptions {
@@ -72,6 +78,7 @@ impl Default for GuestOptions {
             readahead_blocks: DEFAULT_READAHEAD_BLOCKS,
             read_timeout: DEFAULT_READ_TIMEOUT,
             clock_refresh: DEFAULT_CLOCK_REFRESH,
+            prefetch: PrefetchConfig::default(),
         }
     }
 }
@@ -98,6 +105,26 @@ pub struct GuestSession {
     movie: Option<GuestMovie>,
     remote_stats: Option<Arc<RemoteStats>>,
     canceller: Option<ReadCanceller>,
+    prefetch: Option<Arc<Prefetch>>,
+    host_ticket: watch::Receiver<Option<String>>,
+    close_noted: watch::Receiver<bool>,
+    left: bool,
+    /// The data cache was passed to a successor session; dropping must not retain it again.
+    handed_off: bool,
+}
+
+/// What background prefetch is doing, for a settings page or the seek bar tooltip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefetchStatus {
+    /// The limit in force.
+    pub config: PrefetchConfig,
+    /// Whether the host agreed to serve far-ahead data (older hosts keep the small window).
+    pub host_supported: bool,
+    /// Fetching fell back to a bounded window because the disk is nearly full or the cache hit
+    /// its cap.
+    pub disk_limited: bool,
+    /// Bytes of movie data held in the on-disk cache.
+    pub cached_bytes: u64,
 }
 
 /// Live health of a guest's connection to the host.
@@ -168,7 +195,7 @@ impl GuestSession {
             }
         }
         runtime::run(async move {
-            let endpoint = bind_endpoint(
+            let (endpoint, _) = bind_endpoint(
                 options.network,
                 false,
                 reconnect_key,
@@ -214,13 +241,32 @@ impl GuestSession {
         } = handshake?;
 
         let runtime = Handle::current();
-        let remote = (mode == JoinMode::Stream).then(|| {
+        let (outgoing, messages) = mpsc::channel(QUEUE_CAPACITY);
+        let prefetch = (mode == JoinMode::Stream).then(|| {
+            let store = prefetch::reclaim(file_meta.fingerprint, file_meta.size)
+                .or_else(|| match BlockStore::create(file_meta.size) {
+                    Ok(store) => Some(Arc::new(store)),
+                    Err(error) => {
+                        tracing::warn!(target: "kinora::prefetch", %error, "no disk cache; prefetch stays in memory");
+                        None
+                    }
+                });
+            Prefetch::new(
+                options.prefetch.clamped(),
+                outgoing.clone(),
+                store,
+                file_meta.size,
+                qos::movie_bps(file_meta.size, file_meta.duration_us),
+            )
+        });
+        let remote = prefetch.as_ref().map(|prefetch| {
             RemoteFile::new(
                 connection.0.clone(),
                 runtime.clone(),
                 &file_meta,
                 options,
                 Arc::new(RemoteStats::default()),
+                Arc::clone(prefetch),
             )
         });
         let remote_stats = remote
@@ -232,7 +278,19 @@ impl GuestSession {
         let (social_tx, social) = broadcast::channel(QUEUE_CAPACITY);
         let (authored_tx, authored_social) = broadcast::channel(QUEUE_CAPACITY);
         let (closed_tx, closed_reason) = watch::channel(None);
-        let (outgoing, messages) = mpsc::channel(QUEUE_CAPACITY);
+        let (ticket_tx, host_ticket) = watch::channel(None);
+        let (closed_tx, ticket_tx) = (Arc::new(closed_tx), Arc::new(ticket_tx));
+        let (noted_tx, close_noted) = watch::channel(false);
+        let task_host = connection.0.remote_id();
+        // Record why the connection ended the moment it does: once the guest tears its side down
+        // the transport overwrites the peer's close code with "locally closed".
+        tokio::spawn(note_close(
+            connection.0.weak_handle().closed(),
+            task_host,
+            Arc::clone(&closed_tx),
+            Arc::clone(&ticket_tx),
+            noted_tx,
+        ));
         let transport = connection.0.clone();
         let (link, io) = PeerLink::new(transport.clone());
         let room = Room::guest(
@@ -245,8 +303,9 @@ impl GuestSession {
         );
         let movie = remote_stats
             .as_ref()
+            .zip(prefetch.as_ref())
             .filter(|_| dialect == Dialect::V2)
-            .map(|stats| {
+            .map(|(stats, prefetch)| {
                 GuestMovie::new(
                     transport.clone(),
                     room.clone(),
@@ -255,19 +314,24 @@ impl GuestSession {
                     qos::movie_bps(file_meta.size, file_meta.duration_us),
                     file_meta.size,
                     options.tuning.clamped(),
+                    Arc::clone(prefetch),
                 )
             });
         let task_movie = movie.clone();
         let task_room = room.clone();
         let stats = remote_stats.clone();
+        let task_prefetch = prefetch.clone();
         let control = tokio::spawn(async move {
             let incoming = HostFeed {
+                prefetch: task_prefetch,
                 sync: sync_tx,
                 social: social_tx,
                 authored: authored_tx,
                 clock: clock_tx,
                 closed: closed_tx,
                 movie: task_movie.clone(),
+                ticket: ticket_tx,
+                host: task_host,
             };
             let result = tokio::select! {
                 result = read_host_control(recv, dialect, &task_room, incoming) => result,
@@ -299,6 +363,11 @@ impl GuestSession {
             movie,
             remote_stats,
             canceller,
+            prefetch,
+            host_ticket,
+            close_noted,
+            left: false,
+            handed_off: false,
         })
     }
 
@@ -321,6 +390,19 @@ impl GuestSession {
     /// Session-only endpoint key. Retain in memory and pass to a reconnect.
     pub fn reconnect_key(&self) -> SecretKey {
         self.endpoint.secret_key().clone()
+    }
+
+    /// The host's newest ticket as pushed to this guest (after it switched relay or network), or,
+    /// once the connection closed with the host's move code, the ticket carried by that close.
+    /// `None` if the host never announced a change: reconnect with the ticket you joined with.
+    pub fn host_ticket(&self) -> Option<String> {
+        self.host_ticket.borrow().clone()
+    }
+
+    /// Resolves once the reason for a closed connection has been read (immediately if it never
+    /// closes cleanly, which cannot happen: the task ends with the connection).
+    pub(crate) fn close_noted(&self) -> watch::Receiver<bool> {
+        self.close_noted.clone()
     }
 
     /// Structured reason if the host explicitly closed or kicked this guest.
@@ -413,6 +495,35 @@ impl GuestSession {
         }
     }
 
+    /// Change how far ahead of the playhead this guest fetches, effective immediately. The host
+    /// is told when it supports far-ahead data.
+    pub fn set_prefetch(&self, config: PrefetchConfig) {
+        if let Some(prefetch) = &self.prefetch {
+            prefetch.set_config(config.clamped());
+        }
+    }
+
+    /// The limit in force and whether the host and the disk allow far-ahead fetching.
+    pub fn prefetch_status(&self) -> Option<PrefetchStatus> {
+        let prefetch = self.prefetch.as_ref()?;
+        Some(PrefetchStatus {
+            config: prefetch.config(),
+            host_supported: prefetch.host_supported(),
+            disk_limited: prefetch.disk_limited(),
+            cached_bytes: prefetch.store().map_or(0, |store| store.bytes()),
+        })
+    }
+
+    /// Movie time already held locally as sorted, merged `(start_us, end_us)` pairs, for the
+    /// seek bar. Cheap enough to call every frame: it reads an in-memory index. The original
+    /// file's ranges map bytes to time by the file's average bitrate; a live tier reports the
+    /// exact span of fragments received.
+    pub fn buffered_ranges(&self) -> Vec<(Micros, Micros)> {
+        self.prefetch
+            .as_ref()
+            .map_or_else(Vec::new, |prefetch| prefetch.buffered_ranges())
+    }
+
     /// A handle that aborts blocking reads of the remote file from any thread.
     pub fn read_canceller(&self) -> Option<ReadCanceller> {
         self.canceller.clone()
@@ -458,12 +569,28 @@ impl GuestSession {
             &self.file_meta,
             self.options,
             stats,
+            Arc::clone(self.prefetch.as_ref()?),
         ))
     }
 
     /// The underlying QUIC connection, for diagnostics and protocol tests.
     pub fn connection(&self) -> Connection {
         self.connection.clone()
+    }
+
+    fn retain_cache(&self) {
+        if let Some(store) = self.prefetch.as_ref().and_then(|prefetch| prefetch.store()) {
+            prefetch::retain(self.file_meta.fingerprint, Arc::clone(store));
+        }
+    }
+
+    /// Put this session's fetched data where the next session for the same movie finds it, and
+    /// make dropping this session leave that data alone. Call right before reconnecting.
+    pub(crate) fn hand_off_cache(&mut self) {
+        if !self.left && !self.handed_off && self.closed_reason().is_none() {
+            self.retain_cache();
+        }
+        self.handed_off = true;
     }
 
     /// Wait for transport closure on any executor.
@@ -473,6 +600,7 @@ impl GuestSession {
 
     /// Send Bye and wait for the peer to close. Dropping the handle closes immediately.
     pub async fn leave(mut self) -> Result<()> {
+        self.left = true;
         self.outgoing
             .send(Message::Bye)
             .await
@@ -489,6 +617,11 @@ impl Drop for GuestSession {
         }
         self.connection.close(0u8.into(), b"guest left");
         self.control.abort();
+        // A guest that is cut off keeps its fetched data for a few minutes: rejoining the same
+        // movie (over any path) resumes from it. Leaving or being removed deletes it.
+        if !self.left && !self.handed_off && self.closed_reason().is_none() {
+            self.retain_cache();
+        }
         let endpoint = self.endpoint.clone();
         drop(self.runtime.spawn(async move { endpoint.close().await }));
     }
@@ -520,7 +653,11 @@ async fn join_host(
             local_file,
             profile,
             client_version: env!("CARGO_PKG_VERSION").into(),
-            features: MOVIE_FEATURE | CAMERA_BUDGET_FEATURE | PLAYBACK_CONTROL_FEATURE,
+            features: MOVIE_FEATURE
+                | CAMERA_BUDGET_FEATURE
+                | PLAYBACK_CONTROL_FEATURE
+                | PREFETCH_FEATURE
+                | TICKET_FEATURE,
         }),
     };
     write_control(dialect, &mut send, &request).await?;
@@ -586,13 +723,44 @@ async fn join_host(
     })
 }
 
+/// Turn the peer's CONNECTION_CLOSE into state: a removal or room end, or "the host moved" with
+/// the new ticket in the reason bytes. `closed` must have been created while the connection was
+/// still open (it then delivers the first close reason; `Connection::closed` reports whatever is
+/// current when polled, and by then our own teardown has replaced the peer's code).
+async fn note_close(
+    closed_at: impl Future<Output = Option<iroh::endpoint::Closed>>,
+    host: iroh::EndpointId,
+    closed: Arc<watch::Sender<Option<ClosedReason>>>,
+    ticket: Arc<watch::Sender<Option<String>>>,
+    noted: watch::Sender<bool>,
+) {
+    if let Some(ConnectionError::ApplicationClosed(close)) = closed_at.await.map(|c| c.reason) {
+        if let Some(reason) = [ClosedReason::Kicked, ClosedReason::Ended]
+            .into_iter()
+            .find(|reason| close.error_code == reason.code().into())
+        {
+            closed.send_replace(Some(reason));
+        } else if close.error_code == MOVED_CLOSE_CODE.into()
+            && let Ok(text) = String::from_utf8(close.reason.to_vec())
+            && decode_ticket(&text).is_ok_and(|addr| addr.id == host)
+        {
+            ticket.send_replace(Some(text));
+        }
+    }
+    noted.send_replace(true);
+}
+
 struct HostFeed {
     sync: watch::Sender<Option<Sync>>,
     social: broadcast::Sender<SocialMessage>,
     authored: broadcast::Sender<AuthoredSocial>,
     clock: watch::Sender<ClockEstimate>,
-    closed: watch::Sender<Option<ClosedReason>>,
+    closed: Arc<watch::Sender<Option<ClosedReason>>>,
     movie: Option<GuestMovie>,
+    prefetch: Option<Arc<Prefetch>>,
+    /// Where the ticket pushed by the host goes, and the only node id it may name.
+    ticket: Arc<watch::Sender<Option<String>>>,
+    host: iroh::EndpointId,
 }
 
 async fn read_host_control(
@@ -650,6 +818,21 @@ async fn read_host_control(
                     .as_ref()
                     .expect("movie guest")
                     .receive_subtitle(cue);
+            }
+            Message::HostCaps(caps) => {
+                if let Some(prefetch) = &feed.prefetch {
+                    prefetch.receive_host_caps(caps);
+                }
+            }
+            Message::HostTicket(ticket) => {
+                // Only a ticket for this very host is useful; anything else is ignored rather
+                // than followed, so a host cannot point a guest's reconnect at another node.
+                match decode_ticket(&ticket) {
+                    Ok(addr) if addr.id == feed.host => {
+                        feed.ticket.send_replace(Some(ticket));
+                    }
+                    _ => tracing::debug!("ignored a pushed ticket for another node"),
+                }
             }
             Message::RoomState(state) => room.receive_room(state),
             Message::CameraLimits(limits) => room.receive_camera_limits(limits),
@@ -789,9 +972,11 @@ impl RemoteStats {
 
 /// A blocking, seekable AVIO source implementing std `Read + Seek`. Read it on a
 /// media or blocking thread. The networking runtime performs demand reads and
-/// sequential readahead concurrently. The block cache is a sparse in-memory LRU
-/// (default 256 MiB); nothing is ever written to disk. Reads can be aborted with
-/// a [`ReadCanceller`] and fail with `TimedOut` after the configured timeout.
+/// sequential readahead concurrently. Recently used blocks sit in a bounded in-memory LRU
+/// (default 256 MiB); every fetched block is also appended to a disk cache that is never
+/// evicted, which is what lets a guest fetch the whole movie ahead of the playhead without
+/// growing in RAM. Reads can be aborted with a [`ReadCanceller`] and fail with `TimedOut`
+/// after the configured timeout.
 #[derive(Debug)]
 pub struct RemoteFile {
     ranges: Arc<RangeDownloads>,
@@ -809,6 +994,7 @@ struct RangeDownloads {
     movie_bps: u64,
     cancelled: Arc<AtomicBool>,
     stats: Arc<RemoteStats>,
+    prefetch: Arc<Prefetch>,
     state: Mutex<RangeState>,
 }
 
@@ -820,6 +1006,9 @@ struct RangeState {
     demand: Option<RangeDemand>,
     window: Option<PrefetchWindow>,
     position: u64,
+    /// Whether the decoder has read this file. An Original reader that was only opened (the
+    /// viewer is on a tier) must not fetch in the background and take the tier's bandwidth.
+    active: bool,
 }
 
 #[derive(Debug)]
@@ -880,6 +1069,7 @@ impl RemoteFile {
         meta: &FileMeta,
         options: GuestOptions,
         stats: Arc<RemoteStats>,
+        prefetch: Arc<Prefetch>,
     ) -> Self {
         // Original has variable-sized scenes. Its mean bitrate provides a byte budget for
         // several seconds of playback, with a small fallback when duration is unavailable.
@@ -891,22 +1081,47 @@ impl RemoteFile {
             .max(MIN_READAHEAD_BLOCKS as u64)
             .min(options.readahead_blocks as u64)
             .min((options.cache_capacity / BLOCK_SIZE - 1) as u64);
-        Self {
-            ranges: Arc::new(RangeDownloads {
-                connection,
-                runtime,
-                size: meta.size,
-                movie_bps,
-                cancelled: Arc::new(AtomicBool::new(false)),
-                stats,
-                state: Mutex::new(RangeState {
-                    cache: BlockCache::new(options.cache_capacity),
-                    pending: HashMap::new(),
-                    demand: None,
-                    window: None,
-                    position: 0,
-                }),
+        let ranges = Arc::new(RangeDownloads {
+            connection,
+            runtime,
+            size: meta.size,
+            movie_bps,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            stats,
+            prefetch,
+            state: Mutex::new(RangeState {
+                cache: BlockCache::new(options.cache_capacity),
+                pending: HashMap::new(),
+                demand: None,
+                window: None,
+                position: 0,
+                active: false,
             }),
+        });
+        // A changed limit, or the host announcing its support, must restart an idle filler.
+        let owner = Arc::downgrade(&ranges);
+        let mut changes = ranges.prefetch.subscribe();
+        ranges.runtime.spawn(async move {
+            loop {
+                // Also retry now and then: a gated or failed fetch leaves nothing to wake it.
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                let Some(ranges) = owner.upgrade() else { break };
+                if ranges.cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut state = ranges.lock();
+                ranges.refill(&mut state);
+            }
+        });
+        Self {
+            ranges,
             pos: 0,
             readahead,
             sequential: true,
@@ -958,7 +1173,7 @@ impl RemoteFile {
             self.fetch_block(index, window, false, deadline)?;
         }
         let state = self.ranges.lock();
-        if (first..=last).any(|index| !state.cache.contains(index)) {
+        if (first..=last).any(|index| !self.ranges.have(&state, index)) {
             return Err(io::Error::other(
                 "Original warm-up was evicted from the range cache",
             ));
@@ -985,13 +1200,31 @@ impl RemoteFile {
         if self.ranges.cancelled.load(Ordering::Acquire) {
             return Err(Self::aborted());
         }
-        let rx = {
+        let stored = {
             let mut state = self.ranges.lock();
             state.window = window;
+            state.active = true;
             if let Some(block) = state.cache.get(index) {
                 self.ranges.refill(&mut state);
                 return Ok(block);
             }
+            self.ranges
+                .prefetch
+                .store()
+                .filter(|store| store.contains(index))
+                .cloned()
+        };
+        if let Some(store) = stored
+            && let Ok(block) = store.read(index)
+        {
+            let mut state = self.ranges.lock();
+            state.cache.insert(index, block.clone());
+            self.ranges.update_health(&state);
+            self.ranges.refill(&mut state);
+            return Ok(block);
+        }
+        let rx = {
+            let mut state = self.ranges.lock();
             let (reply, rx) = blocking::sync_channel(1);
             state.demand = Some(RangeDemand {
                 index,
@@ -1077,24 +1310,66 @@ impl RangeDownloads {
 
     fn refill(self: &Arc<Self>, state: &mut RangeState) {
         self.start_demand(state);
-        let Some(window) = state.window else {
-            return;
-        };
         if self.cancelled.load(Ordering::Acquire)
             || self.connection.close_reason().is_some()
             || *self.stats.hold_original.borrow()
         {
             return;
         }
-        for next in window.first..=window.last {
-            // Keep one network slot available for an urgent seek or decoder read.
-            if state.pending.len() >= MAX_RANGE_DOWNLOADS - 1 {
+        if let Some(window) = state.window {
+            for next in window.first..=window.last {
+                // Keep one network slot available for an urgent seek or decoder read.
+                if state.pending.len() >= MAX_RANGE_DOWNLOADS - 1 {
+                    break;
+                }
+                if !self.have(state, next) {
+                    let urgent =
+                        window.prioritize_front && next == window.first && self.movie_urgent();
+                    self.start_fetch(state, next, urgent);
+                }
+            }
+        }
+        self.fill_background(state);
+    }
+
+    /// Whether a block is in the hot cache or the disk store.
+    fn have(&self, state: &RangeState, index: u64) -> bool {
+        state.cache.contains(index) || self.prefetch.store().is_some_and(|s| s.contains(index))
+    }
+
+    /// Fetch what is still missing between the playhead and the lead limit, a few blocks at a
+    /// time, on the prefetch class. Everything lands on disk, so a seek loses nothing: the
+    /// next call simply starts from the new playhead.
+    fn fill_background(self: &Arc<Self>, state: &mut RangeState) {
+        // Not on a link that barely carries the movie: background blocks would compete with
+        // the ones the decoder is waiting for. An unmeasured link counts as fine.
+        let goodput = self.stats.snapshot().1;
+        if !state.active
+            || !self.prefetch.deep_ranges()
+            || (goodput > 0 && goodput < self.movie_bps.saturating_mul(5) / 2)
+        {
+            return;
+        }
+        let Some(store) = self.prefetch.store() else {
+            return;
+        };
+        let first = state.position / BLOCK_SIZE as u64;
+        let last = self.prefetch.last_block(first);
+        let mut from = first;
+        while state.pending.len() < BACKGROUND_SLOTS {
+            let Some(next) = store.next_missing(from, last) else {
                 break;
+            };
+            from = next + 1;
+            if state.pending.contains_key(&next) {
+                continue;
             }
-            if !state.cache.contains(next) {
-                let urgent = window.prioritize_front && next == window.first && self.movie_urgent();
-                self.start_fetch(state, next, urgent);
+            let allowed = store.guard().allows(BLOCK_SIZE as u64);
+            self.prefetch.note_disk(allowed);
+            if !allowed {
+                return;
             }
+            self.start_fetch(state, next, false);
         }
     }
 
@@ -1112,10 +1387,29 @@ impl RangeDownloads {
         self.runtime.spawn(async move {
             let range = Range { offset, len };
             let result = download_block(&connection, range, urgent, &stats, cancel_rx).await;
+            if let (Some(Ok(block)), Some(owner)) = (&result, owner.upgrade()) {
+                owner.store_block(index, block);
+            }
             if let Some(owner) = owner.upgrade() {
                 owner.finish_fetch(index, result);
             }
         });
+    }
+
+    /// Keep a fetched block on disk, unless the disk guard says the cache must stop growing
+    /// (the block then lives only in the bounded hot cache, as before the disk cache existed).
+    fn store_block(&self, index: u64, block: &Bytes) {
+        let Some(store) = self.prefetch.store() else {
+            return;
+        };
+        if !store.is_writable() || store.contains(index) {
+            return;
+        }
+        let allowed = store.guard().allows(block.len() as u64);
+        self.prefetch.note_disk(allowed);
+        if allowed && let Err(error) = store.write(index, block) {
+            tracing::warn!(target: "kinora::prefetch", %error, "disk cache write failed; continuing in memory");
+        }
     }
 
     fn finish_fetch(self: &Arc<Self>, index: u64, result: Option<io::Result<Bytes>>) {
@@ -1145,7 +1439,7 @@ impl RangeDownloads {
     /// Publish how many bytes are cached contiguously after the current read position.
     fn update_health(&self, state: &RangeState) {
         let mut index = state.position / BLOCK_SIZE as u64;
-        while state.cache.contains(index) {
+        while self.have(state, index) {
             index += 1;
         }
         let end = index.saturating_mul(BLOCK_SIZE as u64).min(self.size);

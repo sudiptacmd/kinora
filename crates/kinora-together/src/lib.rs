@@ -1,4 +1,4 @@
-﻿//! Peer-to-peer Watch Together sessions and a seekable remote media source.
+//! Peer-to-peer Watch Together sessions and a seekable remote media source.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -10,6 +10,7 @@ pub mod guest;
 pub mod host;
 mod hostcode;
 pub mod path;
+pub mod prefetch;
 pub mod protocol;
 mod relay;
 pub mod rt;
@@ -20,17 +21,20 @@ pub mod sync;
 pub mod tuning;
 
 pub use code::{CodeClient, CodeError, DEFAULT_CODE_SERVER, RoomCode};
-pub use guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
-pub use host::{HostEvent, HostSession, JoinApproval};
+pub use guest::{
+    ConnectionQuality, GuestOptions, GuestSession, PrefetchStatus, ReadCanceller, RemoteFile,
+};
+pub use host::{ChangeKind, HostEvent, HostSession, JoinApproval, NetworkChange};
 pub use hostcode::CodeStatus;
 pub use path::PathKind;
+pub use prefetch::{PrefetchConfig, merge_ranges};
 pub use protocol::{FileIdentity, FileMeta, JoinMode, PlaybackAction, SocialMessage, Sync};
 pub use service::{
-    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, PeerId, Pending, TogetherService,
+    GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, LinkState, PeerId, Pending, TogetherService,
 };
 pub use session::{ClockEstimate, NetworkMode, Route, local_time_us};
 pub use sync::{LocalPlayback, SyncAction, SyncController};
-pub use tuning::{NetTuning, RelayChoice, SendCap};
+pub use tuning::{CustomRelay, NetTuning, RelayChoice, RelayUrlError, SendCap};
 
 /// An error from a Watch Together session.
 #[derive(Debug, thiserror::Error)]

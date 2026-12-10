@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use kinora_core::rt::movie::{
 };
 use kinora_core::rt::{ParticipantId, Tier};
 use kinora_core::{Micros, PlaybackState, SubtitleEvent, SubtitlePayload};
-use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore, broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock, Semaphore, broadcast, watch};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
@@ -32,6 +32,9 @@ const KEEP_AROUND_PREFETCH: usize = 6;
 const MAX_STREAMS: usize = 2;
 
 type Viewers = HashMap<ParticipantId, Tier>;
+/// A shared encode session, or one private to a viewer that asked for far-ahead data: the shared
+/// ring would otherwise roll past slower viewers of the same tier.
+type SessionKey = (Tier, Option<ParticipantId>);
 
 /// Host's movie ladder. Install a probed backend once for a shared file.
 #[derive(Clone)]
@@ -52,6 +55,11 @@ struct Inner {
     subtitles: broadcast::Sender<MovieSubtitle>,
     playback_changed: watch::Sender<()>,
     viewers: watch::Sender<Viewers>,
+    /// How far ahead each viewer that sent a `PrefetchLead` wants data (seconds; `None` = to the
+    /// end of the movie).
+    leads: Mutex<HashMap<ParticipantId, Option<u32>>>,
+    /// Viewers that announced prefetch support and have not sent their lead yet.
+    awaiting_lead: Mutex<std::collections::HashSet<ParticipantId>>,
     /// Prefetch depth and the send cap; the cap and opening burst can change while hosting.
     tuning: Mutex<NetTuning>,
     #[cfg(test)]
@@ -65,7 +73,7 @@ struct State {
     sync: Option<Sync>,
     last_seek: Micros,
     tracks: MovieTracks,
-    tiers: HashMap<Tier, (Arc<Session>, usize)>,
+    tiers: HashMap<SessionKey, (Arc<Session>, usize)>,
     users: HashMap<ParticipantId, Vec<Tier>>,
     stopped: bool,
     limit: usize,
@@ -81,6 +89,8 @@ impl HostMovie {
             subtitles: broadcast::channel(64).0,
             playback_changed: watch::channel(()).0,
             viewers: watch::channel(HashMap::new()).0,
+            leads: Mutex::default(),
+            awaiting_lead: Mutex::default(),
             tuning: Mutex::new(tuning),
             #[cfg(test)]
             test_rate: std::sync::atomic::AtomicU64::new(0),
@@ -299,8 +309,8 @@ impl HostMovie {
         let mut state = self.state();
         if !state
             .tiers
-            .get(&tier)
-            .is_some_and(|(session, _)| Arc::ptr_eq(session, failed_session))
+            .iter()
+            .any(|(key, (session, _))| key.0 == tier && Arc::ptr_eq(session, failed_session))
         {
             return;
         }
@@ -315,7 +325,71 @@ impl HostMovie {
         self.replace_epoch(&mut state, catalog);
     }
 
+    /// Record how far ahead a viewer wants data. Takes effect for the viewer's private encode
+    /// session (opened after this) and for every fragment it asks for next.
+    pub(crate) fn expect_lead(&self, id: ParticipantId) {
+        self.0
+            .awaiting_lead
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id);
+    }
+
+    /// The viewer's lead message travels on the control stream, the movie stream opens on
+    /// another: give the lead a moment to arrive so the right kind of session is chosen.
+    async fn lead_ready(&self, id: ParticipantId) {
+        let mut changes = self.0.playback_changed.subscribe();
+        let waiting = || {
+            self.0
+                .awaiting_lead
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains(&id)
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while waiting() {
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
+    pub(crate) fn set_lead(&self, id: ParticipantId, lead_secs: Option<u32>) {
+        self.0
+            .awaiting_lead
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
+        self.0
+            .leads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id, lead_secs);
+        self.0.playback_changed.send_replace(());
+    }
+
+    fn lead_of(&self, id: ParticipantId) -> Option<Option<u32>> {
+        self.0
+            .leads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&id)
+            .copied()
+    }
+
     pub(crate) fn remove_viewer(&self, id: ParticipantId) {
+        self.0
+            .awaiting_lead
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
+        self.0
+            .leads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
         self.0
             .viewers
             .send_if_modified(|viewers| viewers.remove(&id).is_some());
@@ -382,16 +456,18 @@ impl HostMovie {
                     .find(|tier| tier.is_transcoded())
             })
             .ok_or(MovieEnd::Unavailable)?;
-        let tier = if state.tiers.len() < state.limit || state.tiers.contains_key(&requested) {
+        let tier_open = |state: &State, tier: Tier| state.tiers.keys().any(|key| key.0 == tier);
+        let tier = if state.tiers.len() < state.limit || tier_open(&state, requested) {
             requested
         } else {
             let mut existing: Vec<Tier> = state
                 .tiers
                 .keys()
-                .copied()
+                .map(|key| key.0)
                 .filter(|tier| supported.contains(tier))
                 .collect();
             existing.sort();
+            existing.dedup();
             requested.nearest(&existing).ok_or(MovieEnd::Unavailable)?
         };
         let origin = catalog.origin_us;
@@ -407,7 +483,18 @@ impl HostMovie {
         let tracks = state.tracks;
         let backend = state.backend.clone().ok_or(MovieEnd::Unavailable)?;
         let slots = state.slots.clone().ok_or(MovieEnd::Unavailable)?;
-        let (session, count) = state.tiers.entry(tier).or_insert_with(|| {
+        let default_us = qos::prefetch_us(&self.tuning(), bps);
+        let deep = self
+            .lead_of(id)
+            .is_some_and(|lead| lead.is_none_or(|secs| i64::from(secs) * 1_000_000 > default_us));
+        let key = if deep
+            && (state.tiers.len() < state.limit || state.tiers.contains_key(&(tier, Some(id))))
+        {
+            (tier, Some(id))
+        } else {
+            (tier, None)
+        };
+        let (session, count) = state.tiers.entry(key).or_insert_with(|| {
             let start_us = origin + index * MOVIE_GOP_US;
             let session = Session::new(
                 index,
@@ -433,6 +520,7 @@ impl HostMovie {
         Ok(Lease {
             host: self.clone(),
             id,
+            private: key.1.is_some(),
             session,
             index,
             bps,
@@ -468,6 +556,8 @@ fn position(sync: Option<Sync>) -> Micros {
 struct Lease {
     host: HostMovie,
     id: ParticipantId,
+    /// Whether this viewer has its own encode session and may be sent far ahead of the playhead.
+    private: bool,
     start: MovieStart,
     session: Arc<Session>,
     index: i64,
@@ -486,13 +576,14 @@ impl Drop for Lease {
                 state.users.remove(&self.id);
             }
         }
-        if let Some((session, count)) = state.tiers.get_mut(&tier)
+        let key = (tier, self.private.then_some(self.id));
+        if let Some((session, count)) = state.tiers.get_mut(&key)
             && Arc::ptr_eq(session, &self.session)
         {
             *count -= 1;
             if *count == 0 {
                 session.stop();
-                state.tiers.remove(&tier);
+                state.tiers.remove(&key);
             }
         }
     }
@@ -683,6 +774,10 @@ pub(crate) struct MoviePeer {
 pub(crate) struct MoviePacer {
     bytes: AsyncMutex<qos::Pacer>,
     switch: RwLock<()>,
+    /// Fragments that playback is waiting on and that are being written right now. Far-ahead
+    /// prefetch holds still until they are out, so it never slows the playhead's own data.
+    urgent: AtomicUsize,
+    urgent_done: Notify,
     #[cfg(test)]
     test_link: Arc<qos::TestLink>,
 }
@@ -692,6 +787,8 @@ impl MoviePacer {
         Self {
             bytes: AsyncMutex::new(qos::Pacer(now)),
             switch: RwLock::new(()),
+            urgent: AtomicUsize::new(0),
+            urgent_done: Notify::new(),
             #[cfg(test)]
             test_link,
         }
@@ -706,9 +803,38 @@ impl MoviePacer {
         sleep_until(ready).await;
     }
 
+    /// Like `pace_background`, for fragments that nothing is waiting on: they yield to urgent ones.
+    async fn pace_prefetch(&self, len: usize, rate: u64) {
+        loop {
+            let idle = self.urgent_done.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.urgent.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            idle.await;
+        }
+        self.pace_background(len, rate).await;
+    }
+
+    fn urgent_writer(&self) -> UrgentWriter<'_> {
+        self.urgent.fetch_add(1, Ordering::AcqRel);
+        UrgentWriter(self)
+    }
+
     pub(crate) async fn pace_background(&self, len: usize, rate: u64) {
         let _turn = self.switch.read().await;
         self.pace(len, rate).await;
+    }
+}
+
+struct UrgentWriter<'a>(&'a MoviePacer);
+
+impl Drop for UrgentWriter<'_> {
+    fn drop(&mut self) {
+        if self.0.urgent.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.urgent_done.notify_waiters();
+        }
     }
 }
 
@@ -761,6 +887,7 @@ pub(crate) async fn serve_movie(
     mut request: MovieRequest,
 ) -> Result<()> {
     let _ = send.set_priority(kinora_core::rt::PriorityClass::Control.value());
+    peer.host.lead_ready(peer.id).await;
     let lease = match peer.host.acquire(peer.id, request, peer.cap()) {
         Ok(lease) => lease,
         Err(end) => return end_movie(&mut send, end).await,
@@ -791,7 +918,7 @@ pub(crate) async fn serve_movie(
         qos::range_bps(bps)
     };
     // Low tiers get a deeper buffer: keep more of them buffered, it costs little.
-    let prefetch_us = qos::prefetch_us(&peer.host.tuning(), bps);
+    let default_prefetch_us = qos::prefetch_us(&peer.host.tuning(), bps);
     let tier_rate = rate;
     // The previous fragment may still be on its way when the next is written: the guest asks one
     // ahead, so on a slow link the pipe stays full across the round trip.
@@ -801,6 +928,14 @@ pub(crate) async fn serve_movie(
             let starts_at = lease.start.start_us + (index - lease.index) * MOVIE_GOP_US;
             // The initial fragment was already constrained by the open request window.
             if index != lease.index {
+                // A viewer with its own session is sent as far ahead as it asked, up to the end
+                // of the movie; the lead is re-read per fragment so a setting change applies.
+                let prefetch_us = match peer.host.lead_of(peer.id) {
+                    Some(lead) if lease.private => lead.map_or(MAX_TIME, |secs| {
+                        (i64::from(secs) * 1_000_000).max(default_prefetch_us)
+                    }),
+                    _ => default_prefetch_us,
+                };
                 let origin = lease.start.start_us - lease.index * MOVIE_GOP_US;
                 peer.host
                     .wait_for_lead(starts_at, origin, prefetch_us)
@@ -931,14 +1066,17 @@ async fn write_chunk(
     } else {
         None
     };
+    let _urgent = request.urgent.then(|| pacer.urgent_writer());
     let _ = send.set_priority(qos::range_priority(request.urgent).value() + i32::from(switch));
     send.write_all(&wire).await.map_err(Error::transport)?;
     for payload in [init, data] {
         for bytes in payload.chunks(qos::RANGE_CHUNK_BYTES) {
             if switch {
                 pacer.pace(bytes.len(), rate).await;
-            } else {
+            } else if request.urgent {
                 pacer.pace_background(bytes.len(), rate).await;
+            } else {
+                pacer.pace_prefetch(bytes.len(), rate).await;
             }
             send.write_all(bytes).await.map_err(Error::transport)?;
         }
@@ -1214,7 +1352,9 @@ mod tests {
         // start on a later scene when both belong at the paused host's playhead.
         let (_later_guest, later) = start(connect().await).await;
         assert_eq!(later.start.start_us, 0);
-        assert_eq!(encoder.started.lock().unwrap().len(), 1);
+        // Both guests asked for the whole movie, so each has its own encode session and the
+        // fast one cannot roll the other's ring forward.
+        assert_eq!(encoder.started.lock().unwrap().len(), 2);
 
         guest.connection().close(0u8.into(), b"test network drop");
         guest.disconnected().await;
@@ -1238,6 +1378,88 @@ mod tests {
         canceller.cancel();
         read.expect("the buffered fragments remain readable after transport loss")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unlimited_guest_gets_the_whole_tier_through_a_spool_while_a_v06_style_guest_stays_bounded()
+     {
+        let dir = std::env::temp_dir().join(format!("kinora-tier-cache-{}", std::process::id()));
+        crate::prefetch::set_cache_dir(dir.clone());
+        let path = std::env::temp_dir().join(format!("kinora-movie-deep-{}", std::process::id()));
+        let _fixture = Fixture(path.clone());
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(80_000_000).unwrap();
+        let host = HostSession::bind(&path, 40_000_000, NetworkMode::Loopback, |_| async { true })
+            .await
+            .unwrap();
+        let host_movie = host.movie();
+        let encoder = FakeEncoder::new();
+        host_movie.install(encoder.clone()).unwrap();
+        host_movie.0.test_rate.store(80_000_000, Ordering::Relaxed);
+        let guest = GuestSession::connect(
+            &host.ticket().unwrap(),
+            GuestOptions {
+                network: NetworkMode::Loopback,
+                ..GuestOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        let movie = guest.movie().unwrap();
+        movie.subscribe().wait_for(Option::is_some).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !guest.prefetch_status().unwrap().host_supported {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let request = movie.update_with_goodput(0, None, 2_000_000).unwrap();
+        let pending = movie.prepare(request, true).await.unwrap();
+        assert!(movie.commit(&pending).unwrap());
+        let mut reader = pending.reader.unwrap();
+        let progress = reader.progress();
+        // The fake encoder makes 40 fragments. The host stays paused at zero, yet the guest
+        // that asked for everything receives all of them, with only a few held in memory.
+        let all = 40 * MOVIE_GOP_US;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while progress.received_until_us() < all {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the whole tier was prefetched, got {} of {all}",
+                progress.received_until_us()
+            )
+        });
+        assert_eq!(guest.buffered_ranges(), vec![(0, all)]);
+        assert!(
+            guest.prefetch_status().unwrap().cached_bytes > 0,
+            "fragments wait on disk"
+        );
+        let bytes = encoder.bytes(Tier::P480);
+        let canceller = reader.canceller();
+        let read = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || {
+                let mut init = [0; 4];
+                reader.read_exact(&mut init).unwrap();
+                let mut fragment = vec![0; bytes];
+                for _ in 0..40 {
+                    reader.read_exact(&mut fragment).unwrap();
+                    assert!(fragment.iter().all(|&byte| byte == Tier::P480 as u8));
+                }
+                let mut eof = [0; 1];
+                assert_eq!(reader.read(&mut eof).unwrap(), 0);
+            }),
+        )
+        .await;
+        canceller.cancel();
+        read.expect("spooled fragments are delivered in order")
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Production QUIC, switching and paced fragment delivery, with deterministic fragment

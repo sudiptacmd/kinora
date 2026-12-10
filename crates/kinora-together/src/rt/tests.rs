@@ -18,9 +18,11 @@ use tokio::time::{sleep, timeout};
 use super::{Room, RoomSnapshot};
 use crate::protocol::media::{encode_audio, encode_video_header};
 use crate::protocol::{
-    ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason, LEGACY_ALPN, Message,
-    PlaybackAction, Profile, Range, SocialMessage,
+    ALPN, CAMERA_BUDGET_FEATURE, ClosedReason, Dialect, FileMeta, JoinMode, JoinRejectReason,
+    JoinRequestV2, LEGACY_ALPN, MOVED_CLOSE_CODE, Message, PLAYBACK_CONTROL_FEATURE,
+    PREFETCH_FEATURE, PlaybackAction, Profile, Range, SocialMessage, TICKET_FEATURE,
 };
+use crate::rt::movie::MOVIE_FEATURE;
 use crate::session::{CLOCK_SAMPLES, bind_endpoint, decode_ticket, encode_ticket};
 use crate::{Error, GuestOptions, GuestSession, HostEvent, HostSession, NetworkMode};
 
@@ -363,7 +365,8 @@ async fn legacy_guest_gets_original_movie_and_chat_from_v2_host() {
         crate::tuning::NetTuning::default(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .0;
     let addr = decode_ticket(&host.ticket().unwrap()).unwrap();
     let connection = endpoint.connect(addr.clone(), LEGACY_ALPN).await.unwrap();
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
@@ -432,7 +435,8 @@ async fn legacy_guest_gets_original_movie_and_chat_from_v2_host() {
         crate::tuning::NetTuning::default(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .0;
     let other = outsider.connect(addr, LEGACY_ALPN).await.unwrap();
     let (mut send, mut recv) = other.open_bi().await.unwrap();
     dialect
@@ -736,4 +740,243 @@ async fn host_drops_requests_that_arrive_after_the_policy_is_off_or_too_fast() {
         room.accept_playback(ParticipantId(200), PlaybackAction::Play, when, 1)
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_returning_guest_takes_over_its_stale_seat_without_a_second_prompt() {
+    let clip = Clip::new();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&prompts);
+    let host = HostSession::bind(&clip.0, 1_000_000, NetworkMode::Loopback, move |_| {
+        counted.fetch_add(1, Ordering::Relaxed);
+        async { true }
+    })
+    .await
+    .unwrap();
+    let ticket = host.ticket().unwrap();
+    let first = GuestSession::connect(&ticket, options()).await.unwrap();
+    let id = first.room().participant_id().unwrap();
+    // The host still holds the first seat (as it does for a guest whose path died silently).
+    let second = GuestSession::connect_with_profile(
+        &ticket,
+        options(),
+        Profile::default(),
+        Some(first.reconnect_key()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.room().participant_id(), Some(id));
+    assert_eq!(
+        prompts.load(Ordering::Relaxed),
+        1,
+        "the takeover must not ask the host again"
+    );
+    timeout(TIMEOUT, first.disconnected()).await.unwrap();
+    latest(&host.room(), |s| {
+        s.participants.iter().filter(|p| p.id == id).count() == 1
+    })
+    .await;
+}
+
+/// Join as a raw v2 guest that advertises `features`; returns what the host sends afterwards
+/// (until the connection ends) and how the connection ended.
+async fn raw_guest_across_a_move(
+    features: u64,
+) -> (Vec<Message>, Option<iroh::endpoint::ConnectionError>) {
+    let clip = Clip::new();
+    let host = HostSession::bind(&clip.0, 1_000_000, NetworkMode::Loopback, |_| async {
+        true
+    })
+    .await
+    .unwrap();
+    let endpoint = bind_endpoint(
+        NetworkMode::Loopback,
+        false,
+        None,
+        crate::tuning::NetTuning::default(),
+    )
+    .await
+    .unwrap()
+    .0;
+    let addr = decode_ticket(&host.ticket().unwrap()).unwrap();
+    let connection = endpoint.connect(addr, ALPN).await.unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let dialect = Dialect::V2;
+    dialect
+        .write(
+            &mut send,
+            &Message::JoinRequestV2(JoinRequestV2 {
+                local_file: None,
+                profile: Profile::default(),
+                client_version: "0.6.1".into(),
+                features,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        dialect.read(&mut recv).await.unwrap(),
+        Message::Hello { .. }
+    ));
+    assert!(matches!(
+        dialect.read(&mut recv).await.unwrap(),
+        Message::JoinAcceptV2(..)
+    ));
+    for _ in 0..CLOCK_SAMPLES {
+        dialect
+            .write(&mut send, &Message::Ping { guest_send_us: 0 })
+            .await
+            .unwrap();
+        assert!(matches!(
+            dialect.read(&mut recv).await.unwrap(),
+            Message::Pong { .. }
+        ));
+    }
+    latest(&host.room(), |s| {
+        s.participants.iter().any(|p| !p.id.is_host())
+    })
+    .await;
+    host.restart_endpoint().await.unwrap();
+    let mut seen = Vec::new();
+    while let Ok(Ok(message)) = timeout(TIMEOUT, dialect.read(&mut recv)).await {
+        seen.push(message);
+    }
+    (seen, connection.close_reason())
+}
+
+#[tokio::test]
+async fn a_v06_guest_is_moved_by_close_code_and_never_pushed_a_ticket() {
+    let old = MOVIE_FEATURE | CAMERA_BUDGET_FEATURE | PLAYBACK_CONTROL_FEATURE;
+    let (seen, end) = raw_guest_across_a_move(old).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|m| matches!(m, Message::HostTicket(_) | Message::HostCaps(_))),
+        "{seen:?}"
+    );
+    let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = end else {
+        panic!("{end:?}");
+    };
+    assert_eq!(close.error_code, MOVED_CLOSE_CODE.into());
+    assert!(decode_ticket(std::str::from_utf8(&close.reason).unwrap()).is_ok());
+
+    // A guest that knows prefetch but not tickets is told only about prefetch.
+    let (seen, _) = raw_guest_across_a_move(old | PREFETCH_FEATURE).await;
+    assert!(
+        seen.contains(&Message::HostCaps(PREFETCH_FEATURE)),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|m| matches!(m, Message::HostTicket(_))));
+
+    // One that knows tickets gets the capability and then the pushed ticket before the close.
+    let (seen, _) = raw_guest_across_a_move(old | PREFETCH_FEATURE | TICKET_FEATURE).await;
+    assert!(
+        seen.contains(&Message::HostCaps(PREFETCH_FEATURE | TICKET_FEATURE)),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_relay_change_edits_the_running_endpoint_and_a_mode_change_keeps_the_node_id() {
+    use crate::host::ChangeKind;
+    use crate::tuning::{NetTuning, RelayChoice};
+    // Relays nobody listens on: nothing here touches a public relay, and the guest dials the
+    // host's loopback address directly.
+    let a = RelayChoice::custom("http://127.0.0.1:1").unwrap();
+    let b = RelayChoice::custom("http://127.0.0.1:2").unwrap();
+    let url = |text: &str| -> iroh::RelayUrl { text.parse().unwrap() };
+    let clip = Clip::new();
+    let host = HostSession::bind_tuned(
+        &clip.0,
+        1_000_000,
+        NetworkMode::RelayAndDirect,
+        NetTuning {
+            relay: a,
+            ..NetTuning::default()
+        },
+        |_| async { true },
+    )
+    .await
+    .unwrap();
+    assert_eq!(host.network(), (NetworkMode::RelayAndDirect, a));
+    assert_eq!(host.test_relays(), vec![url("http://127.0.0.1:1")]);
+    let endpoint = host.test_endpoint();
+    let port = endpoint.bound_sockets()[0].port();
+    let direct = iroh::EndpointAddr::new(endpoint.id()).with_ip_addr(std::net::SocketAddr::from((
+        std::net::Ipv4Addr::LOCALHOST,
+        port,
+    )));
+    let guest = GuestSession::connect(
+        &encode_ticket(&direct).unwrap(),
+        GuestOptions {
+            network: NetworkMode::RelayAndDirect,
+            tuning: NetTuning {
+                relay: a,
+                ..NetTuning::default()
+            },
+            ..GuestOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Same mode, other relay: the relay map is edited in place and the guest never notices.
+    let change = host
+        .set_network(NetworkMode::RelayAndDirect, b)
+        .await
+        .unwrap();
+    assert_eq!(change.kind, ChangeKind::Rehomed);
+    assert_eq!(host.network(), (NetworkMode::RelayAndDirect, b));
+    assert_eq!(host.test_relays(), vec![url("http://127.0.0.1:2")]);
+    assert!(
+        guest.connection().close_reason().is_none(),
+        "a relay swap must not drop peers"
+    );
+    let mut chat = guest.subscribe_social();
+    host.send_social(SocialMessage::Chat("still here".into()))
+        .unwrap();
+    assert_eq!(
+        timeout(TIMEOUT, chat.recv()).await.unwrap().unwrap(),
+        SocialMessage::Chat("still here".into())
+    );
+    let again = host
+        .set_network(NetworkMode::RelayAndDirect, b)
+        .await
+        .unwrap();
+    assert_eq!(again.kind, ChangeKind::Unchanged);
+
+    // The ticket pushed in-band is accepted when it names this host and ignored otherwise.
+    let ticket = host.ticket().unwrap();
+    host.test_push_ticket(ticket.clone());
+    timeout(TIMEOUT, async {
+        while guest.host_ticket().is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(guest.host_ticket(), Some(ticket));
+    let stranger = encode_ticket(
+        &iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[9; 32]).public())
+            .with_ip_addr("127.0.0.1:9".parse().unwrap()),
+    )
+    .unwrap();
+    host.test_push_ticket(stranger.clone());
+    sleep(Duration::from_millis(200)).await;
+    assert_ne!(guest.host_ticket(), Some(stranger));
+
+    // Relay to direct-only needs a new endpoint, but it keeps the node id.
+    let id = endpoint.id();
+    let change = host.set_network(NetworkMode::DirectOnly, b).await.unwrap();
+    assert_eq!(change.kind, ChangeKind::Rebound);
+    assert_eq!(host.test_endpoint().id(), id);
+    assert!(host.test_relays().is_empty());
+    let moved = decode_ticket(&change.ticket).unwrap();
+    assert_eq!(moved.id, id);
+    assert!(moved.relay_urls().next().is_none());
+    timeout(TIMEOUT, guest.disconnected()).await.unwrap();
+    let carried = guest
+        .host_ticket()
+        .expect("the move carries the new ticket");
+    assert_eq!(decode_ticket(&carried).unwrap().id, id);
 }

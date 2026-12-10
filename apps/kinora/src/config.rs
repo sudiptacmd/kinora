@@ -81,6 +81,9 @@ pub struct Config {
     pub rt: RtConfig,
     /// Watch Together relay, send-cap and buffer tuning (`[together_net]`).
     pub together_net: kinora_together::NetTuning,
+    /// How far ahead a Watch Together guest fetches the host's movie (`[together_prefetch]`).
+    /// Unset fetches the whole movie.
+    pub together_prefetch: kinora_together::PrefetchConfig,
 }
 
 /// Watch Together v2 preferences. Device choices are stored by id (the platform's stable id
@@ -181,6 +184,7 @@ impl Default for Config {
             keybinds: BTreeMap::new(),
             rt: RtConfig::default(),
             together_net: kinora_together::NetTuning::default(),
+            together_prefetch: kinora_together::PrefetchConfig::default(),
         }
     }
 }
@@ -318,7 +322,26 @@ mod tests {
             let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
             assert_eq!(back.together_net.send_cap, cap);
         }
+        // A self-hosted relay is stored as an inline table and survives the round trip.
+        cfg.together_net.relay = RelayChoice::custom("https://relay.example.net").unwrap();
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("custom"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.together_net.relay, cfg.together_net.relay);
+        // An invalid hand-edited relay falls back without resetting the rest of the config.
+        let bad: Config = toml::from_str(
+            "volume = 0.5\n[together_net]\nrelay = { custom = \"ftp://x\" }\nprefetch_fragments = 3\n",
+        )
+        .unwrap();
+        assert_eq!(bad.volume, 0.5);
+        assert_eq!(bad.together_net.relay, RelayChoice::default());
+        assert_eq!(bad.together_net.prefetch_fragments, 3);
+        // The fetch-ahead limit round-trips; a config without it fetches the whole movie.
+        cfg.together_prefetch = kinora_together::PrefetchConfig::minutes(20);
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.together_prefetch.minutes_ahead, Some(20));
         let old: Config = toml::from_str("volume = 0.5\n").unwrap();
+        assert_eq!(old.together_prefetch.minutes_ahead, None);
         assert_eq!(old.together_net, NetTuning::default());
         let partial: Config = toml::from_str("[together_net]\nsend_window_kib = 1024\n").unwrap();
         assert_eq!(partial.together_net.send_window_kib, 1024);

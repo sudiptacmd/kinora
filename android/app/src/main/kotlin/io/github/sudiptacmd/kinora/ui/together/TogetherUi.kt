@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -62,7 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.sudiptacmd.kinora.R
+import io.github.sudiptacmd.kinora.core.PREFETCH_CHOICES
 import io.github.sudiptacmd.kinora.core.Phase
+import io.github.sudiptacmd.kinora.core.RELAY_CHOICES
+import io.github.sudiptacmd.kinora.core.prefetchLabel
 import io.github.sudiptacmd.kinora.core.RoomState
 import io.github.sudiptacmd.kinora.core.TogetherController
 import io.github.sudiptacmd.kinora.ui.KIcon
@@ -127,6 +132,88 @@ private fun IdlePanel(together: TogetherController, canHost: Boolean) {
             )
         }
         JoinField(ticket, { ticket = it }, { together.join(ticket) }, onPaste = { clipboardText(context)?.let { ticket = it } })
+        FetchAheadPicker(together)
+        NetworkPicker(together, net = null, inRoom = false)
+    }
+}
+
+/** Guest: how far ahead of the playhead the video is fetched. Applies to the room now and to later ones. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FetchAheadPicker(together: TogetherController) {
+    val prefs by together.prefs.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Fetch ahead", style = MaterialTheme.typography.labelLarge, color = KinoraColors.TextMuted)
+        Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PREFETCH_CHOICES.forEach { m ->
+                FilterChip(selected = prefs.prefetchMin == m, onClick = { together.setPrefetch(m) }, label = { Text(prefetchLabel(m)) })
+            }
+        }
+        Text(
+            if (prefs.prefetchMin == 0) "Downloads the whole movie while you watch, so it keeps playing if the connection drops. Uses storage."
+            else "Keeps about ${prefs.prefetchMin} minutes ahead of where you are and frees the rest.",
+            style = MaterialTheme.typography.bodySmall,
+            color = KinoraColors.TextMuted,
+        )
+    }
+}
+
+/**
+ * Relay and connection mode. In a room only the host sees it and a change applies at once (guests reconnect by
+ * themselves); outside a room it sets what the next room uses, host or guest.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NetworkPicker(together: TogetherController, net: io.github.sudiptacmd.kinora.core.NetState?, inRoom: Boolean) {
+    val prefs by together.prefs.collectAsState()
+    val relay = if (inRoom && net != null) net.relay else prefs.relay
+    val direct = if (inRoom && net != null) net.direct else prefs.direct
+    val busy = net?.busy == true
+    var url by remember(prefs.customUrl, net?.custom) { mutableStateOf(net?.custom ?: prefs.customUrl) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Relay", style = MaterialTheme.typography.labelLarge, color = KinoraColors.TextMuted)
+        Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RELAY_CHOICES.forEach { (key, label) ->
+                FilterChip(
+                    selected = relay == key,
+                    enabled = !busy && !direct,
+                    onClick = { if (key != "custom") together.setRelay(key) else together.setRelay("custom", url.ifBlank { prefs.customUrl }) },
+                    label = { Text(label) },
+                )
+            }
+        }
+        if (relay == "custom") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it.take(300) },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("https://relay.example.net") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
+                    keyboardActions = KeyboardActions(onDone = { together.setRelay("custom", url) }),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Button(onClick = { together.setRelay("custom", url) }, enabled = url.isNotBlank() && !busy, shape = RoundedCornerShape(12.dp)) { Text("Apply") }
+            }
+            Text(
+                "For traffic that stays in your country, the host and every guest need to use this same relay.",
+                style = MaterialTheme.typography.bodySmall,
+                color = KinoraColors.TextMuted,
+            )
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Direct connections only", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "No relay. Works on the same network, or when both of you are reachable. Guests reconnect when you change this.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = KinoraColors.TextMuted,
+                )
+            }
+            androidx.compose.material3.Switch(checked = direct, enabled = !busy, onCheckedChange = { together.setDirectOnly(it) })
+        }
+        if (busy) Text("Applying the network change…", style = MaterialTheme.typography.bodySmall, color = KinoraColors.Accent)
     }
 }
 
@@ -234,12 +321,21 @@ private fun RoomPanel(together: TogetherController, room: RoomState, context: Co
                 style = MaterialTheme.typography.bodyMedium,
                 color = KinoraColors.TextMuted,
             )
+            // Loopback rooms (tests) have no network to change.
+            room.net?.let { NetworkPicker(together, it, inRoom = true) }
         } else {
             Text(
-                (if (room.inSync) "In sync with the host" else "Syncing with the host…") + (room.rttMs?.let { " · $it ms" } ?: ""),
+                if (room.reconnecting) "Reconnecting to the host…"
+                else (if (room.inSync) "In sync with the host" else "Syncing with the host…") + (room.rttMs?.let { " · $it ms" } ?: ""),
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (room.inSync) KinoraColors.Accent else KinoraColors.TextMuted,
+                color = if (room.inSync && !room.reconnecting) KinoraColors.Accent else KinoraColors.TextMuted,
             )
+            if (!room.syncOnly) {
+                FetchAheadPicker(together)
+                if (room.diskLimited) {
+                    Text("Storage is nearly full, so only a short stretch ahead is being fetched.", style = MaterialTheme.typography.bodySmall, color = KinoraColors.TextMuted)
+                }
+            }
         }
 
         // Voice

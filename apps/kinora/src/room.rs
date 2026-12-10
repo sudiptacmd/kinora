@@ -124,6 +124,14 @@ pub struct Room {
     pub warning: Option<String>,
     /// Guest only: playback currently matches the host.
     pub in_sync: bool,
+    /// Guest only: the connection dropped and is being re-established.
+    pub reconnecting: bool,
+    /// Guest only: fetching ahead was cut short because the disk is nearly full.
+    pub disk_limited: bool,
+    /// Host only: the network mode and relay now in force (`None` on loopback, where they are fixed).
+    pub net: Option<(kinora_together::NetworkMode, kinora_together::RelayChoice)>,
+    /// Host only: a network switch is being applied.
+    pub net_busy: bool,
     seq: u32,
     /// Stable "Guest N" numbers by peer id for this session.
     ordinals: std::collections::HashMap<String, u32>,

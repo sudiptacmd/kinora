@@ -292,3 +292,20 @@ pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_native
     let json = with_player(handle, "nativeTogetherPoll", Player::together_poll);
     optional_string(&env, json)
 }
+
+/// Where Watch Together keeps its prefetch cache (the app's cache directory).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_sudiptacmd_kinora_core_NativePlayer_nativeTogetherSetCacheDir<
+    'l,
+>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    dir: JString<'l>,
+) {
+    let Ok(dir) = env.get_string(&dir).map(String::from) else {
+        return;
+    };
+    guard("nativeTogetherSetCacheDir", || {
+        kinora_together::prefetch::set_cache_dir(std::path::PathBuf::from(dir));
+    });
+}

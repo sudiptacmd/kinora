@@ -49,9 +49,13 @@ object NativePlayer {
     const val OP_DEAFEN = 6
     const val OP_ANYONE_CONTROLS = 7
     const val OP_REQUEST = 8
+    const val OP_PREFETCH = 9
+    const val OP_NET_MODE = 10
+    const val OP_NET_RELAY = 11
     @JvmStatic external fun nativeTogetherHost(handle: Long, path: String, durationUs: Long)
     @JvmStatic external fun nativeTogetherJoin(handle: Long, ticket: String, localPath: String?)
     @JvmStatic external fun nativeTogetherAct(handle: Long, op: Int, text: String?)
     @JvmStatic external fun nativeTogetherPoll(handle: Long): String?
+    @JvmStatic external fun nativeTogetherSetCacheDir(dir: String)
     @JvmStatic external fun nativeParseSubtitles(path: String, extension: String): String?
 }

@@ -249,6 +249,7 @@ impl App {
             t,
             pos: position,
             buffered: (self.buffered as f64 / duration) as f32,
+            fetched: &self.tg.prefetched,
             chapters: &self.chapter_starts,
             duration: self.duration(),
             keyboard: self.menu == Menu::None,

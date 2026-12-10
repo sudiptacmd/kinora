@@ -16,12 +16,14 @@
 //!   media thread (or play the local file in sync-only mode) and call
 //!   [`GuestHandle::sync_actions`] a few times per second.
 
-use crate::tuning::NetTuning;
+use crate::tuning::{NetTuning, RelayChoice};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use iroh::{EndpointId, SecretKey};
@@ -33,7 +35,7 @@ use crate::bandwidth::{self, BandwidthWarning};
 use crate::code::{CodeClient, CodeError, RoomCode, looks_like_code};
 use crate::fingerprint::fingerprint;
 use crate::guest::{ConnectionQuality, GuestOptions, GuestSession, ReadCanceller, RemoteFile};
-use crate::host::{HostEvent, HostSession, JoinApproval};
+use crate::host::{HostEvent, HostSession, JoinApproval, NetworkChange};
 use crate::hostcode::{CodeStatus, HostCode};
 use crate::protocol::{
     AuthoredSocial, FileMeta, JoinMode, PlaybackAction, Profile, SocialMessage, Sync,
@@ -121,6 +123,10 @@ pub enum HostUiEvent {
         /// host's position.
         action: PlaybackAction,
     },
+    /// The relay or network mode changed (see [`HostHandle::set_network_async`]) or the host's
+    /// own addresses changed. Show [`NetworkChange::ticket`] (and the new room code, which is
+    /// refreshed on its own and announced as [`HostUiEvent::Code`]).
+    NetworkChanged(NetworkChange),
 }
 
 /// Events for the guest's UI.
@@ -151,6 +157,11 @@ impl<E> Bus<E> {
 
     fn send(&self, event: E) {
         let _ = self.tx.send(event);
+        self.poke();
+    }
+
+    /// Wake the UI without an event (a status accessor changed).
+    fn poke(&self) {
         // A full wake channel already has a pending signal; coalesce.
         let _ = self.wake.try_send(());
     }
@@ -222,7 +233,9 @@ fn spawn_pending<T: Send + 'static>(
 pub struct TogetherService {
     network: NetworkMode,
     tuning: NetTuning,
+    prefetch: crate::prefetch::PrefetchConfig,
     code_client: Option<Arc<CodeClient>>,
+    auto_reconnect: bool,
 }
 
 impl TogetherService {
@@ -236,13 +249,38 @@ impl TogetherService {
         Self {
             network,
             tuning: NetTuning::default(),
+            prefetch: crate::prefetch::PrefetchConfig::default(),
             code_client: None,
+            auto_reconnect: false,
         }
+    }
+
+    /// Let joined guests reconnect on their own when the connection drops without the host
+    /// ending the room (default off, so existing apps keep treating a drop as the end).
+    ///
+    /// With it on, [`GuestUiEvent::Disconnected`] is only sent after reconnecting failed for about
+    /// 90 seconds, after the host ended or kicked the guest, or after [`GuestHandle::leave`].
+    /// Meanwhile [`GuestHandle::link_state`] reports the attempts and every successful reconnect
+    /// bumps [`GuestHandle::reconnect_epoch`]; an app must then drop the old media reader and
+    /// fetch a new one with [`GuestHandle::take_remote_reader`], re-read [`GuestHandle::room`],
+    /// [`GuestHandle::movie`] and resubscribe to [`GuestHandle::subscribe_authored_social`].
+    #[must_use]
+    pub fn with_auto_reconnect(mut self, on: bool) -> Self {
+        self.auto_reconnect = on;
+        self
     }
 
     /// Use these relay, send-cap and buffer settings for sessions started from now on.
     pub fn with_tuning(mut self, tuning: NetTuning) -> Self {
         self.tuning = tuning.clamped();
+        self
+    }
+
+    /// How far ahead new guest sessions fetch (default: the whole movie). A joined guest can
+    /// change it live with [`GuestHandle::set_prefetch`].
+    #[must_use]
+    pub fn with_prefetch(mut self, prefetch: crate::prefetch::PrefetchConfig) -> Self {
+        self.prefetch = prefetch.clamped();
         self
     }
 
@@ -319,7 +357,8 @@ impl TogetherService {
             decode_ticket(ticket)?;
         }
         let ticket = ticket.to_owned();
-        let (network, tuning) = (self.network, self.tuning);
+        let (network, tuning, prefetch) = (self.network, self.tuning, self.prefetch);
+        let auto_reconnect = self.auto_reconnect;
         let code_client = self.code_client.clone();
         spawn_pending(async move {
             let ticket = match code {
@@ -344,12 +383,22 @@ impl TogetherService {
                 network,
                 tuning,
                 local_file,
+                prefetch,
                 ..GuestOptions::default()
             };
-            GuestHandle::start(
-                GuestSession::connect_with_profile(&ticket, options, profile, reconnect_key)
-                    .await?,
+            let session = GuestSession::connect_with_profile(
+                &ticket,
+                options,
+                profile.clone(),
+                reconnect_key,
             )
+            .await?;
+            let plan = auto_reconnect.then_some(ReconnectPlan {
+                ticket,
+                options,
+                profile,
+            });
+            GuestHandle::start(session, plan)
         })
     }
 
@@ -386,7 +435,7 @@ impl Drop for PromptGuard {
 
 /// A running host session. Dropping it (or calling [`Self::stop`]) disconnects everyone.
 pub struct HostHandle {
-    session: HostSession,
+    session: Arc<HostSession>,
     ticket: String,
     events: Receiver<HostUiEvent>,
     wake: async_channel::Receiver<()>,
@@ -451,10 +500,16 @@ impl HostHandle {
         };
         let session = HostSession::bind_tuned(path, duration_us, network, tuning, approve).await?;
         let ticket = session.ticket()?;
-        let code = HostCode::start(code_client, ticket.clone(), session.ticket_source(), {
-            let bus = bus.clone();
-            move |status| bus.send(HostUiEvent::Code(status))
-        });
+        let code = HostCode::start(
+            code_client,
+            ticket.clone(),
+            session.ticket_source(),
+            session.ticket_changed(),
+            {
+                let bus = bus.clone();
+                move |status| bus.send(HostUiEvent::Code(status))
+            },
+        );
         let guests: Arc<Mutex<HashSet<PeerId>>> = Arc::default();
         let mut feed = session.subscribe_events();
         let forwarder = {
@@ -479,6 +534,7 @@ impl HostHandle {
                             roster.remove(&PeerId(peer));
                             HostUiEvent::Left { peer: PeerId(peer) }
                         }
+                        HostEvent::NetworkChanged(change) => HostUiEvent::NetworkChanged(change),
                         HostEvent::PlaybackRequest {
                             peer,
                             participant,
@@ -505,7 +561,7 @@ impl HostHandle {
             })
         };
         Ok(Self {
-            session,
+            session: Arc::new(session),
             ticket,
             events,
             wake,
@@ -516,9 +572,43 @@ impl HostHandle {
         })
     }
 
-    /// The short shareable ticket (`kinora1-...`) to give to guests.
+    /// The shareable ticket (`kinora1-...`) the room started with. After
+    /// [`HostUiEvent::NetworkChanged`] it is stale: use [`Self::current_ticket`].
     pub fn ticket(&self) -> &str {
         &self.ticket
+    }
+
+    /// The ticket guests need right now (it changes when the relay, the network mode or the
+    /// host's own addresses change; the node id inside never does).
+    pub fn current_ticket(&self) -> Result<String> {
+        self.session.ticket()
+    }
+
+    /// The network mode and relay choice in force.
+    pub fn network(&self) -> (NetworkMode, RelayChoice) {
+        self.session.network()
+    }
+
+    /// Re-create the endpoint (same node id and mode) and move every guest onto it; see
+    /// [`HostSession::restart_endpoint`].
+    pub fn restart_endpoint_async(&self) -> Result<Pending<NetworkChange>> {
+        let session = Arc::clone(&self.session);
+        spawn_pending(async move { session.restart_endpoint().await })
+    }
+
+    /// Switch the relay or the network mode (relay + direct, or direct only) while the room runs.
+    /// Poll the result like [`TogetherService::host_async`]; on success a
+    /// [`HostUiEvent::NetworkChanged`] is also queued. See [`HostSession::set_network`] for what
+    /// each kind of change costs the guests: a relay-to-relay change disconnects nobody, a mode
+    /// change makes guests reconnect by themselves (roughly 1 to 4 s without new video). Dropping
+    /// the [`Pending`] before it finishes does not undo a change that already took effect.
+    pub fn set_network_async(
+        &self,
+        network: NetworkMode,
+        relay: RelayChoice,
+    ) -> Result<Pending<NetworkChange>> {
+        let session = Arc::clone(&self.session);
+        spawn_pending(async move { session.set_network(network, relay).await })
     }
 
     /// The 8-digit room code's current state. A [`HostUiEvent::Code`] is sent on each change.
@@ -627,122 +717,220 @@ impl HostHandle {
     }
 }
 
+/// Where a guest's connection stands (see [`TogetherService::with_auto_reconnect`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    /// Connected to the host.
+    Connected,
+    /// The connection dropped; this is attempt `attempt` (1-based) to rejoin. Playback keeps using
+    /// what is already buffered. `since` is when the connection was lost.
+    Reconnecting {
+        /// How many dials have been tried so far.
+        attempt: u32,
+        /// When the connection was lost.
+        since: Instant,
+    },
+    /// Gave up, was removed, or the room ended. [`GuestUiEvent::Disconnected`] was sent.
+    Lost,
+}
+
+/// Everything a guest needs to dial the same room again with the same identity.
+struct ReconnectPlan {
+    ticket: String,
+    options: GuestOptions,
+    profile: Profile,
+}
+
+/// How long a guest keeps trying to get back in before it reports the room as lost.
+const RECONNECT_BUDGET: Duration = Duration::from_secs(90);
+/// One dial (connect plus the host's approval) may take this long.
+const RECONNECT_ATTEMPT: Duration = Duration::from_secs(20);
+/// A host that predates seat takeover answers a too-early redial with "declined" until it notices
+/// the old connection died (about 30 s); such answers are retried for this long. After that a
+/// refusal is a decision.
+const REDIAL_DECLINED_GRACE: Duration = Duration::from_secs(45);
+
+/// Wait before dial number `attempt` (0-based). A host that announced where it moved is dialled at
+/// once; otherwise 0.5, 1, 2, 4, then 8 s with up to 250 ms of jitter so a room whose host just
+/// recovered does not get all its guests in the same instant.
+fn redial_delay(attempt: u32, announced: bool, jitter_ms: u64) -> Duration {
+    if attempt == 0 && announced {
+        return Duration::ZERO;
+    }
+    let base = 500u64 << attempt.min(4);
+    Duration::from_millis(base.min(8_000) + jitter_ms % 250)
+}
+
+struct GuestShared {
+    /// Always `Some` until [`GuestHandle::leave`] takes it.
+    session: Mutex<Option<GuestSession>>,
+    file_meta: FileMeta,
+    reconnect_key: SecretKey,
+    sync: Mutex<watch::Receiver<Option<Sync>>>,
+    reader: Mutex<Option<RemoteFile>>,
+    state: Mutex<LinkState>,
+    epoch: AtomicU64,
+    leaving: AtomicBool,
+}
+
+impl GuestShared {
+    fn session(&self) -> std::sync::MutexGuard<'_, Option<GuestSession>> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_state(&self, next: LinkState) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+}
+
 /// A joined session. Dropping it (or [`Self::leave`]) disconnects and aborts reads.
 pub struct GuestHandle {
-    session: GuestSession,
+    shared: Arc<GuestShared>,
     events: Receiver<GuestUiEvent>,
     wake: async_channel::Receiver<()>,
-    sync: watch::Receiver<Option<Sync>>,
-    reader: Mutex<Option<RemoteFile>>,
     _forwarder: AbortOnDrop,
 }
 
 impl fmt::Debug for GuestHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GuestHandle")
-            .field("mode", &self.session.mode())
-            .field("file", &self.session.file_meta().name)
+            .field("mode", &self.mode())
+            .field("file", &self.shared.file_meta.name)
+            .field("link", &self.link_state())
             .finish_non_exhaustive()
     }
 }
 
 impl GuestHandle {
+    /// Run `f` on the current session. The session is replaced when a reconnect succeeds, so
+    /// anything derived from it (readers, rooms, receivers) must be fetched again afterwards.
+    fn with<R>(&self, f: impl FnOnce(&GuestSession) -> R) -> R {
+        let guard = self.shared.session();
+        f(guard.as_ref().expect("a joined guest has a session"))
+    }
+
     /// Adaptive movie streaming controls for v2 streaming guests.
     pub fn movie(&self) -> Option<crate::rt::movie::GuestMovie> {
-        self.session.movie()
+        self.with(GuestSession::movie)
     }
 
     /// Obtain a new range reader when the viewer switches back to Original.
     pub fn fresh_original(&self) -> Option<RemoteFile> {
-        self.session.fresh_original()
+        self.with(GuestSession::fresh_original)
     }
 
     /// The live room's roster, viewer controls, and media transport.
     pub fn room(&self) -> crate::rt::Room {
-        self.session.room()
+        self.with(GuestSession::room)
     }
 
     /// Explanation shown when the host only supports protocol 1.
     pub fn legacy_notice(&self) -> Option<&'static str> {
-        self.session.legacy_notice()
+        self.with(GuestSession::legacy_notice)
     }
 
     /// Structured reason for a host-initiated closure, if provided.
     pub fn closed_reason(&self) -> Option<crate::protocol::ClosedReason> {
-        self.session.closed_reason()
+        self.with(GuestSession::closed_reason)
     }
 
-    /// Session-only endpoint key needed to rejoin a locked room after a disconnect.
+    /// Session-only endpoint key needed to rejoin a locked room after a disconnect. Constant for
+    /// the life of the handle, also across automatic reconnects.
     pub fn reconnect_key(&self) -> SecretKey {
-        self.session.reconnect_key()
+        self.shared.reconnect_key.clone()
     }
 
-    /// Receive v2 chat and reactions with the authenticated room-local author.
+    /// Receive v2 chat and reactions with the authenticated room-local author. After a
+    /// reconnect (see [`Self::reconnect_epoch`]) subscribe again.
     pub fn subscribe_authored_social(&self) -> broadcast::Receiver<AuthoredSocial> {
-        self.session.subscribe_authored_social()
+        self.with(GuestSession::subscribe_authored_social)
     }
 
     /// Estimate the host clock for local capture timestamps.
     pub fn host_time_us(&self) -> Micros {
-        self.session.host_time_us()
+        self.with(GuestSession::host_time_us)
+    }
+
+    /// Change how far ahead of the playhead this guest fetches, effective immediately.
+    /// `PrefetchConfig::default()` fetches the whole movie; persist the value in the app config.
+    pub fn set_prefetch(&self, config: crate::prefetch::PrefetchConfig) {
+        self.with(|s| s.set_prefetch(config));
+    }
+
+    /// The limit in force, whether the host serves far-ahead data and whether the disk guard
+    /// has bounded fetching. `None` for guests that play their own copy.
+    pub fn prefetch_status(&self) -> Option<crate::guest::PrefetchStatus> {
+        self.with(GuestSession::prefetch_status)
+    }
+
+    /// Movie time already held locally as sorted, merged `(start_us, end_us)` pairs for the
+    /// seek bar. Cheap enough to call every frame.
+    pub fn buffered_ranges(&self) -> Vec<(Micros, Micros)> {
+        self.with(GuestSession::buffered_ranges)
     }
 
     /// Set buffered playback time so range requests can signal low-buffer urgency.
     pub fn set_playback_buffer(&self, buffer: Option<std::time::Duration>) {
-        self.session.set_playback_buffer(buffer);
+        self.with(|s| s.set_playback_buffer(buffer));
     }
 
-    fn start(mut session: GuestSession) -> Result<Self> {
+    /// Whether the connection is up, being re-established, or gone.
+    pub fn link_state(&self) -> LinkState {
+        *self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts successful automatic reconnects (0 until the first). When it changes, everything
+    /// obtained from the previous connection is dead: take the new media reader with
+    /// [`Self::take_remote_reader`], and re-read [`Self::room`], [`Self::movie`] and
+    /// [`Self::subscribe_authored_social`]. Data already downloaded is kept on disk and served
+    /// from the new reader without being fetched again.
+    pub fn reconnect_epoch(&self) -> u64 {
+        self.shared.epoch.load(Ordering::Acquire)
+    }
+
+    fn start(mut session: GuestSession, plan: Option<ReconnectPlan>) -> Result<Self> {
         let (bus, events, wake) = Bus::new();
-        let reader = session.take_remote_file();
-        let sync = session.subscribe_sync();
-        let mut sync_feed = session.subscribe_sync();
-        let mut social = session.subscribe_social();
-        let connection = session.connection();
-        let forwarder = tokio_spawn(async move {
-            loop {
-                tokio::select! {
-                    changed = sync_feed.changed() => {
-                        if changed.is_err() { break }
-                        let latest = *sync_feed.borrow_and_update();
-                        if let Some(latest) = latest { bus.send(GuestUiEvent::Sync(latest)) }
-                    }
-                    message = social.recv() => match message {
-                        Ok(SocialMessage::Chat(text)) => bus.send(GuestUiEvent::Chat(text)),
-                        Ok(SocialMessage::Reaction(text)) => bus.send(GuestUiEvent::Reaction(text)),
-                        Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    },
-                    _ = connection.closed() => break,
-                }
-            }
-            bus.send(GuestUiEvent::Disconnected);
-        })?;
+        let shared = Arc::new(GuestShared {
+            file_meta: session.file_meta().clone(),
+            reconnect_key: session.reconnect_key(),
+            sync: Mutex::new(session.subscribe_sync()),
+            reader: Mutex::new(session.take_remote_file()),
+            session: Mutex::new(None),
+            state: Mutex::new(LinkState::Connected),
+            epoch: AtomicU64::new(0),
+            leaving: AtomicBool::new(false),
+        });
+        *shared.session() = Some(session);
+        let forwarder = tokio_spawn(run_guest(Arc::clone(&shared), bus, plan))?;
         Ok(Self {
-            session,
+            shared,
             events,
             wake,
-            sync,
-            reader: Mutex::new(reader),
             _forwarder: AbortOnDrop(forwarder.abort_handle()),
         })
     }
 
     /// Streaming from the host, or playing a local identical copy (sync only).
     pub fn mode(&self) -> JoinMode {
-        self.session.mode()
+        self.with(GuestSession::mode)
     }
 
     /// The host's file description.
     pub fn file_meta(&self) -> &FileMeta {
-        self.session.file_meta()
+        &self.shared.file_meta
     }
 
-    /// Take the blocking remote reader (stream mode, once). Pass it to
+    /// Take the blocking remote reader (stream mode, once per connection). Pass it to
     /// `kinora_media::open_source_reader(Box::new(reader), Some(&meta.name), Some(meta.size))`.
-    /// It is `Read + Seek + Send`, caches only in memory and never writes to disk.
+    /// It is `Read + Seek + Send`; fetched data lives in a private on-disk cache. After a
+    /// reconnect ([`Self::reconnect_epoch`]) a new reader is available here.
     pub fn take_remote_reader(&self) -> Option<RemoteFile> {
-        self.reader
+        self.shared
+            .reader
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
@@ -750,7 +938,7 @@ impl GuestHandle {
 
     /// Abort blocked reads (wire this to FFmpeg's interrupt or call it when closing).
     pub fn read_canceller(&self) -> Option<ReadCanceller> {
-        self.session.read_canceller()
+        self.with(GuestSession::read_canceller)
     }
 
     /// Event queue. Drain it with `try_recv` when woken.
@@ -763,14 +951,20 @@ impl GuestHandle {
         self.events.try_recv().ok()
     }
 
-    /// A channel that receives `()` whenever new events are queued (coalesced).
+    /// A channel that receives `()` whenever new events are queued (coalesced). Also signalled
+    /// when [`Self::link_state`] changes.
     pub fn wake(&self) -> async_channel::Receiver<()> {
         self.wake.clone()
     }
 
     /// The most recent host state, if any has arrived.
     pub fn latest_sync(&self) -> Option<Sync> {
-        *self.sync.borrow()
+        *self
+            .shared
+            .sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .borrow()
     }
 
     /// Where the host's playhead is now (extrapolated), once a state update has arrived.
@@ -779,7 +973,7 @@ impl GuestHandle {
         Some(SyncController::host_position(
             host,
             local_time_us(),
-            self.session.clock_estimate().offset_us,
+            self.with(|s| s.clock_estimate().offset_us),
         ))
     }
 
@@ -794,18 +988,18 @@ impl GuestHandle {
             local,
             host,
             local_time_us(),
-            self.session.clock_estimate().offset_us,
+            self.with(|s| s.clock_estimate().offset_us),
         )
     }
 
     /// The route to the host: direct, or through which relay.
     pub fn path_kind(&self) -> crate::PathKind {
-        crate::path::path_kind(&self.session.connection())
+        crate::path::path_kind(&self.with(GuestSession::connection))
     }
 
     /// Route (direct/relay), RTT, buffered bytes and throughput.
     pub fn quality(&self) -> ConnectionQuality {
-        self.session.quality()
+        self.with(GuestSession::quality)
     }
 
     /// Warn when measured download throughput is under the media bitrate times 1.2.
@@ -822,14 +1016,13 @@ impl GuestHandle {
     /// True while the host lets guests control playback. Always false for hosts that predate the
     /// feature, so [`Self::request_playback`] is never sent to them.
     pub fn can_control(&self) -> bool {
-        self.session.room().anyone_controls()
+        self.room().anyone_controls()
     }
 
     /// Ask the host to play, pause or seek. The host applies it and the normal sync follows.
     /// Fails (sending nothing) unless [`Self::can_control`].
     pub fn request_playback(&self, action: PlaybackAction) -> Result<()> {
-        self.session
-            .room()
+        self.room()
             .request_playback(action)
             .map_err(|error| match error {
                 kinora_core::rt::RtError::Closed => Error::Closed,
@@ -839,22 +1032,166 @@ impl GuestHandle {
 
     /// Send a chat message.
     pub fn send_chat(&self, text: impl Into<String>) -> Result<()> {
-        self.session.send_social(SocialMessage::Chat(text.into()))
+        let text = text.into();
+        self.with(|s| s.send_social(SocialMessage::Chat(text)))
     }
 
     /// Send an emoji reaction.
     pub fn send_reaction(&self, emoji: impl Into<String>) -> Result<()> {
-        self.session
-            .send_social(SocialMessage::Reaction(emoji.into()))
+        let emoji = emoji.into();
+        self.with(|s| s.send_social(SocialMessage::Reaction(emoji)))
     }
 
     /// Say goodbye and disconnect. Blocks briefly; call from a worker thread.
     pub fn leave(self) -> Result<()> {
-        if let Some(canceller) = self.session.read_canceller() {
+        self.shared.leaving.store(true, Ordering::Release);
+        if let Some(canceller) = self.read_canceller() {
             canceller.cancel();
         }
-        let session = self.session;
-        runtime::block_on(async move { session.leave().await })
+        let session = self.shared.session().take();
+        self.shared.set_state(LinkState::Lost);
+        match session {
+            Some(session) => runtime::block_on(async move { session.leave().await }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Forward a guest's events and, when a plan exists, rejoin after a dropped connection.
+async fn run_guest(shared: Arc<GuestShared>, bus: Bus<GuestUiEvent>, plan: Option<ReconnectPlan>) {
+    let mut ticket = plan.as_ref().map(|plan| plan.ticket.clone());
+    loop {
+        let (mut sync_feed, mut social, connection, mut noted) = {
+            let guard = shared.session();
+            let Some(session) = guard.as_ref() else { break };
+            (
+                session.subscribe_sync(),
+                session.subscribe_social(),
+                session.connection(),
+                session.close_noted(),
+            )
+        };
+        loop {
+            tokio::select! {
+                changed = sync_feed.changed() => {
+                    if changed.is_err() { break }
+                    let latest = *sync_feed.borrow_and_update();
+                    if let Some(latest) = latest { bus.send(GuestUiEvent::Sync(latest)) }
+                }
+                message = social.recv() => match message {
+                    Ok(SocialMessage::Chat(text)) => bus.send(GuestUiEvent::Chat(text)),
+                    Ok(SocialMessage::Reaction(text)) => bus.send(GuestUiEvent::Reaction(text)),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                _ = connection.closed() => break,
+            }
+        }
+        // The connection ended; wait for the close code (a host move carries its new ticket).
+        let _ = tokio::time::timeout(Duration::from_secs(1), noted.wait_for(|done| *done)).await;
+        // Rejoin only when we may: reconnecting is on, the user did not
+        // leave, and the host did not end or remove us.
+        let (Some(plan), false) = (&plan, shared.leaving.load(Ordering::Acquire)) else {
+            break;
+        };
+        let announced = {
+            let guard = shared.session();
+            let Some(session) = guard.as_ref() else { break };
+            if session.closed_reason().is_some() {
+                break;
+            }
+            if let Some(newest) = session.host_ticket() {
+                ticket = Some(newest);
+            }
+            ticket.as_deref().is_some_and(|t| t != plan.ticket)
+        };
+        let Some(next) = rejoin(
+            &shared,
+            &bus,
+            plan,
+            ticket.clone().unwrap_or_default(),
+            announced,
+        )
+        .await
+        else {
+            break;
+        };
+        ticket = Some(next);
+    }
+    shared.set_state(LinkState::Lost);
+    bus.send(GuestUiEvent::Disconnected);
+}
+
+/// Dial the host again until it works, the host says no, or the budget runs out. On success the
+/// new session replaces the old one and the ticket that worked is returned.
+async fn rejoin(
+    shared: &Arc<GuestShared>,
+    bus: &Bus<GuestUiEvent>,
+    plan: &ReconnectPlan,
+    ticket: String,
+    announced: bool,
+) -> Option<String> {
+    let lost_at = Instant::now();
+    if let Some(session) = shared.session().as_mut() {
+        session.hand_off_cache();
+    }
+    let mut attempt = 0u32;
+    loop {
+        let elapsed = lost_at.elapsed();
+        if elapsed >= RECONNECT_BUDGET || shared.leaving.load(Ordering::Acquire) {
+            return None;
+        }
+        shared.set_state(LinkState::Reconnecting {
+            attempt: attempt + 1,
+            since: lost_at,
+        });
+        bus.poke();
+        let jitter_ms = (local_time_us().unsigned_abs() / 1000) % 250;
+        tokio::time::sleep(redial_delay(attempt, announced, jitter_ms)).await;
+        attempt += 1;
+        let remaining = RECONNECT_BUDGET.saturating_sub(lost_at.elapsed());
+        let dial = GuestSession::connect_with_profile(
+            &ticket,
+            plan.options,
+            plan.profile.clone(),
+            Some(shared.reconnect_key.clone()),
+        );
+        let outcome = tokio::time::timeout(RECONNECT_ATTEMPT.min(remaining), dial).await;
+        match outcome {
+            Ok(Ok(mut fresh)) => {
+                if shared.leaving.load(Ordering::Acquire) {
+                    return None;
+                }
+                let reader = fresh.take_remote_file();
+                let sync = fresh.subscribe_sync();
+                let latest = *sync.borrow();
+                // A pushed ticket on the new connection is the newest; remember what worked.
+                *shared.reader.lock().unwrap_or_else(PoisonError::into_inner) = reader;
+                *shared.sync.lock().unwrap_or_else(PoisonError::into_inner) = sync;
+                *shared.session() = Some(fresh);
+                shared.epoch.fetch_add(1, Ordering::AcqRel);
+                shared.set_state(LinkState::Connected);
+                if let Some(latest) = latest {
+                    bus.send(GuestUiEvent::Sync(latest));
+                } else {
+                    bus.poke();
+                }
+                return Some(ticket);
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, attempt, "Together guest redial failed");
+                let final_no = match &error {
+                    Error::JoinRefused(_) | Error::Closed | Error::InvalidTicket => true,
+                    // An old host answers "declined" while it still holds the dead seat.
+                    Error::JoinRejected => lost_at.elapsed() > REDIAL_DECLINED_GRACE,
+                    _ => false,
+                };
+                if final_no {
+                    return None;
+                }
+            }
+            Err(_) => tracing::debug!(attempt, "Together guest redial timed out"),
+        }
     }
 }
 
@@ -862,4 +1199,28 @@ fn tokio_spawn<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<JoinHandle<T>> {
     Ok(runtime::runtime()?.spawn(work))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redial_backs_off_to_a_cap_and_starts_at_once_after_an_announced_move() {
+        let ms = |attempt, announced| redial_delay(attempt, announced, 0).as_millis();
+        assert_eq!(ms(0, true), 0);
+        assert_eq!(ms(0, false), 500);
+        let steps: Vec<_> = (0..8).map(|a| ms(a, false)).collect();
+        assert_eq!(steps, [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000]);
+        // Later attempts never wait for the announcement.
+        assert_eq!(ms(1, true), 1000);
+        // Jitter stays under 250 ms so retries do not synchronise.
+        for jitter in [0, 100, 249, 250, 10_000] {
+            let delay = redial_delay(2, false, jitter).as_millis();
+            assert!((2000..2250).contains(&delay), "{delay}");
+        }
+        // Everything fits the host's 60 s rejoin window many times over.
+        let total: u128 = (0..20).map(|a| ms(a, false)).sum();
+        assert!(total > RECONNECT_BUDGET.as_millis());
+    }
 }

@@ -27,7 +27,7 @@ pub use appearance::Msg as AppearanceMsg;
 pub use extra::{Msg as ExtraMsg, URL_INPUT_ID};
 pub use rt::{Msg as RtMsg, Participant, TileAct, cam_tier_label, mode_label, tier_label};
 pub use rt::{PolicyEdit, projected_upload_kbps};
-pub use together::Msg as TogetherMsg;
+pub use together::{Msg as TogetherMsg, NetEdit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -349,6 +349,7 @@ impl App {
         let ap = appearance::State::new(&cfg);
         let cfg_rt = cfg.rt.clone();
         let cfg_net = cfg.together_net;
+        let cfg_prefetch = cfg.together_prefetch;
         let code_server = cfg.together_code_server.clone();
         let mut app = App {
             decorated: ws.decorations,
@@ -386,7 +387,7 @@ impl App {
             keymap,
             kb: Default::default(),
             net_draft: net::Draft::new(&cfg_net),
-            tg: together::State::new(cfg_net, &code_server),
+            tg: together::State::new(cfg_net, cfg_prefetch, &code_server),
             rt: rt::State::new(&cfg_rt),
             wake_tx,
             startup,

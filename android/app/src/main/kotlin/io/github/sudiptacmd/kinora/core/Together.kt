@@ -1,5 +1,6 @@
 package io.github.sudiptacmd.kinora.core
 
+import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,20 @@ enum class Phase { Idle, Starting, Joining, Hosting, Guest }
 data class JoinPrompt(val id: String, val label: String, val syncOnly: Boolean)
 data class ChatLine(val who: String, val you: Boolean, val text: String)
 data class Floating(val id: Long, val emoji: String, val lane: Float, val bornAt: Long)
+
+/** Host: how the running room connects. `relay` is a relay key; `custom` is the URL when it is `custom`. */
+data class NetState(val direct: Boolean, val relay: String, val custom: String?, val busy: Boolean)
+
+/** Settings for rooms (also applied live): fetch-ahead minutes (0 = whole movie), relay key, custom relay URL, mode. */
+data class TogetherPrefs(val prefetchMin: Int = 0, val relay: String = "nearest", val customUrl: String = "", val direct: Boolean = false)
+
+val PREFETCH_CHOICES = listOf(0, 5, 10, 20, 30, 60)
+val RELAY_CHOICES = listOf(
+    "nearest" to "Nearest", "iroh" to "iroh default", "us-east" to "US East", "us-west" to "US West",
+    "europe" to "Europe", "asia-pacific" to "Asia-Pacific", "custom" to "Custom",
+)
+
+fun prefetchLabel(minutes: Int) = if (minutes == 0) "Unlimited" else "$minutes min"
 
 data class RoomState(
     val phase: Phase = Phase.Idle,
@@ -46,13 +61,22 @@ data class RoomState(
     val anyoneControls: Boolean = false,
     /** Guest: the host currently lets me play, pause and seek. */
     val canControl: Boolean = false,
+    /** Host: network of the running room (null on loopback or as a guest). */
+    val net: NetState? = null,
+    /** Guest: the link dropped and is being re-established. */
+    val reconnecting: Boolean = false,
+    /** Guest: movie time already fetched, as (start, end) microseconds, for the seek bar. */
+    val ranges: List<Pair<Long, Long>> = emptyList(),
+    /** Guest: fetching ahead fell back to a short window because the disk is nearly full. */
+    val diskLimited: Boolean = false,
 ) {
     val active get() = phase != Phase.Idle
     val isGuest get() = phase == Phase.Guest
 }
 
 /** Watch Together: host or join a room, chat, react. The native side keeps the player in sync. */
-class TogetherController(private val player: PlayerController) {
+class TogetherController(private val player: PlayerController, context: Context) {
+    private val prefStore = context.getSharedPreferences("together", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
     private var reactionId = 0L
@@ -60,8 +84,47 @@ class TogetherController(private val player: PlayerController) {
     /** Debug builds only (test automation). */
     @Volatile var debugAutoApprove = false
 
+    private val _prefs = MutableStateFlow(
+        TogetherPrefs(
+            prefStore.getInt("prefetchMin", 0).takeIf { it in PREFETCH_CHOICES } ?: 0,
+            prefStore.getString("relay", "nearest") ?: "nearest",
+            prefStore.getString("customUrl", "") ?: "",
+            prefStore.getBoolean("direct", false),
+        ),
+    )
+    val prefs: StateFlow<TogetherPrefs> = _prefs.asStateFlow()
+
     init {
         player.hostRequest = ::request
+        // Hand the stored settings to the native side for the rooms that start from now on.
+        val p = _prefs.value
+        NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_PREFETCH, p.prefetchMin.toString())
+        NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_NET_MODE, if (p.direct) "direct" else "relay")
+        NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_NET_RELAY, relayArg(p))
+    }
+
+    private fun relayArg(p: TogetherPrefs) = if (p.relay == "custom") "custom:${p.customUrl}" else p.relay
+
+    /** Fetch-ahead limit in minutes (0 = the whole movie). Applies to a joined guest at once. */
+    fun setPrefetch(minutes: Int) {
+        _prefs.update { it.copy(prefetchMin = minutes) }
+        prefStore.edit().putInt("prefetchMin", minutes).apply()
+        NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_PREFETCH, minutes.toString())
+    }
+
+    /** Relay key, or `custom` with its URL. A host's running room switches at once. */
+    fun setRelay(key: String, customUrl: String = _prefs.value.customUrl) {
+        val p = _prefs.value.copy(relay = key, customUrl = customUrl.trim())
+        _prefs.value = p
+        prefStore.edit().putString("relay", p.relay).putString("customUrl", p.customUrl).apply()
+        NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_NET_RELAY, relayArg(p))
+    }
+
+    /** `true`: direct connections only (no relay). A host's running room switches at once. */
+    fun setDirectOnly(direct: Boolean) {
+        _prefs.update { it.copy(direct = direct) }
+        prefStore.edit().putBoolean("direct", direct).apply()
+        NativePlayer.nativeTogetherAct(player.nativeHandle, NativePlayer.OP_NET_MODE, if (direct) "direct" else "relay")
     }
 
     private val _state = MutableStateFlow(RoomState())
@@ -176,6 +239,10 @@ class TogetherController(private val player: PlayerController) {
         }.orEmpty()
         val message = str(json, "ended") ?: str(json, "voiceError") ?: str(json, "toast")
         val quality = json.optJSONObject("quality")
+        val net = json.optJSONObject("net")?.let { NetState(it.optBoolean("direct"), it.optString("relay", "nearest"), str(it, "custom"), it.optBoolean("busy")) }
+        val ranges = json.optJSONArray("ranges")?.let { a ->
+            (0 until a.length()).map { i -> a.getJSONArray(i).let { r -> r.getLong(0) to r.getLong(1) } }
+        }
         _state.update {
             val base = it.copy(
                 phase = phase,
@@ -196,6 +263,10 @@ class TogetherController(private val player: PlayerController) {
                 rttMs = quality?.optLong("rttMs"),
                 anyoneControls = json.optBoolean("anyoneControls"),
                 canControl = json.optBoolean("canControl"),
+                net = net,
+                reconnecting = phase == Phase.Guest && json.optBoolean("reconnecting"),
+                ranges = if (phase == Phase.Guest) ranges ?: it.ranges else emptyList(),
+                diskLimited = phase == Phase.Guest && json.optBoolean("diskLimited"),
                 message = message ?: it.message,
                 messageSerial = if (message != null) it.messageSerial + 1 else it.messageSerial,
             )

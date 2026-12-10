@@ -95,6 +95,7 @@ icons! {
     Flip => "flip",
     Spotlight => "spotlight",
     Crown => "crown",
+    Chat => "chat",
     More => "more",
 }
 

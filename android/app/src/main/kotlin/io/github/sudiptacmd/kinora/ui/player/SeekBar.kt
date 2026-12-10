@@ -36,6 +36,8 @@ fun SeekBar(
     bufferedFraction: Float,
     chapters: List<Chapter>,
     durationUs: Long,
+    /** Guest: movie time already fetched (start, end in microseconds), drawn as a lighter segment behind the progress. */
+    fetched: List<Pair<Long, Long>> = emptyList(),
     onSeekStart: () -> Unit,
     onSeek: (Float) -> Unit,
     onSeekDone: (Float) -> Unit,
@@ -76,6 +78,14 @@ fun SeekBar(
             val radius = CornerRadius(h / 2)
             drawRoundRect(KinoraColors.SeekTrack.copy(alpha = 0.55f), Offset(0f, top), Size(size.width, h), radius)
             drawRoundRect(KinoraColors.SeekBuffer.copy(alpha = 0.55f), Offset(0f, top), Size(size.width * bufferedFraction.coerceIn(0f, 1f), h), radius)
+            if (durationUs > 0) {
+                fetched.forEach { (from, to) ->
+                    val x0 = size.width * (from.toFloat() / durationUs).coerceIn(0f, 1f)
+                    val x1 = size.width * (to.toFloat() / durationUs).coerceIn(0f, 1f)
+                    // At least a dot wide, so a short stretch right after a seek is still visible.
+                    if (x1 >= x0) drawRoundRect(KinoraColors.SeekBuffer.copy(alpha = 0.8f), Offset(x0, top), Size((x1 - x0).coerceAtLeast(h), h), radius)
+                }
+            }
             drawRoundRect(KinoraColors.Accent, Offset(0f, top), Size(size.width * fraction.coerceIn(0f, 1f), h), radius)
             if (durationUs > 0) {
                 val gap = 2.dp.toPx()

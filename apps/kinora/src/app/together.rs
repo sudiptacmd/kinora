@@ -15,8 +15,9 @@ use kinora_core::{Command, PlaybackState};
 use kinora_media::ReadSeek;
 use kinora_together::CodeStatus;
 use kinora_together::{
-    ConnectionQuality, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode, LocalPlayback,
-    NetworkMode, PeerId, Pending, PlaybackAction, ReadCanceller, Route, TogetherService,
+    ChangeKind, ConnectionQuality, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode,
+    LinkState, LocalPlayback, NetworkChange, NetworkMode, PeerId, Pending, PlaybackAction,
+    PrefetchConfig, ReadCanceller, RelayChoice, Route, TogetherService,
 };
 
 use super::{App, Message, View};
@@ -34,10 +35,21 @@ pub enum Wake {
     Joining,
     Host,
     Guest,
+    /// A network change the host asked for finished.
+    Net,
+}
+
+/// What the host changes about the network of the running room.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NetEdit {
+    Mode(NetworkMode),
+    Relay(RelayChoice),
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// The host switches relay or network mode while the room runs.
+    Net(NetEdit),
     Wake(Wake),
     HostTick,
     GuestTick,
@@ -83,6 +95,8 @@ struct DebugPlan {
     /// Send a reaction once playback reaches this position (seconds), so a screenshot catches it floating.
     react_at: Option<f64>,
     picker: bool,
+    /// `fake-host` / `fake-guest`: a populated room with no network, for screenshots.
+    fake: Option<bool>,
 }
 
 pub struct State {
@@ -108,6 +122,12 @@ pub struct State {
     /// Chat and reactions with their room-local author (v2 hosts).
     authored: Option<tokio::sync::broadcast::Receiver<kinora_together::protocol::AuthoredSocial>>,
     pub(super) ticks: u32,
+    /// Guest: movie time already fetched, for the seek bar (empty outside a streaming guest room).
+    pub prefetched: Vec<(kinora_core::Micros, kinora_core::Micros)>,
+    /// Guest: the last `reconnect_epoch` handled.
+    epoch: u64,
+    /// Host: a relay or mode switch in flight.
+    net_pending: Option<Pending<NetworkChange>>,
     /// Turns the connection's byte and packet counters into speeds and recent loss.
     link_meter: kinora_core::rt::LinkMeter,
     #[cfg(debug_assertions)]
@@ -124,7 +144,11 @@ impl std::fmt::Debug for State {
 }
 
 impl State {
-    pub fn new(tuning: kinora_together::NetTuning, code_server: &str) -> Self {
+    pub fn new(
+        tuning: kinora_together::NetTuning,
+        prefetch: PrefetchConfig,
+        code_server: &str,
+    ) -> Self {
         let network = if std::env::var_os("KINORA_TOGETHER_LOOPBACK").is_some_and(|v| v == "1") {
             NetworkMode::Loopback
         } else {
@@ -137,6 +161,8 @@ impl State {
             picker: false,
             service: TogetherService::with_network(network)
                 .with_tuning(tuning)
+                .with_prefetch(prefetch)
+                .with_auto_reconnect(true)
                 .with_code_server(code_server),
             generation: 0,
             starting: None,
@@ -152,6 +178,9 @@ impl State {
             tier: super::tier::TierState::default(),
             authored: None,
             ticks: 0,
+            prefetched: Vec::new(),
+            epoch: 0,
+            net_pending: None,
             link_meter: kinora_core::rt::LinkMeter::default(),
             #[cfg(debug_assertions)]
             debug: debug_plan(),
@@ -166,16 +195,73 @@ impl State {
         }
     }
 
+    /// Debug screenshots: a populated room without any network.
+    #[cfg(debug_assertions)]
+    pub(super) fn debug_fake_room(&mut self, host: bool) {
+        if self.debug.fake.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let ago = |s: u64| now.checked_sub(Duration::from_secs(s)).unwrap_or(now);
+        let room = &mut self.room;
+        if host {
+            room.started("kinora1-debug".into(), "Movie Night.mkv".into());
+            room.code = CodeView::Ready("4821-7730".into());
+            room.guest_in("p1".into(), "p1", false);
+            room.guest_in("p2".into(), "p2", true);
+            room.request("p3".into(), "p3".into(), false);
+            room.net = Some((NetworkMode::RelayAndDirect, RelayChoice::Europe));
+        } else {
+            room.joined("Movie Night.mkv".into(), false, "host".into());
+            room.in_sync = true;
+            // Two fetched stretches on the seek bar (the sample clip is 8 s long).
+            self.prefetched = vec![(0, 3_200_000), (4_600_000, 6_400_000)];
+            room.quality = Some(Quality {
+                path: kinora_core::rt::LinkPath::Direct,
+                direct: Some(true),
+                rtt_ms: Some(42),
+                buffered_bytes: 48 * 1_048_576,
+                link: kinora_core::rt::LinkRates {
+                    up_bps: 120_000,
+                    down_bps: 6_400_000,
+                    loss: 0.0,
+                },
+            });
+        }
+        for (who, you, text, secs) in [
+            ("Guest 1", false, "Ready when you are", 190),
+            ("You", true, "Starting now", 120),
+            ("Guest 2", false, "This is the good part", 12),
+        ] {
+            room.chat.push(room::ChatLine {
+                who: who.into(),
+                you,
+                text: text.into(),
+                at: ago(secs),
+            });
+        }
+    }
+
+    /// New guest sessions fetch this far ahead, and one in progress changes at once.
+    pub(super) fn apply_prefetch(&mut self, prefetch: PrefetchConfig) {
+        self.service = self.service.clone().with_prefetch(prefetch);
+        if let Some(guest) = &self.guest {
+            guest.set_prefetch(prefetch);
+        }
+    }
+
     /// The panel should be visible from the start (scripted two-instance runs).
     #[cfg(debug_assertions)]
     pub fn debug_active(&self) -> bool {
-        self.debug.host || self.debug.join.is_some()
+        self.debug.host || self.debug.join.is_some() || self.debug.fake.is_some()
     }
 
     /// Debug screenshots wait until the room has what the scenario needs.
     #[cfg(debug_assertions)]
     pub fn shot_ready(&self) -> bool {
-        if self.debug.host {
+        if self.debug.fake.is_some() {
+            !self.room.chat.is_empty()
+        } else if self.debug.host {
             !self.room.people.is_empty() && !self.room.chat.is_empty()
         } else if self.debug.join.is_some() {
             self.room.guest() && self.room.in_sync && !self.room.chat.is_empty()
@@ -206,6 +292,8 @@ fn debug_plan() -> DebugPlan {
     };
     match std::env::var("KINORA_DEBUG_TOGETHER").ok().as_deref() {
         Some("host") => plan.host = true,
+        Some("fake-host") => plan.fake = Some(true),
+        Some("fake-guest") => plan.fake = Some(false),
         Some(other) => plan.join = other.strip_prefix("join:").map(|t| t.trim().to_owned()),
         None => {}
     }
@@ -590,6 +678,9 @@ impl App {
         }
         if let Some(host) = &tg.host {
             subs.push(wake_stream(host.wake(), Wake::Host, tg.generation));
+            if let Some(pending) = &tg.net_pending {
+                subs.push(wake_stream(pending.wake(), Wake::Net, tg.generation));
+            }
             if self.playing() {
                 subs.push(
                     iced::time::every(HOST_HEARTBEAT).map(|_| Message::Together(Msg::HostTick)),
@@ -614,6 +705,8 @@ impl App {
             Msg::Wake(Wake::Joining) => return self.finish_join(),
             Msg::Wake(Wake::Host) => self.drain_host(),
             Msg::Wake(Wake::Guest) => return self.drain_guest(),
+            Msg::Wake(Wake::Net) => self.finish_net_change(),
+            Msg::Net(edit) => self.change_network(edit),
             Msg::HostTick => self.host_publish(true),
             Msg::GuestTick => return self.guest_tick(),
             Msg::TierReady(request, slot) => self.tier_ready(request, slot),
@@ -687,6 +780,8 @@ impl App {
                 let name = host.file_meta().name.clone();
                 self.tg.room.started(host.ticket().to_owned(), name);
                 self.tg.room.code = code_view(host.code_status());
+                self.tg.room.net =
+                    Some(host.network()).filter(|(mode, _)| *mode != NetworkMode::Loopback);
                 self.tg.host_sync.reset();
                 self.tg.generation += 1;
                 #[cfg(debug_assertions)]
@@ -704,6 +799,54 @@ impl App {
                 tracing::warn!(%error, "watch together start failed");
                 self.tg.room.reset();
                 self.together_toast(format!("Couldn't start the room. {error}"));
+            }
+        }
+    }
+
+    /// Host: switch the relay or the network mode of the running room.
+    fn change_network(&mut self, edit: NetEdit) {
+        let Some(host) = &self.tg.host else { return };
+        if self.tg.net_pending.is_some() {
+            self.together_toast("Still applying the last network change.");
+            return;
+        }
+        let (mode, relay) = host.network();
+        if mode == NetworkMode::Loopback {
+            return;
+        }
+        let (mode, relay) = match edit {
+            NetEdit::Mode(mode) => (mode, relay),
+            NetEdit::Relay(relay) => (mode, relay),
+        };
+        if (mode, relay) == host.network() {
+            return;
+        }
+        match host.set_network_async(mode, relay) {
+            Ok(pending) => {
+                // A new generation so the wake subscription follows this pending result.
+                self.tg.generation += 1;
+                self.tg.net_pending = Some(pending);
+                self.tg.room.net_busy = true;
+            }
+            Err(error) => self.together_toast(format!("Couldn't change the network. {error}")),
+        }
+    }
+
+    fn finish_net_change(&mut self) {
+        let Some(result) = self.tg.net_pending.as_ref().and_then(Pending::try_take) else {
+            return;
+        };
+        self.tg.net_pending = None;
+        self.tg.room.net_busy = false;
+        match result {
+            // `NetworkChanged` already refreshed the ticket and said what happened.
+            Ok(change) => {
+                self.tg.room.ticket = Some(change.ticket);
+                self.tg.room.net = Some((change.network, change.relay));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "watch together network change failed");
+                self.together_toast(format!("Couldn't change the network. {error}"));
             }
         }
     }
@@ -770,6 +913,23 @@ impl App {
                     }
                     HostUiEvent::Reaction { peer: _, emoji } => room.add_reaction(emoji, now),
                     HostUiEvent::Code(status) => room.code = code_view(status),
+                    HostUiEvent::NetworkChanged(change) => {
+                        // The old ticket is stale: guests need the one for the new addresses.
+                        room.ticket = Some(change.ticket.clone());
+                        room.net = Some((change.network, change.relay));
+                        room.net_busy = false;
+                        toasts.push(
+                            match change.kind {
+                                ChangeKind::Unchanged => "Network already set.",
+                                ChangeKind::Rehomed => "Relay changed.",
+                                ChangeKind::Rebound => {
+                                    "Network changed. Guests reconnect in a few seconds."
+                                }
+                                ChangeKind::AddressesChanged => "Network addresses updated.",
+                            }
+                            .to_owned(),
+                        );
+                    }
                     HostUiEvent::PlaybackRequest {
                         peer,
                         participant,
@@ -901,6 +1061,8 @@ impl App {
             .then(|| guest.subscribe_authored_social());
         self.tg.generation += 1;
         self.tier_reset();
+        self.tg.epoch = 0;
+        self.tg.prefetched.clear();
         self.tg.rate = self.rate;
         self.tg.cooldown = None;
         self.tg
@@ -1043,7 +1205,22 @@ impl App {
             self.together_toast(toast);
         }
         let tier = self.tier_tick();
+        let mut reopen = None;
         if let Some(guest) = &self.tg.guest {
+            let link = guest.link_state();
+            self.tg.room.reconnecting = matches!(link, LinkState::Reconnecting { .. });
+            let epoch = guest.reconnect_epoch();
+            if epoch != self.tg.epoch && link == LinkState::Connected {
+                self.tg.epoch = epoch;
+                reopen = Some(guest.file_meta().name.clone());
+            }
+            if !self.tg.room.sync_only {
+                let ranges = guest.buffered_ranges();
+                if ranges != self.tg.prefetched {
+                    self.tg.prefetched = ranges;
+                }
+                self.tg.room.disk_limited = guest.prefetch_status().is_some_and(|s| s.disk_limited);
+            }
             let conn = guest.quality();
             let mut quality = quality_of(&conn);
             quality.link = self.tg.link_meter.observe(
@@ -1069,7 +1246,40 @@ impl App {
                 });
             }
         }
-        tier
+        match reopen {
+            Some(name) => Task::batch([tier, self.resume_after_reconnect(&name)]),
+            None => tier,
+        }
+    }
+
+    /// The connection came back on a new link: hand the player the new reader. The movie is
+    /// reopened and the next host update seeks it to the synced position, so nobody has to press
+    /// anything. What was already downloaded is served from the on-disk cache.
+    fn resume_after_reconnect(&mut self, name: &str) -> Task<Message> {
+        let Some(guest) = &self.tg.guest else {
+            return Task::none();
+        };
+        self.tg.authored = guest
+            .legacy_notice()
+            .is_none()
+            .then(|| guest.subscribe_authored_social());
+        self.tg.prefetched.clear();
+        if self.tg.room.sync_only {
+            return Task::none();
+        }
+        let Some(reader) = guest.take_remote_reader() else {
+            return self.end_room(Some("Lost the connection to the host."));
+        };
+        let remote = RemoteOpen {
+            size: guest.file_meta().size,
+            canceller: guest.read_canceller(),
+            reader: Box::new(reader),
+            live: None,
+        };
+        self.tg.remote = Some(remote);
+        self.tier_reset();
+        self.tg.cooldown = None;
+        self.open_joined_stream(name)
     }
 
     /// Compare the local player with the host and apply the corrections in order.
@@ -1198,6 +1408,8 @@ impl App {
         self.tg.starting = None;
         self.tg.joining = None;
         self.tg.host = None;
+        self.tg.net_pending = None;
+        self.tg.prefetched.clear();
         if let Some(guest) = self.tg.guest.take() {
             if let Some(canceller) = guest.read_canceller() {
                 canceller.cancel();

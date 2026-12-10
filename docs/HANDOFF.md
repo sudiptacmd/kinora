@@ -268,3 +268,26 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   incoming, 0 camera decode errors at debug level; sync 15-18 ms, direct path. NOT visually confirmed: the phone's picture on the
   desktop tile and its orientation (debug screenshots don't include camera tiles). Follow-up: the encode runs on the main thread.
   Released as Android-only v0.6.1 (Cut release, targets=android; APK only, not marked Latest, v0.6.0 stays Latest).
+- 2026-12-09 (paused-room voice fix, unreleased) — Owner could not hear the guest in a live v0.6.0 room. Cause: the
+  player suspends its cpal stream ~fade after pause (`suspend_if_silent`, from the desktop performance pass) unless
+  voice is already attached; voice that attached later only set `voice_active`, and `AudioOutput::ensure_running` was
+  never called, so the corked stream stayed silent until play. Fix: `voicehub::publish` now parks a wake sender from
+  the player worker; `AppOutput::open` marks voice active and pings it, and the worker calls `ensure_running`. Unit test
+  in `voicehub.rs`. Not yet checked in a real two-machine room; voice detaching while paused leaves the stream running
+  (harmless, slightly less idle saving).
+- 2026-12-10 (v0.7.0 work, Claude Opus orchestrating Sonnet agents) — (1) Unlimited guest prefetch: `kinora-together/src/prefetch.rs`
+  disk-backed block log (Original/range path) + per-reader fragment spool (tier path), never evicted, deleted on leave,
+  stale dirs cleaned by PID; disk guard (<2 GiB free or >64 GiB → bounded window; Windows free-space check shells out to
+  PowerShell, untested). Feature bit 1<<3: guest advertises, host answers `HostCaps`, guest sends `PrefetchLead(Option<secs>)`;
+  deep viewers get a private encode session (more host CPU). Prefetch only when the decoder is reading, goodput ≥2.5× stream
+  bitrate and (tiers) buffer >6 s; non-urgent fragments yield to urgent (`pace_prefetch`). API: `GuestHandle::{buffered_ranges,
+  set_prefetch, prefetch_status}`, `PrefetchConfig{minutes_ahead}` (None = unlimited, default). (2) Network mid-room: relay swap
+  in place via iroh `insert_relay/remove_relay`; mode change rebinds with the same key, old guests closed with code 7 carrying
+  the new ticket; `Message::HostTicket` bit 1<<4; host-side seat takeover; `RelayChoice::Custom` (self-hosted iroh-relay, e.g.
+  BDIX server — none deployed, owner's call/cost); guest auto-reconnect with backoff (~90 s), `link_state`, `reconnect_epoch`.
+  (3) Desktop: fetched ranges on the seek bar, Fetch ahead + custom relay in Settings, host network block in room settings,
+  redesigned Watch Together panel (screens `target/screens/together-v3-*`; debug `KINORA_DEBUG_TOGETHER=fake-host|fake-guest`).
+  (4) Android: same features via JNI ops 9–11 + poll JSON (`ranges`, `net`, `reconnecting`), `nativeTogetherSetCacheDir`,
+  rotation lock toggle in the player. Verified: kinora-together (91 lib + integration incl. `tests/netswitch.rs`), kinora (152),
+  kinora-player tests, clippy -D warnings, fmt; Android cargo-ndk clippy + `assembleDebug`. NOT verified: any real two-machine
+  room, a real relay switch, a custom relay server, Windows/macOS, Android on device (rotation lock, chips, reconnect).

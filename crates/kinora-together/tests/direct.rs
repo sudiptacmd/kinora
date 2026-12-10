@@ -413,3 +413,95 @@ async fn host_refuses_oversized_and_out_of_file_ranges() {
         .await
         .unwrap();
 }
+
+fn cache_dir() -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("kinora-together-cache-test-{}", std::process::id()));
+    kinora_together::prefetch::set_cache_dir(dir.clone());
+    dir
+}
+
+#[tokio::test]
+async fn guest_fetches_the_whole_movie_to_disk_and_reports_ranges() {
+    let dir = cache_dir();
+    let data: Vec<u8> = (0..60 * BLOCK + 7)
+        .map(|index| ((index / BLOCK * 31 + index % 241) % 251) as u8)
+        .collect();
+    let file = TestFile::new(&data);
+    // Two hours for 15 MiB: the average bitrate is tiny, so a one-minute limit is under a block.
+    let host = HostSession::bind(&file.0, 7_200_000_000, NetworkMode::Loopback, |_| async {
+        true
+    })
+    .await
+    .unwrap();
+    let mut guest = GuestSession::connect(
+        &host.ticket().unwrap(),
+        GuestOptions {
+            network: NetworkMode::Loopback,
+            // Far smaller than the movie: only the disk cache can hold all of it.
+            cache_capacity: 10 * BLOCK,
+            read_timeout: Duration::from_secs(5),
+            prefetch: kinora_together::PrefetchConfig::minutes(1),
+            ..GuestOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The host answers the feature bit; only then does deep prefetch start.
+    timeout(TEST_TIMEOUT, async {
+        while !guest.prefetch_status().unwrap().host_supported {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut remote = guest.take_remote_file().unwrap();
+    let (mut remote, first) = tokio::task::spawn_blocking(move || {
+        let mut first = vec![0; BLOCK];
+        remote.read_exact(&mut first).unwrap();
+        (remote, first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(first, data[..BLOCK]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let limited = guest.buffered_ranges();
+    assert_eq!(limited.len(), 1);
+    assert!(
+        guest.prefetch_status().unwrap().cached_bytes < (30 * BLOCK) as u64,
+        "a one-minute limit stays near the playhead"
+    );
+
+    // Lift the limit live: everything from the playhead on arrives and stays.
+    guest.set_prefetch(kinora_together::PrefetchConfig::unlimited());
+    timeout(TEST_TIMEOUT, async {
+        while guest.prefetch_status().unwrap().cached_bytes < data.len() as u64 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the whole movie was not fetched");
+    let ranges = guest.buffered_ranges();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].0, 0);
+    assert!(ranges[0].1 > 7_190_000_000, "{ranges:?}");
+
+    // A seek into data fetched long ago reads from disk, even with the host gone.
+    guest.connection().close(0u8.into(), b"test outage");
+    let (tail, mid) = tokio::task::spawn_blocking(move || {
+        let mut mid = vec![0; 3 * BLOCK];
+        remote.seek(SeekFrom::Start(20 * BLOCK as u64 + 5)).unwrap();
+        remote.read_exact(&mut mid).unwrap();
+        let mut tail = Vec::new();
+        remote.seek(SeekFrom::Start(55 * BLOCK as u64)).unwrap();
+        remote.read_to_end(&mut tail).unwrap();
+        (tail, mid)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mid, data[20 * BLOCK + 5..23 * BLOCK + 5]);
+    assert_eq!(tail, data[55 * BLOCK..]);
+    drop(guest);
+    // Leaving the session clears the cache (a cut-off guest would keep it for a reconnect).
+    let _ = dir;
+}

@@ -1697,6 +1697,8 @@ impl App {
                 .room
                 .started("kinora://fake-room".into(), "Afterimage.mp4".into());
         }
+        #[cfg(debug_assertions)]
+        self.tg.debug_fake_room(self.rt.fake_host);
         self.together_open = true;
         self.rt.reserved_right = if self.win_size.width - 320.0 >= 480.0 {
             320.0

@@ -6,6 +6,32 @@ All notable changes to Kinora are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Watch Together guests keep fetching the movie ahead of the playhead until they have all of it, so a weak or
+  patchy connection no longer stalls the movie once enough is downloaded. The fetched part shows on the seek bar.
+  Fetched data is stored in a temporary file (not memory) and deleted when you leave. A low-disk guard falls back
+  to a short window. Settings → Watch Together → Network → Fetch ahead can limit it to 5–60 minutes (default:
+  unlimited). Needs a v0.7 host; with an older host guests behave as before.
+- Hosts can change the relay, or switch between relay + direct and direct-only, while the room is running. Guests
+  follow automatically.
+- Custom relay address (Settings → Watch Together → Network → Relay → Custom) for a self-hosted iroh-relay, for
+  example one on a BDIX-connected server so relayed traffic between Bangladeshi users stays in the country. Host and
+  guests should all use the same relay.
+- Guests reconnect on their own after a dropped connection (up to about 90 seconds), keeping their place, chat and
+  fetched movie.
+- Android: rotation lock button in the player.
+- Android: fetched-ahead shading on the seek bar, the Fetch ahead setting and in-room network controls.
+
+### Changed
+- Redesigned Watch Together panel on desktop: room code card, clearer join prompts, people with their connection
+  details, a cleaner chat.
+- Background fetching never takes bandwidth from the part of the movie playing now, voice or cameras, and stays off
+  on links too slow to spare it.
+
+### Fixed
+- Watch Together: you could not hear other people if they joined (or voice reconnected) while the movie was paused.
+  Their voice stayed silent until someone pressed play.
+
 ## [0.6.1] - 2026-12-08
 
 ### Added

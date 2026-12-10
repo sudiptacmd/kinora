@@ -124,6 +124,26 @@ pub(crate) const CAMERA_BUDGET_FEATURE: u64 = 1 << 1;
 /// `RoomState::anyone_controls`, which no older host ever sets.
 pub(crate) const PLAYBACK_CONTROL_FEATURE: u64 = 1 << 2;
 
+/// The guest can send [`Message::PrefetchLead`] and the host answers with
+/// [`Message::HostCaps`] carrying this bit when it honours it.
+pub(crate) const PREFETCH_FEATURE: u64 = 1 << 3;
+
+/// The guest accepts [`Message::HostTicket`] pushes and the host answers with
+/// [`Message::HostCaps`] carrying this bit. A host never pushes a ticket to a guest that did not
+/// advertise it, so older guests never see the message.
+pub(crate) const TICKET_FEATURE: u64 = 1 << 4;
+
+/// QUIC close code a host uses when it moves to a new endpoint (same node id) and wants guests to
+/// reconnect at once. The close reason bytes carry the new ticket. Guests that predate the
+/// reconnect feature see an unknown code and treat it as a plain disconnect.
+pub(crate) const MOVED_CLOSE_CODE: u32 = 7;
+
+/// Longest ticket a host may push (guests also decode it, which bounds it further).
+pub(crate) const MAX_PUSHED_TICKET: usize = 2048;
+
+/// Longest prefetch lead a guest may request (one week); longer means unlimited.
+pub const MAX_PREFETCH_LEAD_SECS: u32 = 7 * 24 * 3600;
+
 /// Longest relative skip a guest may request (one hour either way).
 pub const MAX_SKIP_US: Micros = 3_600_000_000;
 

@@ -16,8 +16,9 @@ use kinora_core::{Command, Micros, PlaybackState};
 use kinora_player::engine::Engine;
 use kinora_player::voicehub::{self, AppOutput};
 use kinora_together::{
-    CodeStatus, DEFAULT_CODE_SERVER, GuestHandle, GuestUiEvent, HostHandle, HostUiEvent, JoinMode,
-    LocalPlayback, PeerId, Pending, PlaybackAction, SyncAction, TogetherService,
+    ChangeKind, CodeStatus, DEFAULT_CODE_SERVER, GuestHandle, GuestUiEvent, HostHandle,
+    HostUiEvent, JoinMode, LinkState, LocalPlayback, NetTuning, NetworkChange, NetworkMode, PeerId,
+    Pending, PlaybackAction, PrefetchConfig, RelayChoice, SyncAction, TogetherService,
 };
 use kinora_voice::{CpalMicBackend, RtVoiceEngine, VoiceConfig};
 use serde_json::{Value, json};
@@ -48,18 +49,87 @@ pub mod op {
     pub const ANYONE_CONTROLS: i32 = 7;
     /// Guest: `"play"`, `"pause"`, `"seek:<us>"` or `"skip:<us>"`.
     pub const REQUEST: i32 = 8;
+    /// Fetch-ahead limit in minutes (`"0"` = the whole movie). Applies live to a joined guest.
+    pub const PREFETCH: i32 = 9;
+    /// `"relay"` (relay + direct) or `"direct"`. Applies live to a hosted room.
+    pub const NET_MODE: i32 = 10;
+    /// A relay key (`nearest`, `iroh`, `us-east`, `us-west`, `europe`, `asia-pacific`) or
+    /// `custom:<url>`. Applies live to a hosted room.
+    pub const NET_RELAY: i32 = 11;
 }
 
 /// How long a room waits for the player's audio device before voice opens one of its own.
 const DEVICE_WAIT: Duration = Duration::from_secs(3);
 
+/// Preferences that shape the service for the rooms started from now on (the app stores them).
+#[derive(Debug, Clone, Default)]
+struct Prefs {
+    prefetch: PrefetchConfig,
+    relay: RelayChoice,
+    direct_only: bool,
+}
+
+impl Prefs {
+    fn mode(&self) -> NetworkMode {
+        if self.direct_only {
+            NetworkMode::DirectOnly
+        } else {
+            NetworkMode::RelayAndDirect
+        }
+    }
+}
+
 /// The service with room codes pointed at the default rendezvous server (off until it is deployed).
+#[derive(Clone)]
 pub struct Service(TogetherService);
+
+impl Service {
+    fn build(prefs: &Prefs) -> Self {
+        let tuning = NetTuning {
+            relay: prefs.relay,
+            ..NetTuning::default()
+        };
+        Self(
+            TogetherService::with_network(prefs.mode())
+                .with_tuning(tuning)
+                .with_prefetch(prefs.prefetch)
+                .with_auto_reconnect(true)
+                .with_code_server(DEFAULT_CODE_SERVER),
+        )
+    }
+}
 
 impl Default for Service {
     fn default() -> Self {
-        Self(TogetherService::new().with_code_server(DEFAULT_CODE_SERVER))
+        Self::build(&Prefs::default())
     }
+}
+
+fn relay_key(relay: &RelayChoice) -> &'static str {
+    match relay {
+        RelayChoice::Nearest => "nearest",
+        RelayChoice::Iroh => "iroh",
+        RelayChoice::UsEast => "us-east",
+        RelayChoice::UsWest => "us-west",
+        RelayChoice::Europe => "europe",
+        RelayChoice::AsiaPacific => "asia-pacific",
+        RelayChoice::Custom(_) => "custom",
+    }
+}
+
+fn parse_relay(text: &str) -> Result<RelayChoice, String> {
+    Ok(match text {
+        "nearest" => RelayChoice::Nearest,
+        "iroh" => RelayChoice::Iroh,
+        "us-east" => RelayChoice::UsEast,
+        "us-west" => RelayChoice::UsWest,
+        "europe" => RelayChoice::Europe,
+        "asia-pacific" => RelayChoice::AsiaPacific,
+        other => match other.strip_prefix("custom:") {
+            Some(url) => RelayChoice::custom(url.trim()).map_err(|e| e.to_string())?,
+            None => return Err("Unknown relay.".into()),
+        },
+    })
 }
 
 impl std::ops::Deref for Service {
@@ -72,6 +142,16 @@ impl std::ops::Deref for Service {
 #[derive(Default)]
 pub struct Together {
     service: Service,
+    prefs: Prefs,
+    /// Host: a relay or mode switch in flight.
+    net_pending: Option<Pending<NetworkChange>>,
+    /// Guest: the last `reconnect_epoch` handled.
+    epoch: u64,
+    reconnecting: bool,
+    /// Guest: the prefetched ranges last sent to the UI.
+    ranges_sent: Vec<(Micros, Micros)>,
+    /// A reconnect rebuilt the voice engine: turn the microphone back on once it is ready.
+    mic_resume: bool,
     starting: Option<Pending<HostHandle>>,
     joining: Option<(Pending<GuestHandle>, Option<PathBuf>)>,
     host: Option<HostHandle>,
@@ -148,7 +228,15 @@ impl Together {
         {
             canceller.cancel();
         }
+        let (service, prefs) = (self.service.clone(), self.prefs.clone());
         *self = Self::default();
+        self.service = service;
+        self.prefs = prefs;
+    }
+
+    /// Rebuild the service from the preferences (new rooms use it; running rooms are untouched).
+    fn rebuild_service(&mut self) {
+        self.service = Service::build(&self.prefs);
     }
 }
 
@@ -269,6 +357,33 @@ impl Player {
                     tg.toast = Some("The host controls playback.".into());
                 }
             }
+            op::PREFETCH => {
+                let minutes: u32 = text.parse().unwrap_or(0);
+                tg.prefs.prefetch = if minutes == 0 {
+                    PrefetchConfig::unlimited()
+                } else {
+                    PrefetchConfig::minutes(minutes)
+                };
+                tg.rebuild_service();
+                if let Some(guest) = &tg.guest {
+                    guest.set_prefetch(tg.prefs.prefetch);
+                }
+            }
+            op::NET_MODE | op::NET_RELAY => {
+                if operation == op::NET_MODE {
+                    tg.prefs.direct_only = text == "direct";
+                } else {
+                    match parse_relay(text) {
+                        Ok(relay) => tg.prefs.relay = relay,
+                        Err(error) => {
+                            tg.toast = Some(format!("Could not use that relay. {error}"));
+                            return;
+                        }
+                    }
+                }
+                tg.rebuild_service();
+                Self::apply_network(&mut tg);
+            }
             op::END => {
                 let guest = tg.guest.take();
                 let host = tg.host.take();
@@ -295,6 +410,34 @@ impl Player {
         }
     }
 
+    /// Host: move the running room to the preferred mode and relay.
+    fn apply_network(tg: &mut Together) {
+        let Some(host) = &tg.host else { return };
+        let (mode, relay) = host.network();
+        if mode == NetworkMode::Loopback || (tg.prefs.mode(), &tg.prefs.relay) == (mode, &relay) {
+            return;
+        }
+        if tg.net_pending.is_some() {
+            tg.toast = Some("Still applying the last network change.".into());
+            return;
+        }
+        match host.set_network_async(tg.prefs.mode(), tg.prefs.relay) {
+            Ok(pending) => tg.net_pending = Some(pending),
+            Err(error) => tg.toast = Some(format!("Couldn't change the network. {error}")),
+        }
+    }
+
+    fn poll_net(tg: &mut Together) {
+        let Some(result) = tg.net_pending.as_ref().and_then(Pending::try_take) else {
+            return;
+        };
+        tg.net_pending = None;
+        if let Err(error) = result {
+            tracing::warn!(%error, "watch together network change failed");
+            tg.toast = Some(format!("Couldn't change the network. {error}"));
+        }
+    }
+
     /// Drain network events, keep the player in sync and describe the room as JSON. `None` when idle and
     /// there is nothing to report.
     pub fn together_poll(&self) -> Option<String> {
@@ -303,8 +446,9 @@ impl Player {
         self.poll_starting(&mut tg);
         self.poll_joining(&mut tg);
         Self::drain_host(&mut tg);
+        Self::poll_net(&mut tg);
         self.apply_requests(&mut tg);
-        let reopen = Self::drain_guest(&mut tg);
+        let reopen = Self::drain_guest(&mut tg) || self.track_link(&mut tg);
         if reopen {
             tg.toast = Some("The host ended the room.".into());
             tg.ended = Some("The host ended the room.".into());
@@ -339,9 +483,41 @@ impl Player {
             prompt["label"] = json!(format!("Guest {}", tg.guest_count as usize + index + 1));
             prompt_labels.push(prompt);
         }
+        let net = tg.host.as_ref().and_then(|h| {
+            let (mode, relay) = h.network();
+            (mode != NetworkMode::Loopback).then(|| {
+                json!({
+                    "direct": mode == NetworkMode::DirectOnly,
+                    "relay": relay_key(&relay),
+                    "custom": match &relay {
+                        RelayChoice::Custom(c) => Some(c.as_str().to_owned()),
+                        _ => None,
+                    },
+                    "busy": tg.net_pending.is_some(),
+                })
+            })
+        });
+        // The ranges change slowly: send them only when they do.
+        let mut disk_limited = false;
+        let ranges = match &tg.guest {
+            Some(guest) if !tg.sync_only => {
+                disk_limited = guest.prefetch_status().is_some_and(|s| s.disk_limited);
+                let now = guest.buffered_ranges();
+                (now != tg.ranges_sent).then(|| {
+                    let json = now.iter().map(|&(a, b)| json!([a, b])).collect::<Vec<_>>();
+                    tg.ranges_sent = now;
+                    json
+                })
+            }
+            _ => None,
+        };
         let out = json!({
             "phase": phase,
-            "ticket": tg.host.as_ref().map(|h| h.ticket().to_owned()),
+            "net": net,
+            "reconnecting": tg.reconnecting,
+            "ranges": ranges,
+            "diskLimited": disk_limited,
+            "ticket": tg.host.as_ref().and_then(|h| h.current_ticket().ok().or_else(|| Some(h.ticket().to_owned()))),
             "code": tg.host.as_ref().and_then(|h| match h.code_status() {
                 CodeStatus::Ready(code) => Some(code.to_string()),
                 _ => None,
@@ -440,6 +616,19 @@ impl Player {
             return;
         }
         Self::ensure_voice(tg);
+        if tg.mic_resume
+            && let Some(voice) = &tg.voice
+        {
+            tg.mic_resume = false;
+            match voice.start_capture() {
+                Ok(()) => voice.set_mic_state(MicState::Live),
+                Err(error) => {
+                    tg.mic = false;
+                    tg.voice_error = Some(format!("Could not start the microphone. {error}"));
+                }
+            }
+            Self::advertise(tg);
+        }
         if let Some(voice) = tg.voice.clone() {
             // The player opened a new output (new file, device change): move voice onto it.
             if voicehub::generation() != tg.voice_gen && voicehub::has_output() {
@@ -578,6 +767,20 @@ impl Player {
                 HostUiEvent::Reaction { emoji, .. } => tg.reactions.push(emoji),
                 // The poll reads the status directly.
                 HostUiEvent::Code(_) => {}
+                // The ticket in the poll is read live, so only say what happened.
+                HostUiEvent::NetworkChanged(change) => {
+                    tg.toast = Some(
+                        match change.kind {
+                            ChangeKind::Unchanged => "Network already set.",
+                            ChangeKind::Rehomed => "Relay changed.",
+                            ChangeKind::Rebound => {
+                                "Network changed. Guests reconnect in a few seconds."
+                            }
+                            ChangeKind::AddressesChanged => "Network addresses updated.",
+                        }
+                        .to_owned(),
+                    );
+                }
                 HostUiEvent::PlaybackRequest { peer, action, .. } => {
                     let name = tg.name_of(peer);
                     tg.requests.push((name, action));
@@ -625,6 +828,48 @@ impl Player {
             }
         }
         gone
+    }
+
+    /// Guest: note reconnecting, and after a reconnect hand the player the new reader. The movie
+    /// reopens and the next host update seeks it to the synced position; the on-disk prefetch
+    /// cache serves what was already fetched. True when the stream cannot continue.
+    fn track_link(&self, tg: &mut Together) -> bool {
+        let Some(guest) = &tg.guest else {
+            return false;
+        };
+        let link = guest.link_state();
+        tg.reconnecting = matches!(link, LinkState::Reconnecting { .. });
+        let epoch = guest.reconnect_epoch();
+        if epoch == tg.epoch || link != LinkState::Connected {
+            return false;
+        }
+        tg.epoch = epoch;
+        tg.ranges_sent.clear();
+        // The voice engine holds the old room: build a new one and bring the microphone back.
+        if tg.voice.take().is_some() {
+            tg.speaking.clear();
+            tg.voice_started = Some(Instant::now());
+            tg.mic_resume = tg.mic;
+        }
+        if tg.sync_only {
+            return false;
+        }
+        let meta = guest.file_meta().clone();
+        let Some(reader) = guest.take_remote_reader() else {
+            return true;
+        };
+        let cancel = guest
+            .read_canceller()
+            .map(|c| Box::new(move || c.cancel()) as Box<dyn Fn() + Send>);
+        tg.cooldown = None;
+        tg.in_sync = false;
+        self.open_remote(
+            &remote_path(&meta.name),
+            (Box::new(reader), Some(meta.size)),
+            cancel,
+        );
+        tg.opened = Some(meta.name);
+        false
     }
 
     fn publish_host(&self, tg: &mut Together, state: PlaybackState, position: Micros) {
