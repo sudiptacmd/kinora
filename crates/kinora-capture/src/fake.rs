@@ -675,7 +675,11 @@ mod tests {
         let camera = FakeCamera::parse(&file.setting()).unwrap();
         let stream = camera.open(None, OpenRequest::default()).unwrap();
         assert_eq!((stream.width, stream.height, stream.fps), (4, 2, 24));
-        for expected in [first, second, first, second] {
+        // A slow consumer may miss frames (the camera drops them), so look for the clip's two
+        // frames in order and then the first again, which only a rewind can produce.
+        let mut want = [first, second, first].into_iter().peekable();
+        for _ in 0..24 {
+            let Some(&expected) = want.peek() else { break };
             let event = stream
                 .events()
                 .recv_timeout(Duration::from_secs(2))
@@ -686,10 +690,13 @@ mod tests {
             assert_eq!((raw.width, raw.height, raw.format), (4, 2, RawFormat::I420));
             assert_eq!(raw.data.len(), expected.len());
             let frame = crate::to_i420(&raw).unwrap();
-            assert_eq!(frame.y, expected[..8]);
-            assert_eq!(frame.u, expected[8..10]);
-            assert_eq!(frame.v, expected[10..]);
+            let got = [frame.y, frame.u, frame.v].concat();
+            assert!(got == first || got == second, "unexpected frame {got:?}");
+            if got == expected {
+                want.next();
+            }
         }
+        assert!(want.peek().is_none(), "the clip did not loop");
     }
 
     #[test]
