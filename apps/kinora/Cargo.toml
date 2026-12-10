@@ -46,7 +46,7 @@ tracing-subscriber.workspace = true
 mimalloc.workspace = true
 
 [build-dependencies]
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.50", default-features = false }
 
 [lints]
 workspace = true
