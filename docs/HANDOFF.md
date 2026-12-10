@@ -291,3 +291,11 @@ copy + real call screenshots live. Wave history/briefs: `docs/TOGETHER_V2_WAVES.
   rotation lock toggle in the player. Verified: kinora-together (91 lib + integration incl. `tests/netswitch.rs`), kinora (152),
   kinora-player tests, clippy -D warnings, fmt; Android cargo-ndk clippy + `assembleDebug`. NOT verified: any real two-machine
   room, a real relay switch, a custom relay server, Windows/macOS, Android on device (rotation lock, chips, reconnect).
+- 2026-12-10 (v0.7.0 released, all targets, Latest, 25 assets; Cut release run 48501464749) — After the entry above:
+  local two-instance smoke test (`scripts/tv2-throttled-run.sh`, 5-min synthetic 720p clip, 12 Mbit throttle) showed the
+  guest fetching ahead to disk and in sync; it also caught fetched blocks being kept in RAM (fixed: blocks past the read-ahead
+  window live on disk only; guest RSS still rose ~0.35 MB/s over 70 s in a debug build — check a longer release-build run).
+  CI fixes: pacer now makes up one timer tick (16 ms) of lateness — Windows oversleep was capping paced streams; yanked
+  serde bumped; flaky fake-camera Y4M test and a mid-fetch range assertion loosened; guest reconnect no longer drops chat sent
+  right after it (social receiver taken at join). Still unverified: two real machines, a real relay/mode switch, a custom
+  relay server, Windows/macOS by hand, Android on a device (rotation lock, chips, reconnect).
